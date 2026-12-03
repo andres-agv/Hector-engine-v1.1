@@ -31,10 +31,15 @@ ni cancelación. Hexos usa hoy `helios_runtime`.
 
 ## Cuándo se puede borrar
 
-Todavía no. Revisado `hexos-core` el 2026-12-03 (commit `7e89433`):
+Todavía no, aunque el uso que queda es de medición y no de producción. El Hexos
+que se arranca (`runtime/run-helios-native`, `runtime/run-local-release`) lanza
+su agente Python contra `helios_runtime` por NDJSON y no toca nada de esta
+carpeta. Lo que sigue es lo que aún depende de ella, revisado leyendo
+`hexos-core` el 2026-12-03 (commit `7e89433`), sin ejecutarlo:
 
 - `hexos_serve` arranca `helios_chat` por defecto y traduce su salida de terminal
-  (`hexos/src/serve/`); `runtime/run-helios-chat` es su lanzador.
+  (`hexos/src/serve/`); `runtime/run-helios-chat` es su lanzador. Ningún lanzador
+  de producción usa `hexos_serve`: solo lo llaman las herramientas de medición.
 - `tools/oraculo.py` y `tools/medir_conversacion.py` usan `helios_chat` como
   oráculo del comportamiento cognitivo.
 - Hexos tiene su propio `ck_dump` y lo compara con el de aquí sobre el mismo
