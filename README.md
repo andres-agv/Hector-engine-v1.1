@@ -56,7 +56,7 @@ Dos pruebas usan modelos que no viven en el repositorio y se saltan si no los
 encuentran: `Gemma4VisionRunner26BTest` (`-DHELIOS_26B_VISION_HNF=...`) y
 `ServerEndToEndTest`, que arranca `helios_server` sin modelo y repasa por HTTP la
 carga, el contexto, los turnos, el streaming y el recorte
-(`-DHELIOS_SERVER_TEST_HNF=<un Gemma 4 pequeño>.hnf`). Esta última carga el modelo
+(`-DHELIOS_TEST_GEMMA4_HNF=<un Gemma 4 pequeño>.hnf`). Esta última carga el modelo
 en la GPU: no convive con otro servidor que ya tenga uno cargado.
 
 ### Windows (experimental, sin certificar)

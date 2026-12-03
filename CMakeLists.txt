@@ -551,16 +551,16 @@ add_test(NAME web_tools COMMAND test_web_tools)
 # helios_server de extremo a extremo: arranca el ejecutable sin modelo y le habla
 # por HTTP (carga, contexto, turnos, streaming, recorte). Se salta si este equipo
 # no tiene el HNF; ocupa la GPU, así que no convive con otro servidor cargado.
-set(HELIOS_SERVER_TEST_HNF
+set(HELIOS_TEST_GEMMA4_HNF
     "$ENV{HOME}/Documentos/GitHub/helios_convert_v10/output/gemma4-e4b-it-compacto-vision.v10.hnf"
-    CACHE FILEPATH "HNF de Gemma 4 pequeño para ServerEndToEndTest")
+    CACHE FILEPATH "HNF de Gemma 4 pequeño (E2B/E4B) para las pruebas con pesos reales")
 add_executable(test_server_e2e tests/test_server_e2e.cpp)
 if(WIN32)
     target_link_libraries(test_server_e2e PRIVATE ws2_32)
 endif()
 add_dependencies(test_server_e2e helios_server)
 add_test(NAME ServerEndToEndTest
-         COMMAND test_server_e2e $<TARGET_FILE:helios_server> ${HELIOS_SERVER_TEST_HNF})
+         COMMAND test_server_e2e $<TARGET_FILE:helios_server> ${HELIOS_TEST_GEMMA4_HNF})
 set_tests_properties(ServerEndToEndTest PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 900)
 
 # Puente de prompts preformateados para clientes antiguos (heredado).
@@ -573,15 +573,33 @@ add_executable(sesiones_test tools/sesiones_test.cpp)
 target_link_libraries(sesiones_test PRIVATE helios-engine)
 target_include_directories(sesiones_test PRIVATE src)
 
-# Real-weight regression: explicit HNF argument, never silently skipped by CTest.
+# Regresiones con pesos reales. Reciben el HNF como argumento.
 add_executable(test_inference_session_gemma4 tests/test_inference_session_gemma4.cpp)
 target_link_libraries(test_inference_session_gemma4 PRIVATE helios-engine)
 
 add_executable(test_inference_cancellation tests/test_inference_cancellation.cpp)
 target_link_libraries(test_inference_cancellation PRIVATE helios-engine)
-# Tampoco es un add_test: necesita un HNF de la familia Qwen3.5.
 add_executable(test_qwen35_session tests/test_qwen35_session.cpp)
 target_link_libraries(test_qwen35_session PRIVATE helios-engine)
+
+# Las pruebas con pesos reales entran en CTest con el modelo como opción. Si el
+# fichero no está, CTest las lista como no ejecutadas: no pasan en silencio.
+# Cargan el modelo en la GPU, así que van una a una (ctest -j 1) y sin otro
+# proceso que tenga un modelo cargado.
+set(HELIOS_TEST_GEMMA4_16H_HNF "" CACHE FILEPATH
+    "HNF de Gemma 4 con 16 cabezas de consulta para AttentionSplitModelTest")
+set(HELIOS_TEST_QWEN35_HNF "" CACHE FILEPATH "HNF de la familia Qwen3.5 para Qwen35SessionTest")
+function(helios_model_test name target model)
+    add_test(NAME ${name} COMMAND ${CMAKE_COMMAND} -DEXE=$<TARGET_FILE:${target}>
+             "-DMODEL=${model}" "-DARGS=${ARGN}" -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_with_model.cmake)
+    set_tests_properties(${name} PROPERTIES SKIP_REGULAR_EXPRESSION "SALTADA:" TIMEOUT 900)
+endfunction()
+# --long-ring: el recorrido largo cruza también el anillo de un modelo con visión.
+helios_model_test(InferenceSessionGemma4Test test_inference_session_gemma4 "${HELIOS_TEST_GEMMA4_HNF}" --long-ring)
+helios_model_test(InferenceCancellationTest test_inference_cancellation "${HELIOS_TEST_GEMMA4_HNF}")
+helios_model_test(AttentionPrefillModelTest test_attention_prefill_model "${HELIOS_TEST_GEMMA4_HNF}")
+helios_model_test(AttentionSplitModelTest test_attention_split_model "${HELIOS_TEST_GEMMA4_16H_HNF}")
+helios_model_test(Qwen35SessionTest test_qwen35_session "${HELIOS_TEST_QWEN35_HNF}")
 
 # ============================================================================
 # Info

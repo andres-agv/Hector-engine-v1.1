@@ -27,7 +27,7 @@ Hace falta el entorno de Visual Studio 2022 (`vcvars64.bat`), CUDA Toolkit y Nin
 Los ejecutables necesitan en el `PATH` la carpeta `bin\x64` de CUDA (cuBLAS).
 
 ```bat
-cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DHELIOS_SERVER_TEST_HNF=<ruta al E4B .hnf>
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DHELIOS_TEST_GEMMA4_HNF=<ruta al E4B .hnf>
 cmake --build build
 ctest --test-dir build --output-on-failure -j 1
 ```

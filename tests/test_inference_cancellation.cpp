@@ -89,12 +89,16 @@ int main(int argc, char** argv) {
         auto incremental = config(); incremental.preformatted = false;
         incremental.reuse_prefix = false; incremental.close_turn = true;
         stop = false;
+        // La primera tanda mide lo que el motor prefillea de una vez (512 hasta
+        // septiembre de 2026, 1024 desde entonces): la prueba no fija la cifra.
+        uint32_t first_chunk = 0;
         auto partial = run(main, body, stop, incremental,
             [&](uint32_t done, uint32_t total, double) {
-                require(done == 512 && total > done, "wrong first chunk counters"); stop = true;
+                require(done > 0 && done % 512 == 0 && total > done, "wrong first chunk counters");
+                first_chunk = done; stop = true;
             });
         cancelled(partial);
-        require(partial.stats.prefill_tokens == 512 && main.cache_position() == before,
+        require(first_chunk > 0 && partial.stats.prefill_tokens == first_chunk && main.cache_position() == before,
                 "resident rollback failed or close_turn ran on partial input");
         stop = false;
         require(run(main, short_prompt, stop).text == baseline.text, "retry after resident rollback changed text");
