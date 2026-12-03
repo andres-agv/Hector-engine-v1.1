@@ -32,10 +32,13 @@ cmake --build build
 ctest --test-dir build --output-on-failure -j 1
 ```
 
-- Resultado esperado: todas pasan; `Gemma4VisionRunner26BTest` se salta si falta
-  su oráculo, y `ServerEndToEndTest` si no se le da el HNF.
-- `ServerEndToEndTest` carga un modelo en la GPU: para antes cualquier
+- Resultado esperado en este equipo: 47 pruebas, 44 pasan y 3 se saltan por falta
+  de modelo (`Gemma4VisionRunner26BTest`, `AttentionSplitModelTest`,
+  `Qwen35SessionTest`). Sin `HELIOS_TEST_GEMMA4_HNF` se saltan cuatro más.
+- Las pruebas con pesos reales cargan un modelo en la GPU: para antes cualquier
   `helios_server` que esté corriendo (con 8 GB no caben dos).
+- Una prueba que no está en CTest se queda atrás sin que nadie lo note: las que
+  necesitan modelo se registran con `helios_model_test` en CMake.
 - La página `tools/helios_server.html` va incrustada en el ejecutable: tras
   cambiarla hay que recompilar `helios_server`, y antes pararlo.
 - Binario para varias series de RTX: `-DHELIOS_CUDA_ARCHITECTURES="75;86;89;120"`.
