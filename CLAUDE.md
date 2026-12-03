@@ -67,10 +67,13 @@ ctest --test-dir build --output-on-failure -j 1
 
 ## Limpieza pendiente, por orden
 
-1. `heredado/` no se puede borrar todavía: `hexos-core` sigue usando `helios_chat`
-   (lo arranca `hexos_serve` y es el oráculo de sus scripts) y `ck_policy` como
-   referencia de su CK. Se retira cuando allí se cierre la fase E6 de su
-   `docs/PLAN_EVACUACION_COGNITIVA.md`. Detalle en `heredado/README.md`.
+1. `heredado/` se borra entero **después de validar en Linux** (decidido el
+   2026-12-03). Hexos en producción no lo usa: solo sus herramientas de medición
+   (`hexos_serve`, `tools/oraculo.py`) y la comparación de su CK con `ck_policy`.
+   Antes de borrar, pasar esas baterías una última vez en Linux. Al borrar, quitar
+   también `tests/test_ck_policy.cpp` y sus entradas en CMake, y avisar de que en
+   `hexos-core` quedan huérfanos `hexos_serve`, `runtime/run-helios-chat` y esos
+   scripts. Detalle en `heredado/README.md`.
    Los lanzadores de Hexos buscan `../Hector-engine/build/...`: con esta carpeta
    hay que darles `HELIOS_CHAT_BIN` y `HELIOS_RUNTIME_BIN`.
 2. Comparar el contrato NDJSON (`tools/RUNTIME_PROTOCOL.md`) con el servidor HTTP
