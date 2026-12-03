@@ -105,8 +105,7 @@ adaptador, no del nombre de archivo.
 
 ## Evidencia
 
-[Cancelación y recursos](../informes/CANCELACION_RECURSOS_2026-09-19.md),
-[test de protocolo real](../tests/test_runtime_cancellation.py) y
+[Test de protocolo real](../tests/test_runtime_cancellation.py) y
 [test de sesiones](../tests/test_inference_session_gemma4.cpp).
 Las fixtures iniciales de `hexos-core/tools/protocolo_test.py` describen un
 esquema anterior; no certifican por sí solas estas extensiones.

@@ -11,9 +11,7 @@ vive en el repositorio `hexos-core`, que usa el motor como cliente.
 **Estado a 2026-12-03.** En Windows 11 con una RTX 5070 de 8 GB, la suite pasa
 entera y se han ejecutado a mano el Gemma 4 E4B y el 26B MoE, los dos con texto e
 imagen. Linux es la plataforma de origen, pero esta revisión del árbol aún no se
-ha vuelto a validar allí. Las capacidades por modelo y sus límites están en
-[informes/ESTADO_ACTUAL.md](informes/ESTADO_ACTUAL.md), cuya última auditoría
-completa es de septiembre de 2026.
+ha vuelto a validar allí.
 
 ## Empezar
 
@@ -254,10 +252,6 @@ rutas mantienen cada operación fusionada.
 - `tools/`: `helios_server.*`, `helios_runtime.cpp` y las herramientas de
   inspección, volcado, calibración y medición.
 - `tests/`: todas las pruebas.
-- `informes/`: evidencia fechada, planes y notas de diseño. Empieza por
-  [el estado actual](informes/ESTADO_ACTUAL.md). Los tiempos de cada informe
-  pertenecen a su modelo, GPU, contexto y revisión; no son rendimiento
-  garantizado.
 - `heredado/`: el asistente de terminal antiguo (`helios_chat`, su política CK,
   el puente de telemetría con Hexos y sus scripts de calibración) y
   `helios_formatted`. Se siguen compilando, pero llevan su propia ruta de

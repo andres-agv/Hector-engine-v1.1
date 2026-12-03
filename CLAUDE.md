@@ -49,8 +49,10 @@ ctest --test-dir build --output-on-failure -j 1
   generación; todo lo nuevo va sobre ella.
 - `tools/helios_server.*`: servidor HTTP local y su página. `tools/helios_runtime.cpp`:
   servicio NDJSON que usa Hexos.
-- `tests/`: todas las pruebas. `informes/`: evidencia fechada, planes y notas;
-  el índice es `informes/ESTADO_ACTUAL.md`.
+- `tests/`: todas las pruebas.
+- `informes/`: planes, notas de diseño y mediciones internas. **No se publica**:
+  está en `.gitignore` y solo existe en el disco del autor. No la añadas a Git ni
+  enlaces a ella desde ficheros publicados. Su índice es `informes/ESTADO_ACTUAL.md`.
 - `heredado/`: el asistente de terminal antiguo (`helios_chat`, `ck_policy`,
   `ck_dump`, `hexos_bridge`, `calibrate.py`, `hq31_ab.py`) y `helios_formatted`. Se compilan, pero
   llevan su propia ruta de generación y no reciben lo nuevo. No partas de ellos;
