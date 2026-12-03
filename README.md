@@ -267,4 +267,4 @@ rutas mantienen cada operación fusionada.
 
 ## Licencia
 
-MIT.
+MIT. Ver [LICENSE](LICENSE).
