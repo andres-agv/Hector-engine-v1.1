@@ -1,0 +1,20 @@
+# Build artifacts
+build/
+build-*/
+
+# Modelos HNF (multi-GB, nunca al repo)
+*.hnf
+
+# Profiling
+*.nsys-rep
+*.sqlite
+
+# Python
+__pycache__/
+*.pyc
+
+# HNFv10 pequeños de prueba, generados por `hnf10 fixtures` (helios_convert_v10).
+!tests/data/hnf10/*.hnf
+
+# Visual Studio (Windows)
+.vs/

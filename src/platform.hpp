@@ -1,0 +1,83 @@
+// platform.hpp
+// ============================================================================
+// HELIOS ENGINE - lo poco que depende del sistema operativo
+// ============================================================================
+// Todo lo que en Linux sale de <unistd.h>/<sys/mman.h> y en Windows de
+// <windows.h> pasa por aquí, para que el resto del motor no tenga #ifdef.
+//
+// Mapeo de ficheros: en Linux es mmap(MAP_PRIVATE, PROT_READ); en Windows,
+// una vista de solo lectura de CreateFileMapping. Las rutas del motor que leen
+// un mapeo DESDE un kernel CUDA (HELIOS_EMBED_MMAP, HELIOS_VISION_MMAP)
+// necesitan además cudaDevAttrPageableMemoryAccess, que hoy solo da el driver
+// de Linux (HMM): en Windows el mapeo funciona, pero esas rutas se descartan
+// solas al consultar el atributo y el motor carga los pesos de la forma normal.
+
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <iosfwd>
+#include <string>
+
+namespace helios {
+namespace platform {
+
+// Región mapeada. `base`/`size` son lo que hay que devolver a unmap();
+// `data` apunta al byte pedido (base + desalineado del offset).
+struct Mapping {
+    void* base = nullptr;
+    size_t size = 0;
+    void* data = nullptr;
+    explicit operator bool() const { return base != nullptr; }
+};
+
+enum class Advice { Sequential, Random, WillNeed };
+
+// Vista de solo lectura de `size` bytes de `path` a partir de `offset`.
+// El offset puede ser cualquiera: se alinea por dentro. Falla (Mapping vacío)
+// si el rango no cabe en el fichero.
+Mapping map_file_readonly(const std::string& path, uint64_t offset, size_t size);
+
+// Memoria anónima de lectura/escritura que se libera con unmap().
+Mapping map_anonymous(size_t size);
+
+void unmap(void* base, size_t size);
+
+// Pista de acceso al sistema; no hacer nada es una implementación válida.
+void advise(void* address, size_t size, Advice advice);
+
+// Tamaño de página (el de las pistas y el de map_anonymous).
+size_t page_size();
+
+// Directorio personal ($HOME; en Windows %USERPROFILE%). Vacío si no hay.
+std::string home_dir();
+
+// Crea un directorio (un nivel) con permisos `mode` (solo POSIX). true si
+// existe al volver.
+bool make_dir(const std::string& path, unsigned mode = 0755);
+
+// Ruta dentro del directorio temporal del sistema.
+std::string temp_path(const std::string& name);
+
+void set_env(const char* name, const char* value, bool overwrite = true);
+void unset_env(const char* name);
+
+// Deja la entrada/salida estándar como en Linux. Llamar al principio de main()
+// en los programas que hablan por stdin/stdout. En Windows: consola en UTF-8 y
+// con secuencias ANSI, y stdin/stdout en modo binario cuando son una tubería o
+// un fichero (el modo texto traduce \n <-> \r\n y corta en 0x1A, lo que rompe
+// tanto el NDJSON como los adjuntos binarios). En POSIX no hace nada.
+void init_stdio();
+
+// std::getline que además quita el '\r' final en Windows, donde un cliente
+// puede mandar líneas acabadas en \r\n por una tubería binaria.
+bool read_line(std::istream& input, std::string& line);
+
+// ¿Es la entrada estándar un terminal interactivo?
+bool stdin_is_tty();
+
+// ¿Hay datos esperando en la entrada estándar antes de `timeout_ms`?
+bool stdin_ready(int timeout_ms);
+
+}  // namespace platform
+}  // namespace helios

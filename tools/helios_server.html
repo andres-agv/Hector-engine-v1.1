@@ -1,0 +1,646 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Héctor</title>
+<!-- assets/icono/hector-64.png -->
+<link rel="icon" type="image/png" href="data:image/png;base64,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">
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #f6f6f4; --panel: #ffffff; --line: #dcdcd6; --text: #1c1c1a; --dim: #6b6b66;
+    --accent: #b4532a; --user: #ecebe6; --code: #f0efea; --danger: #a8321f; --warn: #b9650f;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #171716; --panel: #1f1f1d; --line: #34342f; --text: #e9e8e3; --dim: #9a9992;
+            --accent: #e08a5b; --user: #2a2a27; --code: #262623; --danger: #e0705c; --warn: #e0a04a; }
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body { background: var(--bg); color: var(--text); font: 15px/1.55 system-ui, -apple-system, "Segoe UI", sans-serif;
+         display: flex; flex-direction: column; }
+  [hidden] { display: none !important; }
+
+  /* Controles comunes */
+  button { font: inherit; color: inherit; background: var(--panel); border: 1px solid var(--line); border-radius: 8px;
+           padding: 6px 12px; cursor: pointer; white-space: nowrap; }
+  button:hover:not(:disabled) { border-color: var(--accent); }
+  button:disabled { opacity: .45; cursor: default; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button.stop { border-color: var(--danger); color: var(--danger); }
+  .bar { height: 5px; border-radius: 3px; background: var(--line); overflow: hidden; }
+  .bar div { height: 100%; background: var(--accent); border-radius: 3px; transition: width .3s; }
+  .warn .bar div { background: var(--warn); }
+
+  /* Cabecera */
+  header { display: flex; align-items: center; gap: 10px; padding: 8px 16px; border-bottom: 1px solid var(--line);
+           background: var(--panel); }
+  header .logo { width: 26px; height: 26px; border-radius: 6px; flex: none; }
+  header h1 { font-size: 16px; margin: 0; font-weight: 650; }
+  #model { color: var(--dim); font-size: 13px; border-radius: 999px; padding: 3px 12px; background: var(--bg);
+           min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  header .grow { flex: 1; }
+  #meter { display: flex; flex-direction: column; gap: 3px; align-items: flex-end; min-width: 120px; }
+  #meter .bar { width: 100%; height: 4px; }
+  #context { color: var(--dim); font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; line-height: 1.2; }
+  #meter.warn #context, .metrics.warn { color: var(--warn); }
+
+  /* Conversación */
+  main { flex: 1; overflow-y: auto; padding: 20px 16px; }
+  #thread { max-width: 780px; margin: 0 auto; display: flex; flex-direction: column; gap: 14px; }
+  .empty { color: var(--dim); text-align: center; margin-top: 18vh; }
+  .msg { max-width: 100%; overflow-wrap: anywhere; }
+  .msg.user { align-self: flex-end; background: var(--user); border-radius: 14px; padding: 9px 14px; max-width: 85%;
+              white-space: pre-wrap; }
+  .msg.user img { display: block; max-width: 260px; max-height: 260px; border-radius: 8px; margin-bottom: 6px; }
+  .msg.assistant p { margin: 0 0 10px; }
+  .msg.assistant h1, .msg.assistant h2, .msg.assistant h3 { font-size: 16px; margin: 14px 0 6px; }
+  .msg.assistant ul, .msg.assistant ol { margin: 0 0 10px; padding-left: 24px; }
+  .msg.assistant pre { background: var(--code); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px;
+                       overflow-x: auto; margin: 0 0 10px; }
+  .msg.assistant code { font: 13px/1.5 ui-monospace, Consolas, monospace; background: var(--code); border-radius: 4px;
+                        padding: 1px 4px; }
+  .msg.assistant pre code { background: none; padding: 0; }
+  .msg.error { color: var(--danger); }
+  .tool { color: var(--dim); font-size: 13px; border-left: 2px solid var(--line); padding: 1px 10px; margin: 0 0 6px; }
+  .tool.running { border-left-color: var(--accent); }
+  .tool.error { border-left-color: var(--danger); }
+  .tool a { color: inherit; }
+  .tools:not(:empty) { margin-bottom: 10px; }
+  .metrics { color: var(--dim); font-size: 12px; font-variant-numeric: tabular-nums; margin-top: -4px; }
+  body.drag main { outline: 2px dashed var(--accent); outline-offset: -8px; }
+
+  /* Caja de mensaje */
+  footer { padding: 4px 16px 12px; }
+  #composer { max-width: 780px; margin: 0 auto; }
+  #preview { display: none; align-items: center; gap: 8px; margin-bottom: 8px; font-size: 13px; color: var(--dim); }
+  #preview img { height: 52px; border-radius: 6px; border: 1px solid var(--line); }
+  #row { display: flex; gap: 6px; align-items: flex-end; background: var(--panel); border: 1px solid var(--line);
+         border-radius: 16px; padding: 6px; }
+  #row:focus-within { border-color: var(--accent); }
+  #row button { border-radius: 10px; }
+  #attach { border-color: transparent; color: var(--dim); }
+  textarea { flex: 1; font: inherit; color: inherit; background: none; border: 0; outline: 0;
+             padding: 7px 6px; resize: none; min-height: 38px; max-height: 200px; }
+  #options { display: flex; gap: 12px; margin-top: 8px; font-size: 12px; color: var(--dim); align-items: center;
+             justify-content: space-between; min-height: 24px; }
+  .toggle { display: flex; align-items: center; gap: 6px; cursor: pointer; border: 1px solid var(--line);
+            border-radius: 999px; padding: 2px 10px 2px 8px; }
+  .toggle:has(input:checked) { border-color: var(--accent); color: var(--accent); }
+  .toggle input { accent-color: var(--accent); margin: 0; }
+  .hint { margin-left: auto; }
+
+  /* Ajustes */
+  #shade { position: fixed; inset: 0; background: #0005; z-index: 4; }
+  #settings { position: fixed; inset: 0 0 0 auto; width: min(380px, 94vw); background: var(--bg); z-index: 5;
+              border-left: 1px solid var(--line); padding: 0 14px 14px; overflow-y: auto; box-shadow: -4px 0 24px #0003; }
+  #settings .top { display: flex; align-items: center; justify-content: space-between; position: sticky; top: 0;
+                   background: var(--bg); padding: 12px 2px 10px; z-index: 1; }
+  #settings .top strong { font-size: 16px; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; margin-bottom: 12px; }
+  .card h2 { font-size: 11px; text-transform: uppercase; letter-spacing: .07em; color: var(--dim); margin: 0 0 10px;
+             font-weight: 600; }
+  .note { color: var(--dim); font-size: 12px; margin-top: 8px; overflow-wrap: anywhere; }
+  .field { display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size: 13px; padding: 5px 0; }
+  .field input[type=number], .field select { font: inherit; color: inherit; background: var(--bg); border: 1px solid var(--line);
+             border-radius: 8px; padding: 4px 8px; width: 132px; }
+  .field input:focus, .field select:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+  .rule { border-top: 1px solid var(--line); margin: 10px 0 6px; }
+  .model { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border: 1px solid var(--line);
+           border-radius: 10px; margin-bottom: 6px; font-size: 13px; }
+  .model.on { border-color: var(--accent); }
+  .model .info { flex: 1; min-width: 0; }
+  .model .name { overflow-wrap: anywhere; line-height: 1.35; }
+  .model .size { color: var(--dim); font-size: 12px; font-variant-numeric: tabular-nums; }
+  .model .badge { color: var(--accent); font-size: 12px; white-space: nowrap; }
+  .model button { padding: 3px 12px; font-size: 12px; }
+  .choice { display: flex; gap: 8px; }
+  .choice button { flex: 1; }
+  .choice button.on { border-color: var(--accent); color: var(--accent); }
+  #monitor { font-size: 13px; font-variant-numeric: tabular-nums; }
+  #monitor .state { display: flex; justify-content: space-between; gap: 10px; color: var(--dim); font-size: 12px; margin-bottom: 10px; }
+  #monitor .state b { color: var(--text); font-weight: 600; }
+  #monitor .state b.busy { color: var(--accent); }
+  #monitor .gauge { margin-bottom: 10px; }
+  #monitor .gauge .line { display: flex; justify-content: space-between; gap: 10px; margin-bottom: 4px; }
+  #monitor .gauge .line span:first-child { color: var(--dim); }
+  #monitor .tiles { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+  #monitor .tile { background: var(--bg); border-radius: 8px; padding: 6px 10px; min-width: 0; }
+  #monitor .tile span { display: block; color: var(--dim); font-size: 11px; }
+  #monitor .tile b { font-weight: 600; }
+  #monitor .tile small { color: var(--dim); font-size: 11px; font-weight: 400; }
+  @media (max-width: 640px) {
+    header { padding: 8px 10px; gap: 8px; }
+    header h1, header .grow, #meter, .hint { display: none; }
+    #model { flex: 1; text-align: left; }
+  }
+</style>
+</head>
+<body>
+<div id="shade" hidden></div>
+<aside id="settings" hidden>
+  <div class="top"><strong data-t="settings"></strong><button id="closesettings" data-t="close"></button></div>
+  <section class="card">
+    <h2 data-t="models"></h2>
+    <div id="models"></div>
+    <div class="note" id="modelsnote"></div>
+    <div class="rule"></div>
+    <label class="field" id="ctxrow"><span data-t="context"></span>
+      <select id="ctx">
+        <option value="auto" data-t="ctxAuto"></option>
+        <option value="4096">4.096</option><option value="8192">8.192</option><option value="16384">16.384</option>
+        <option value="32768">32.768</option><option value="65536">65.536</option><option value="131072">131.072</option>
+      </select></label>
+    <div class="note" data-t="ctxNote"></div>
+  </section>
+  <section class="card">
+    <h2 data-t="generation"></h2>
+    <label class="field"><span data-t="temperature"></span>
+      <input id="temperature" type="number" min="0" max="2" step="0.1" value="0.7"></label>
+    <label class="field"><span data-t="maxTokens"></span>
+      <input id="maxtokens" type="number" min="1" max="8192" step="64" value="1024"></label>
+  </section>
+  <section class="card">
+    <h2 data-t="monitor"></h2>
+    <div id="monitor"></div>
+  </section>
+  <section class="card">
+    <h2 data-t="language"></h2>
+    <div class="choice"><button data-lang="es">Español</button><button data-lang="en">English</button></div>
+  </section>
+</aside>
+<header>
+  <img class="logo" id="logo" alt="">
+  <h1>Héctor</h1>
+  <button id="model" data-title="settingsTitle"></button>
+  <span class="grow"></span>
+  <div id="meter" data-title="kv" hidden><span id="context"></span><div class="bar"><div id="meterfill"></div></div></div>
+  <button id="new" data-t="new" data-title="newTitle"></button>
+  <button id="opensettings" data-t="settings" data-title="settingsTitle"></button>
+</header>
+<main><div id="thread"><div class="empty" id="empty" data-t="empty"></div></div></main>
+<footer>
+  <div id="composer">
+    <div id="preview"><img id="thumb" data-alt="attached"><span id="thumbinfo"></span>
+      <button id="drop" data-t="remove" data-title="removeTitle"></button></div>
+    <div id="row">
+      <button id="attach" data-t="image" data-title="imageTitle"></button>
+      <textarea id="input" rows="1" data-placeholder="message" autofocus></textarea>
+      <button id="send" class="primary"></button>
+    </div>
+    <div id="options">
+      <label id="weblabel" class="toggle" data-title="webTitle" hidden><input id="web" type="checkbox"><span data-t="web"></span></label>
+      <span class="hint" data-t="hint"></span>
+    </div>
+    <input id="file" type="file" accept="image/*" hidden>
+  </div>
+</footer>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const thread = $("thread"), input = $("input"), send = $("send"), attach = $("attach");
+let history = [];        // mensajes tal como se reenvían a la API
+let pending = null;      // imagen adjunta: {url, preview, width, height}
+let controller = null;   // petición en curso
+let vision = false;
+let props = null;        // última respuesta de /props
+let ctxBusy = false;     // se está recargando el modelo con otro contexto
+
+// Interfaz en español e inglés: el idioma del navegador decide y el botón lo cambia.
+const STRINGS = {
+  es: {
+    settings: "Ajustes", settingsTitle: "Modelo, generación, monitoreo e idioma", close: "Cerrar",
+    language: "Idioma", models: "Modelo", generation: "Generación", monitor: "Monitoreo",
+    load: "Cargar", loaded: "cargado", loadingModel: "cargando…", noModels: "No hay ficheros .hnf en la carpeta. Copia ahí un modelo y vuelve a abrir Ajustes.",
+    folder: "Carpeta: ", loadFailed: "No se pudo cargar: ", noModel: "sin modelo", loading: "cargando modelo…",
+    context: "Contexto", ctxAuto: "Automático",
+    ctxNote: "Automático usa el que cabe en la VRAM libre. Cambiarlo recarga el modelo y vacía la conversación.",
+    trimmed: n => `Contexto lleno: se han quitado del contexto los ${n} mensajes más antiguos para poder seguir.`,
+    cutShort: "La respuesta se cortó porque el contexto se llenó. Empieza una conversación nueva o sube el contexto en Ajustes.",
+    vram: "VRAM", ram: "RAM del proceso", kv: "Contexto", state: "Estado",
+    stateBusy: "generando", stateIdle: "en espera", stateLoading: "cargando modelo",
+    lastTurn: "Última respuesta", lastPrefill: "Prefill", firstTokenRow: "Primer token",
+    totals: "Total generado", requests: n => `${n} ${n === 1 ? "petición" : "peticiones"}`,
+    uptime: "En marcha", noGpu: "sin datos de GPU",
+    new: "Nueva conversación", newTitle: "Vacía la conversación",
+    empty: "Escribe un mensaje para empezar.", message: "Mensaje",
+    emptyNoModel: "No hay ningún modelo cargado. Abre Ajustes y elige uno.",
+    image: "Imagen", imageTitle: "Adjunta una imagen (también puedes pegarla o arrastrarla)",
+    attached: "Imagen adjunta", sent: "Imagen enviada", remove: "Quitar", removeTitle: "Quita la imagen",
+    send: "Enviar", stop: "Parar", temperature: "Temperatura", maxTokens: "Máx. tokens",
+    hint: "Intro envía · Mayús+Intro salto de línea",
+    connecting: "conectando…", offline: "sin conexión con el servidor", vision: "visión", tokens: "tokens",
+    noVision: "Este modelo no tiene visión.", noAnswer: "(sin respuesta)", error: "Error: ",
+    prefill: (n, ms) => `prefill ${n} tok en ${ms} ms`, firstToken: ms => `primer token ${ms} ms`,
+    web: "Buscar en la web", webTitle: "Deja que el modelo busque y lea páginas de internet para responder",
+    searching: q => `Buscando «${q}»…`, searched: (q, n) => `Búsqueda «${q}» · ${n} ${n === 1 ? "resultado" : "resultados"}`,
+    reading: "Leyendo ", readDone: "Leído: ", calling: name => `Llamando a ${name}…`,
+    toolFailed: "no se pudo: ",
+  },
+  en: {
+    settings: "Settings", settingsTitle: "Model, generation, monitoring and language", close: "Close",
+    language: "Language", models: "Model", generation: "Generation", monitor: "Monitoring",
+    load: "Load", loaded: "loaded", loadingModel: "loading…", noModels: "No .hnf files in the folder. Copy a model there and open Settings again.",
+    folder: "Folder: ", loadFailed: "Could not load: ", noModel: "no model", loading: "loading model…",
+    context: "Context", ctxAuto: "Automatic",
+    ctxNote: "Automatic uses what fits in the free VRAM. Changing it reloads the model and clears the conversation.",
+    trimmed: n => `Context full: the ${n} oldest messages were dropped from the context to keep going.`,
+    cutShort: "The answer was cut off because the context filled up. Start a new chat or raise the context in Settings.",
+    vram: "VRAM", ram: "Process RAM", kv: "Context", state: "State",
+    stateBusy: "generating", stateIdle: "idle", stateLoading: "loading model",
+    lastTurn: "Last answer", lastPrefill: "Prefill", firstTokenRow: "First token",
+    totals: "Total generated", requests: n => `${n} ${n === 1 ? "request" : "requests"}`,
+    uptime: "Uptime", noGpu: "no GPU data",
+    new: "New chat", newTitle: "Clears the conversation",
+    empty: "Type a message to start.", message: "Message",
+    emptyNoModel: "No model is loaded. Open Settings and pick one.",
+    image: "Image", imageTitle: "Attach an image (you can also paste or drop one)",
+    attached: "Attached image", sent: "Sent image", remove: "Remove", removeTitle: "Removes the image",
+    send: "Send", stop: "Stop", temperature: "Temperature", maxTokens: "Max tokens",
+    hint: "Enter sends · Shift+Enter for a new line",
+    connecting: "connecting…", offline: "no connection to the server", vision: "vision", tokens: "tokens",
+    noVision: "This model has no vision.", noAnswer: "(no answer)", error: "Error: ",
+    prefill: (n, ms) => `prefill ${n} tok in ${ms} ms`, firstToken: ms => `first token ${ms} ms`,
+    web: "Search the web", webTitle: "Lets the model search and read web pages to answer",
+    searching: q => `Searching “${q}”…`, searched: (q, n) => `Search “${q}” · ${n} ${n === 1 ? "result" : "results"}`,
+    reading: "Reading ", readDone: "Read: ", calling: name => `Calling ${name}…`,
+    toolFailed: "failed: ",
+  },
+};
+let language = localStorage.getItem("helios.lang") || (navigator.language.toLowerCase().startsWith("es") ? "es" : "en");
+if (!STRINGS[language]) language = "en";
+const t = key => STRINGS[language][key];
+
+const count = n => Number(n).toLocaleString(language === "es" ? "de" : "en");   // "de" agrupa también 4 cifras: 4.096
+function showStatus() {
+  if ($("empty")) $("empty").textContent = t(props && props.status === "no_model" ? "emptyNoModel" : "empty");
+  const ready = Boolean(props && props.status === "ok");
+  $("meter").hidden = !ready;
+  if (props && props.ctx !== undefined && !ctxBusy) $("ctx").value = String(props.ctx);
+  if (!ready) {
+    $("model").textContent = t(props === null ? "connecting" : props === false ? "offline"
+                               : props.status === "loading" ? "loading" : "noModel");
+    return;
+  }
+  const used = props.max_seq_len ? props.cache_position / props.max_seq_len : 0;
+  $("meter").classList.toggle("warn", used >= 0.85);
+  $("meterfill").style.width = Math.min(100, used * 100).toFixed(1) + "%";
+  $("model").textContent = props.model + (props.vision ? " · " + t("vision") : "");
+  $("context").textContent = `${count(props.cache_position)} / ${count(props.max_seq_len)} ${t("tokens")}`;
+}
+function applyLanguage() {
+  document.documentElement.lang = language;
+  for (const node of document.querySelectorAll("[data-t]")) node.textContent = t(node.dataset.t);
+  for (const node of document.querySelectorAll("[data-title]")) node.title = t(node.dataset.title);
+  for (const node of document.querySelectorAll("[data-alt]")) node.alt = t(node.dataset.alt);
+  for (const node of document.querySelectorAll("[data-placeholder]")) node.placeholder = t(node.dataset.placeholder);
+  for (const node of document.querySelectorAll("[data-lang]")) node.classList.toggle("on", node.dataset.lang === language);
+  showModels(); showMonitor();
+  send.textContent = t(controller ? "stop" : "send");
+  for (const node of document.querySelectorAll(".tool")) node.innerHTML = toolHtml(JSON.parse(node.dataset.event));
+  showStatus();
+}
+
+const escapeHtml = s => s.replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
+
+// Markdown reducido: bloques de código, títulos, listas, negrita, cursiva y código en línea.
+function inline(text) {
+  return escapeHtml(text)
+    .replace(/`([^`]+)`/g, "<code>$1</code>")
+    .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
+    .replace(/(^|[^*])\*([^*\s][^*]*)\*/g, "$1<em>$2</em>");
+}
+function render(markdown) {
+  const out = [];
+  const lines = markdown.split("\n");
+  let paragraph = [], list = null;
+  const flush = () => {
+    if (paragraph.length) { out.push("<p>" + paragraph.map(inline).join("<br>") + "</p>"); paragraph = []; }
+    if (list) { out.push(`<${list.tag}>` + list.items.map(i => "<li>" + inline(i) + "</li>").join("") + `</${list.tag}>`); list = null; }
+  };
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (line.trimStart().startsWith("```")) {
+      flush();
+      const code = [];
+      for (i++; i < lines.length && !lines[i].trimStart().startsWith("```"); i++) code.push(lines[i]);
+      out.push("<pre><code>" + escapeHtml(code.join("\n")) + "</code></pre>");
+      continue;
+    }
+    const heading = line.match(/^(#{1,3})\s+(.*)$/);
+    const bullet = line.match(/^\s*[-*]\s+(.*)$/);
+    const numbered = line.match(/^\s*\d+[.)]\s+(.*)$/);
+    if (heading) { flush(); out.push(`<h${heading[1].length}>` + inline(heading[2]) + `</h${heading[1].length}>`); }
+    else if (bullet || numbered) {
+      const tag = bullet ? "ul" : "ol";
+      if (paragraph.length || (list && list.tag !== tag)) flush();
+      if (!list) list = {tag, items: []};
+      list.items.push((bullet || numbered)[1]);
+    }
+    else if (!line.trim()) flush();
+    else { if (list) flush(); paragraph.push(line); }
+  }
+  flush();
+  return out.join("");
+}
+
+// Un paso de herramienta (lo que manda el servidor en `tool_event`) como línea de la respuesta.
+function toolHtml(event) {
+  const link = url => /^https?:///.test(url)
+    ? `<a href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(url)}</a>` : escapeHtml(url);
+  let line;
+  if (event.name === "web_search")
+    line = escapeHtml(event.status === "done" ? t("searched")(event.input, event.count) : t("searching")(event.input));
+  else if (event.name === "web_read")
+    line = event.status === "done"
+      ? escapeHtml(t("readDone") + (event.title ? event.title + " · " : "")) + link(event.url || event.input)
+      : escapeHtml(t("reading")) + link(event.input) + (event.status === "running" ? "…" : "");
+  else line = escapeHtml(t("calling")(event.name));
+  if (event.status === "error") line += " · " + escapeHtml(t("toolFailed") + event.error);
+  return line;
+}
+function showTool(bubble, event) {
+  const tools = bubble.querySelector(".tools");
+  let node = tools.querySelector(`[data-id="${Number(event.id)}"]`);
+  if (!node) { node = document.createElement("div"); node.dataset.id = Number(event.id); tools.appendChild(node); }
+  node.className = "tool " + (event.status === "done" ? "done" : event.status === "error" ? "error" : "running");
+  node.dataset.event = JSON.stringify(event);
+  node.innerHTML = toolHtml(event);
+}
+
+function add(kind, html) {
+  $("empty")?.remove();
+  const node = document.createElement("div");
+  node.className = kind;
+  node.innerHTML = html;
+  thread.appendChild(node);
+  node.scrollIntoView({block: "end"});
+  return node;
+}
+const nearBottom = () => {
+  const main = thread.parentElement;
+  return main.scrollHeight - main.scrollTop - main.clientHeight < 120;
+};
+
+// El motor recibe píxeles RGB8: la imagen se decodifica aquí y se manda en crudo.
+async function loadImage(file) {
+  if (!file || !file.type.startsWith("image/")) return;
+  if (!vision) { add("msg error", escapeHtml(t("noVision"))); return; }
+  const bitmap = await createImageBitmap(file);
+  const scale = Math.min(1, 1024 / Math.max(bitmap.width, bitmap.height));
+  const width = Math.max(1, Math.round(bitmap.width * scale)), height = Math.max(1, Math.round(bitmap.height * scale));
+  const canvas = document.createElement("canvas");
+  canvas.width = width; canvas.height = height;
+  const context = canvas.getContext("2d");
+  context.fillStyle = "#fff";
+  context.fillRect(0, 0, width, height);
+  context.drawImage(bitmap, 0, 0, width, height);
+  const rgba = context.getImageData(0, 0, width, height).data;
+  const rgb = new Uint8Array(width * height * 3);
+  for (let i = 0, j = 0; i < rgba.length; i += 4) { rgb[j++] = rgba[i]; rgb[j++] = rgba[i + 1]; rgb[j++] = rgba[i + 2]; }
+  let binary = "";
+  for (let i = 0; i < rgb.length; i += 32768) binary += String.fromCharCode.apply(null, rgb.subarray(i, i + 32768));
+  pending = {url: `data:image/x-rgb8;width=${width};height=${height};base64,` + btoa(binary),
+             preview: canvas.toDataURL("image/jpeg", 0.8), width, height};
+  $("thumb").src = pending.preview;
+  $("thumbinfo").textContent = `${width} × ${height}`;
+  $("preview").style.display = "flex";
+}
+function dropImage() { pending = null; $("preview").style.display = "none"; $("file").value = ""; }
+
+function busy(on) {
+  send.textContent = t(on ? "stop" : "send");
+  send.className = on ? "stop" : "primary";
+  attach.disabled = on;
+  $("new").disabled = on;
+}
+
+async function refresh() {
+  try {
+    props = await (await fetch("/props")).json();
+    vision = props.vision;
+    attach.hidden = !vision;
+    $("weblabel").hidden = !props.web_tools;
+  } catch { props = false; }
+  showStatus();
+}
+
+async function submit() {
+  if (controller) { controller.abort(); return; }
+  const text = input.value.trim();
+  if (!text && !pending) return;
+  const image = pending;
+  const content = image ? [{type: "text", text}, {type: "image_url", image_url: {url: image.url}}] : text;
+  history.push({role: "user", content});
+  add("msg user", (image ? `<img src="${image.preview}" alt="${escapeHtml(t("sent"))}">` : "") + escapeHtml(text));
+  input.value = ""; input.style.height = "auto";
+  dropImage();
+
+  const bubble = add("msg assistant", '<div class="tools"></div><div class="body"><p>…</p></div>');
+  const body = bubble.querySelector(".body");
+  const web = Boolean(props && props.web_tools && $("web").checked);
+  let answer = "", timings = null, failure = null, trimmedCount = 0, cutShort = false;
+  controller = new AbortController();
+  busy(true);
+  try {
+    const response = await fetch("/v1/chat/completions", {
+      method: "POST", signal: controller.signal, headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({messages: history, stream: true, ...(web ? {web_tools: true} : {}),
+                            temperature: Number($("temperature").value), max_tokens: Number($("maxtokens").value)}),
+    });
+    if (!response.ok) throw new Error((await response.json()).error?.message || `HTTP ${response.status}`);
+    const reader = response.body.getReader(), decoder = new TextDecoder();
+    let buffer = "";
+    for (;;) {
+      const {done, value} = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, {stream: true});
+      let end;
+      while ((end = buffer.indexOf("\n\n")) >= 0) {
+        const event = buffer.slice(0, end); buffer = buffer.slice(end + 2);
+        if (!event.startsWith("data: ") || event === "data: [DONE]") continue;
+        const data = JSON.parse(event.slice(6));
+        if (data.error) { failure = data.error.message; continue; }
+        const delta = data.choices?.[0]?.delta?.content;
+        if (delta || data.tool_event) {
+          const stick = nearBottom();
+          if (data.tool_event) showTool(bubble, data.tool_event);
+          if (delta) { answer += delta; body.innerHTML = render(answer); }
+          if (stick) bubble.scrollIntoView({block: "end"});
+        }
+        if (data.timings) timings = data.timings;
+        if (data.trimmed_messages) trimmedCount = data.trimmed_messages;
+        if (data.context_full) cutShort = true;
+      }
+    }
+  } catch (error) {
+    if (error.name !== "AbortError") failure = error.message;
+  }
+  controller = null;
+  busy(false);
+  for (const node of bubble.querySelectorAll(".tool.running")) node.className = "tool";
+  if (failure) {
+    bubble.className = "msg error";
+    bubble.textContent = t("error") + failure;
+    history.pop();
+  } else {
+    if (!answer) body.innerHTML = "<p><em>" + escapeHtml(t("noAnswer")) + "</em></p>";
+    history.push({role: "assistant", content: answer});
+    if (timings) add("metrics",
+      `${timings.tokens_per_second.toFixed(1)} tok/s · ` + t("prefill")(timings.prefill_tokens, Math.round(timings.prefill_ms)) +
+      (timings.first_token_ms >= 0 ? " · " + t("firstToken")(Math.round(timings.first_token_ms)) : ""));
+    if (trimmedCount) add("metrics warn", escapeHtml(t("trimmed")(trimmedCount)));
+    if (cutShort) add("metrics warn", escapeHtml(t("cutShort")));
+  }
+  refresh();
+  input.focus();
+}
+
+send.onclick = submit;
+$("web").checked = localStorage.getItem("helios.web") === "1";
+$("web").onchange = () => localStorage.setItem("helios.web", $("web").checked ? "1" : "0");
+// Temperatura y máximo de tokens se recuerdan entre sesiones.
+for (const id of ["temperature", "maxtokens"]) {
+  const saved = localStorage.getItem("helios." + id);
+  if (saved !== null && saved !== "" && isFinite(saved)) $(id).value = saved;
+  $(id).onchange = () => localStorage.setItem("helios." + id, $(id).value);
+}
+$("logo").src = document.querySelector("link[rel=icon]").href;
+attach.onclick = () => $("file").click();
+$("file").onchange = event => loadImage(event.target.files[0]);
+$("drop").onclick = dropImage;
+$("new").onclick = async () => {
+  history = []; dropImage();
+  thread.innerHTML = '<div class="empty" id="empty" data-t="empty"></div>';
+  applyLanguage();
+  await fetch("/reset", {method: "POST"}).catch(() => {});
+  refresh();
+};
+input.addEventListener("keydown", event => {
+  if (event.key === "Enter" && !event.shiftKey && !event.isComposing) { event.preventDefault(); submit(); }
+});
+input.addEventListener("input", () => { input.style.height = "auto"; input.style.height = Math.min(input.scrollHeight, 200) + "px"; });
+input.addEventListener("paste", event => {
+  const file = [...event.clipboardData.files].find(f => f.type.startsWith("image/"));
+  if (file) { event.preventDefault(); loadImage(file); }
+});
+addEventListener("dragover", event => { event.preventDefault(); document.body.classList.add("drag"); });
+addEventListener("dragleave", () => document.body.classList.remove("drag"));
+addEventListener("drop", event => {
+  event.preventDefault(); document.body.classList.remove("drag");
+  loadImage(event.dataTransfer.files[0]);
+});
+
+// Ajustes: modelo y contexto, generación, monitoreo e idioma. El monitoreo solo se pide con el panel abierto.
+let models = null, monitor = null, monitorTimer = null, loadingName = null, modelError = "";
+const gib = bytes => (bytes / 2 ** 30).toFixed(bytes < 10 * 2 ** 30 ? 2 : 1) + " GB";
+function showModels() {
+  if (!models) { $("models").textContent = ""; $("modelsnote").textContent = ""; return; }
+  $("models").innerHTML = models.models.length ? models.models.map(m =>
+    `<div class="model${m.loaded ? " on" : ""}"><div class="info"><div class="name">${escapeHtml(m.name.replace(/[.]hnf$/, ""))}</div>` +
+    `<div class="size">${gib(m.bytes)}</div></div>` +
+    (m.name === loadingName ? `<span class="badge">${escapeHtml(t("loadingModel"))}</span>`
+     : m.loaded ? `<span class="badge">${escapeHtml(t("loaded"))}</span>`
+     : `<button data-model="${escapeHtml(m.name)}"${loadingName || controller ? " disabled" : ""}>${escapeHtml(t("load"))}</button>`) +
+    "</div>").join("") : `<div class="note">${escapeHtml(t("noModels"))}</div>`;
+  $("modelsnote").textContent = (modelError ? t("loadFailed") + modelError + " · " : "") + t("folder") + models.dir;
+}
+function showMonitor() {
+  if (!monitor) { $("monitor").textContent = ""; return; }
+  const gauge = (label, value, fraction) =>
+    `<div class="gauge${fraction >= 0.9 ? " warn" : ""}"><div class="line"><span>${escapeHtml(label)}</span><span>${escapeHtml(value)}</span></div>` +
+    `<div class="bar"><div style="width:${Math.max(0, Math.min(100, fraction * 100)).toFixed(1)}%"></div></div></div>`;
+  const tile = (label, value, detail) =>
+    `<div class="tile"><span>${escapeHtml(label)}</span><b>${escapeHtml(value)}</b>${detail ? ` <small>${escapeHtml(detail)}</small>` : ""}</div>`;
+  const minutes = Math.floor(monitor.uptime_s / 60);
+  const state = monitor.loading ? "stateLoading" : monitor.busy ? "stateBusy" : "stateIdle";
+  const gpu = monitor.gpus[0];
+  let html = `<div class="state"><span>${escapeHtml(gpu ? gpu.name || "GPU " + gpu.index : t("noGpu"))}</span>` +
+             `<b${state === "stateIdle" ? "" : ' class="busy"'}>${escapeHtml(t(state))}</b></div>`;
+  for (const g of monitor.gpus)
+    html += gauge(monitor.gpus.length > 1 ? `${t("vram")} ${g.index}` : t("vram"),
+                  `${gib(g.memory_used)} / ${gib(g.memory_total)}`, g.memory_used / g.memory_total);
+  html += gauge(t("kv"), `${count(monitor.cache_position)} / ${count(monitor.max_seq_len)}`,
+                monitor.max_seq_len ? monitor.cache_position / monitor.max_seq_len : 0);
+  html += '<div class="tiles">';
+  if (monitor.requests) {
+    html += tile(t("lastTurn"), `${monitor.last.tokens_per_second.toFixed(1)} tok/s`, `${monitor.last.generated_tokens} tok`) +
+            tile(t("lastPrefill"), `${Math.round(monitor.last.prefill_ms)} ms`, `${monitor.last.prefill_tokens} tok`) +
+            (monitor.last.first_token_ms >= 0 ? tile(t("firstTokenRow"), `${Math.round(monitor.last.first_token_ms)} ms`) : "");
+  }
+  html += tile(t("ram"), gib(monitor.process_memory)) +
+          tile(t("totals"), `${count(monitor.generated_tokens)} tok`, t("requests")(monitor.requests)) +
+          tile(t("uptime"), minutes >= 60 ? `${Math.floor(minutes / 60)} h ${minutes % 60} min` : `${minutes} min`) +
+          "</div>";
+  $("monitor").innerHTML = html;
+}
+async function refreshModels() {
+  try { models = await (await fetch("/models")).json(); } catch { models = null; }
+  showModels();
+}
+async function refreshMonitor() {
+  try { monitor = await (await fetch("/monitor")).json(); } catch { monitor = null; }
+  showMonitor();
+}
+function openSettings(open) {
+  $("settings").hidden = $("shade").hidden = !open;
+  clearInterval(monitorTimer);
+  if (!open) return;
+  refreshModels(); refreshMonitor();
+  monitorTimer = setInterval(refreshMonitor, 2000);
+}
+$("opensettings").onclick = $("model").onclick = () => openSettings(true);
+$("closesettings").onclick = $("shade").onclick = () => openSettings(false);
+addEventListener("keydown", event => { if (event.key === "Escape" && !$("settings").hidden) openSettings(false); });
+for (const node of document.querySelectorAll("[data-lang]")) node.onclick = () => {
+  language = node.dataset.lang;
+  localStorage.setItem("helios.lang", language);
+  applyLanguage();
+};
+// Cambiar de modelo vacía la conversación: el KV es del modelo que se va.
+$("models").onclick = async event => {
+  const name = event.target.dataset?.model;
+  if (!name || loadingName || controller) return;
+  loadingName = name; modelError = "";
+  showModels();
+  try {
+    const response = await fetch("/models/load", {method: "POST", headers: {"Content-Type": "application/json"},
+                                                  body: JSON.stringify({name})});
+    if (!response.ok) modelError = (await response.json()).error?.message || `HTTP ${response.status}`;
+    else {
+      history = []; dropImage();
+      thread.innerHTML = '<div class="empty" id="empty" data-t="empty"></div>';
+    }
+  } catch (error) { modelError = error.message; }
+  loadingName = null;
+  await refresh();
+  applyLanguage();
+  refreshModels(); refreshMonitor();
+};
+$("ctx").onchange = async () => {
+  if (loadingName || controller) { showStatus(); return; }
+  const loaded = models && models.models.find(m => m.loaded);
+  ctxBusy = true; loadingName = loaded ? loaded.name : " "; modelError = "";
+  $("ctx").disabled = true; showModels();
+  const value = $("ctx").value;
+  try {
+    const response = await fetch("/models/load", {method: "POST", headers: {"Content-Type": "application/json"},
+                                                  body: JSON.stringify({ctx: value === "auto" ? "auto" : Number(value)})});
+    if (!response.ok) modelError = (await response.json()).error?.message || `HTTP ${response.status}`;
+    else if (loaded) {
+      history = []; dropImage();
+      thread.innerHTML = '<div class="empty" id="empty" data-t="empty"></div>';
+    }
+  } catch (error) { modelError = error.message; }
+  ctxBusy = false; loadingName = null; $("ctx").disabled = false;
+  await refresh();
+  applyLanguage();
+  refreshModels(); refreshMonitor();
+};
+applyLanguage();
+// Arrancado sin modelo, lo primero es elegir uno.
+refresh().then(() => { if (props && props.status === "no_model") openSettings(true); });
+</script>
+</body>
+</html>

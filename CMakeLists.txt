@@ -1,0 +1,615 @@
+# CMakeLists.txt
+# HELIOS ENGINE - Build Configuration
+# ====================================
+#
+# Build (Linux):
+#   mkdir build && cd build
+#   cmake ..
+#   make -j$(nproc)
+#
+# Build (Windows, desde "x64 Native Tools Command Prompt for VS 2022", con el
+# CUDA Toolkit instalado):
+#   cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+#   cmake --build build
+#
+# Run tests:
+#   ./test_tensor
+#
+
+cmake_minimum_required(VERSION 3.18)
+project(helios-engine LANGUAGES CXX CUDA)
+
+# ============================================================================
+# C++ / CUDA Standards
+# ============================================================================
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CUDA_STANDARD 17)
+set(CMAKE_CUDA_STANDARD_REQUIRED ON)
+
+# ============================================================================
+# CUDA Architecture
+# ============================================================================
+
+# "native" detecta la GPU local (RTX 5070 = Blackwell sm_120, requiere CUDA 12.8+)
+# Para builds portables usar lista explícita, p.ej. "86;89;120"
+# (ojo: CUDA 13 eliminó soporte para < sm_75)
+#
+# Para repartir un binario: -DHELIOS_CUDA_ARCHITECTURES="75;86;89;120" (RTX 2000, 3000,
+# 4000 y 5000). Lleva el código de todas y tarda varias veces más en compilar.
+set(HELIOS_CUDA_ARCHITECTURES "native" CACHE STRING
+    "Arquitecturas CUDA: native (la GPU de esta máquina) o una lista, p.ej. 75;86;89;120")
+set(CMAKE_CUDA_ARCHITECTURES "${HELIOS_CUDA_ARCHITECTURES}")
+
+# nvcc declara el directorio de su propio gcc. Si CXX es más nuevo, ese -L hace
+# enlazar un libstdc++ viejo que no tiene los símbolos del código ya compilado.
+list(FILTER CMAKE_CUDA_IMPLICIT_LINK_DIRECTORIES EXCLUDE REGEX "/gcc/")
+
+# ============================================================================
+# Compiler Flags
+# ============================================================================
+
+# Release by default
+if(NOT CMAKE_BUILD_TYPE)
+    set(CMAKE_BUILD_TYPE Release)
+endif()
+
+set(CMAKE_CUDA_FLAGS "${CMAKE_CUDA_FLAGS} --use_fast_math")
+
+if(MSVC)
+    # Windows: nvcc solo admite cl.exe como compilador anfitrión. Se dejan los
+    # flags de optimización que CMake pone para MSVC (/O2 en Release) y se
+    # añade lo que hace falta para que este código compile igual que con GCC.
+    #   /utf-8   las fuentes y sus cadenas están en UTF-8
+    #   /bigobj  unidades grandes (grafos, kernels con muchas plantillas)
+    add_compile_options(
+        $<$<COMPILE_LANGUAGE:CXX>:/utf-8>
+        $<$<COMPILE_LANGUAGE:CXX>:/bigobj>
+        $<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=/utf-8>
+        $<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=/bigobj>)
+    add_compile_definitions(
+        _CRT_SECURE_NO_WARNINGS   # getenv, fopen, localtime: API estándar
+        _USE_MATH_DEFINES
+        NOMINMAX                  # que <windows.h> no pise std::min/std::max
+        WIN32_LEAN_AND_MEAN)
+    # Linux da 8 MiB de pila por hilo; Windows, 1 MiB. Igualarlo evita que
+    # un desbordamiento de pila aparezca solo en este sistema.
+    add_link_options(/STACK:8388608)
+else()
+    # C++ flags
+    set(CMAKE_CXX_FLAGS_RELEASE "-O3 -march=native -DNDEBUG")
+    set(CMAKE_CXX_FLAGS_DEBUG "-g -O0 -DDEBUG")
+
+    # CUDA flags
+    set(CMAKE_CUDA_FLAGS_RELEASE "-O3 -DNDEBUG")
+    set(CMAKE_CUDA_FLAGS_DEBUG "-g -G -O0 -DDEBUG")
+endif()
+
+# ============================================================================
+# Source Files
+# ============================================================================
+
+set(ENGINE_SOURCES
+    src/platform.cpp
+    src/dtype.cpp
+    src/optype.cpp
+    src/tensor.cpp
+    src/memory.cpp
+    src/command.cpp
+    src/engine.cpp
+    src/hnf_loader.cpp
+    src/hnf10.cpp
+    src/model_capabilities.cpp
+    src/multimodal_adapter.cpp
+    src/mapped_weight_pipeline.cpp
+    src/gemma4_ple.cpp
+    src/gemma4_split.cpp
+    src/gemma4_multimodal.cpp
+    src/gemma4_validator.cpp
+    src/gemma4_vision_validator.cpp
+    src/gemma4_vision_preprocess.cpp
+    src/gemma4_vision_runner.cpp
+    kernels/qwen35_vision.cu
+    src/gemma4_unified_embedder.cpp
+    src/gemma4_unified_adapter.cpp
+    src/graph_builder.cpp
+    src/sampler.cpp
+    src/htf_tokenizer.cpp
+    src/chat_template.cpp
+    src/hexos_bridge.cpp
+    src/ck_policy.cpp
+    src/inference_session.cpp
+)
+
+# CUDA kernels
+set(KERNEL_SOURCES
+    kernels/elementwise.cu
+    kernels/activations.cu
+    kernels/normalization.cu
+    kernels/linear.cu
+    kernels/matmul_hq31k.cu
+    kernels/matmul_hqs_compact.cu
+    kernels/matmul_cublas.cu
+    kernels/hqs_v3.cu
+    kernels/hqs_v4.cu
+    kernels/hq8.cu
+    kernels/attention.cu
+    kernels/attention_flash_decode.cu
+    kernels/attention_global_grouped.cu
+    kernels/attention_prefill_gemm.cu
+    kernels/attention_prefill_flash.cu
+    kernels/sampling.cu
+    kernels/fused_add_rmsnorm.cu
+    kernels/gemma4_vision.cu
+    kernels/moe.cu
+    kernels/delta_net.cu
+    kernels/register_kernels.cpp
+)
+
+# ============================================================================
+# Find CUDA Toolkit
+# ============================================================================
+
+find_package(CUDAToolkit REQUIRED)
+
+# Preferir lo que reporta find_package: funciona con cualquier version y
+# cualquier prefijo de instalacion. Las rutas fijas de abajo solo son el
+# ultimo recurso — adivinar "cuda-12.6" rompia en maquinas con otra version.
+set(CUDA_INCLUDE_DIR ${CUDAToolkit_INCLUDE_DIRS})
+if(NOT CUDA_INCLUDE_DIR)
+    set(CUDA_INCLUDE_DIR "/usr/local/cuda/include")
+    if(NOT EXISTS "${CUDA_INCLUDE_DIR}/cuda_runtime.h")
+        set(CUDA_INCLUDE_DIR "/usr/local/cuda-12.6/include")
+    endif()
+endif()
+
+message(STATUS "CUDA include dir: ${CUDA_INCLUDE_DIR}")
+
+# ============================================================================
+# Library
+# ============================================================================
+
+add_library(helios-engine STATIC
+    ${ENGINE_SOURCES}
+    ${KERNEL_SOURCES}
+)
+
+target_include_directories(helios-engine PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/src
+    ${CMAKE_CURRENT_SOURCE_DIR}/kernels
+    ${CUDA_INCLUDE_DIR}
+)
+
+# HNFv10: CRC32 de zlib y xxh3-128 de libxxhash del sistema (no hay cabecera de desarrollo:
+# src/hnf10.cpp declara la función con la misma ABI que xxhash.h 0.8).
+if(WIN32)
+    # Windows no trae ninguna de las dos de sistema.
+    #  - zlib solo se usa por su CRC-32: si no aparece (vcpkg, conda...), el
+    #    motor usa el de src/crc32.hpp, que da el mismo resultado.
+    #  - xxhash: el paquete de vcpkg si está; si no, se baja la versión fijada
+    #    y se compila su único fichero.
+    # Las externas solo se buscan si se pide (-DHELIOS_SYSTEM_DEPS=ON, pensado
+    # para vcpkg): una búsqueda a ciegas puede dar con las de MinGW/MSYS que
+    # haya en el PATH, que no enlazan con MSVC.
+    option(HELIOS_SYSTEM_DEPS "Windows: buscar zlib, xxhash y libpng ya instaladas" OFF)
+    if(HELIOS_SYSTEM_DEPS)
+        find_package(ZLIB QUIET)
+        find_package(xxHash CONFIG QUIET)
+    endif()
+    if(TARGET xxHash::xxhash)
+        set(XXHASH_LIBRARY xxHash::xxhash)
+    else()
+        include(FetchContent)
+        FetchContent_Declare(helios_xxhash
+            GIT_REPOSITORY https://github.com/Cyan4973/xxHash.git
+            GIT_TAG e626a72bc2321cd320e953a0ccf1584cad60f363  # v0.8.3
+            SOURCE_SUBDIR _sin_cmake_propio)                  # solo las fuentes
+        FetchContent_MakeAvailable(helios_xxhash)
+        enable_language(C)
+        add_library(helios-xxhash STATIC ${helios_xxhash_SOURCE_DIR}/xxhash.c)
+        set(XXHASH_LIBRARY helios-xxhash)
+    endif()
+else()
+    find_package(ZLIB REQUIRED)
+    find_library(XXHASH_LIBRARY NAMES xxhash libxxhash.so.0 PATHS /usr/lib/x86_64-linux-gnu REQUIRED)
+endif()
+target_link_libraries(helios-engine PUBLIC
+    CUDA::cudart
+    CUDA::cublas
+    ${XXHASH_LIBRARY}
+)
+if(ZLIB_FOUND)
+    target_link_libraries(helios-engine PUBLIC ZLIB::ZLIB)
+else()
+    target_compile_definitions(helios-engine PUBLIC HELIOS_BUILTIN_CRC32)
+endif()
+
+# ============================================================================
+# Tests
+# ============================================================================
+
+# TensorRegistry test
+add_executable(test_tensor tests/test_tensor.cpp)
+target_link_libraries(test_tensor PRIVATE helios-engine)
+
+# MemoryPool test
+add_executable(test_memory tests/test_memory.cpp)
+target_link_libraries(test_memory PRIVATE helios-engine)
+
+# CommandBuffer test
+add_executable(test_command tests/test_command.cpp)
+target_link_libraries(test_command PRIVATE helios-engine)
+
+# Engine test
+add_executable(test_engine tests/test_engine.cpp)
+target_link_libraries(test_engine PRIVATE helios-engine)
+
+# Kernel test (CUDA)
+add_executable(test_kernels tests/test_kernels.cu)
+target_link_libraries(test_kernels PRIVATE helios-engine)
+
+# HQ3.1K additive dtype/layout and CUDA GEMV
+add_executable(test_hq31k tests/test_hq31k.cu)
+target_link_libraries(test_hq31k PRIVATE helios-engine)
+
+# Experimental HQ6.2K input-embedding lookup (no general matmul contract)
+add_executable(test_hq62_embedding tests/test_hq62_embedding.cu)
+target_link_libraries(test_hq62_embedding PRIVATE helios-engine)
+
+# Compact HQS matrices wider than one shared-memory window must keep using the
+# native chunked GEMV (Qwen2.5-Coder down_proj: K=18944).
+add_executable(test_hqs_wide tests/test_hqs_wide.cu)
+target_link_libraries(test_hqs_wide PRIVATE helios-engine)
+
+# Symmetric HQ4.2K/HQ5.2K CPU/CUDA parity for decode, prefill and embedding.
+add_executable(test_hqs_symmetric tests/test_hqs_symmetric.cu)
+target_link_libraries(test_hqs_symmetric PRIVATE helios-engine)
+
+# HNF Loader test
+add_executable(test_hnf_loader tests/test_hnf_loader.cpp)
+target_link_libraries(test_hnf_loader PRIVATE helios-engine)
+
+# Gemma 4 HNF/GM4X metadata contract (no model weights or CUDA allocations)
+add_executable(test_gemma4_metadata tests/test_gemma4_metadata.cpp)
+target_link_libraries(test_gemma4_metadata PRIVATE helios-engine)
+target_compile_definitions(test_gemma4_metadata PRIVATE
+    GM4X_V2_FIXTURES="${CMAKE_SOURCE_DIR}/tests/data/gm4x-v2")
+
+# Gemma 4 GM4V, visual inventory and optional real block load/unload
+add_executable(test_gemma4_vision_metadata tests/test_gemma4_vision_metadata.cpp)
+target_link_libraries(test_gemma4_vision_metadata PRIVATE helios-engine)
+
+# Gemma 4 RGB resize/patchify/position preprocessing (no image decoder)
+add_executable(test_gemma4_vision_preprocess tests/test_gemma4_vision_preprocess.cpp)
+target_link_libraries(test_gemma4_vision_preprocess PRIVATE helios-engine)
+
+# Gemma 4 independent FP16 vision runner, verified one boundary at a time
+add_executable(test_gemma4_vision_runner tests/test_gemma4_vision_runner.cu)
+target_link_libraries(test_gemma4_vision_runner PRIVATE helios-engine)
+
+# Gemma 4 12B unified image/audio embedders against the Python oracle
+add_executable(test_gemma4_unified_embedder tests/test_gemma4_unified_embedder.cu)
+target_link_libraries(test_gemma4_unified_embedder PRIVATE helios-engine)
+
+add_executable(test_gemma4_multimodal tests/test_gemma4_multimodal.cu)
+target_link_libraries(test_gemma4_multimodal PRIVATE helios-engine)
+
+# Gemma 4 numerical primitives, isolated from graph construction
+add_executable(test_gemma4_primitives tests/test_gemma4_primitives.cu)
+target_link_libraries(test_gemma4_primitives PRIVATE helios-engine)
+
+# Gemma 4 MoE contra una referencia generada con Transformers
+add_executable(test_gemma4_moe tests/test_gemma4_moe.cu)
+target_link_libraries(test_gemma4_moe PRIVATE helios-engine)
+
+# Gated DeltaNet (Qwen3.5) contra un cálculo en CPU, de golpe y por partes
+add_executable(test_delta_net tests/test_delta_net.cu)
+target_link_libraries(test_delta_net PRIVATE helios-engine)
+
+# Qwen3.5 capa a capa: vuelca cada salida para compararla con tools/reference/qwen35_ref.py.
+# No es un add_test: necesita un HNF que no vive en el repositorio.
+add_executable(qwen35_dump tools/qwen35_dump.cu)
+target_link_libraries(qwen35_dump PRIVATE helios-engine)
+add_executable(qwen35_vision_dump tools/qwen35_vision_dump.cu)
+target_link_libraries(qwen35_vision_dump PRIVATE helios-engine)
+
+# Cola MoE de una capa real contra el oraculo FP32. Necesita references/ y no es
+# un add_test porque esos datos no viven en el repositorio.
+add_executable(gemma4_moe_generate tools/gemma4_moe_generate.cu)
+target_link_libraries(gemma4_moe_generate PRIVATE helios-engine)
+
+add_executable(gemma4_moe_control_replay tools/gemma4_moe_control_replay.cu)
+target_link_libraries(gemma4_moe_control_replay PRIVATE helios-engine)
+
+# GPTQ sobre rejillas HQS para las herramientas de refinado; el runtime no enlaza cuSOLVER.
+add_library(helios-gptq STATIC src/gptq.cu)
+target_link_libraries(helios-gptq PUBLIC helios-engine CUDA::cublas CUDA::cusolver)
+add_executable(test_gptq tests/test_gptq.cu)
+target_link_libraries(test_gptq PRIVATE helios-gptq)
+add_executable(hnf_refine tools/hnf_refine.cu)
+target_link_libraries(hnf_refine PRIVATE helios-gptq)
+# qwen35_refine usa pread/fsync de POSIX y aún no está portado a Windows.
+if(NOT WIN32)
+    add_executable(qwen35_refine tools/qwen35_refine.cu)
+    target_link_libraries(qwen35_refine PRIVATE helios-gptq)
+endif()
+
+add_executable(test_gemma4_split tests/test_gemma4_split.cu)
+target_link_libraries(test_gemma4_split PRIVATE helios-engine)
+
+add_executable(test_gemma4_moe_layer tests/test_gemma4_moe_layer.cu)
+target_link_libraries(test_gemma4_moe_layer PRIVATE helios-engine)
+
+# Gemma 4 complete PLE preparation path and real-weight numerical reference
+add_executable(test_gemma4_ple tests/test_gemma4_ple.cu)
+target_link_libraries(test_gemma4_ple PRIVATE helios-engine)
+
+# Gemma 4 heterogeneous scratch and explicit first-layer graph
+add_executable(test_gemma4_graph tests/test_gemma4_graph.cu)
+target_link_libraries(test_gemma4_graph PRIVATE helios-engine)
+
+# Gemma 4 heterogeneous/shared KV layout and local/global cached attention
+add_executable(test_gemma4_kv tests/test_gemma4_kv.cu)
+target_link_libraries(test_gemma4_kv PRIVATE helios-engine)
+
+# Gemma 4 HTF3 tokenizer contract and reference vectors
+add_executable(test_gemma4_tokenizer tests/test_gemma4_tokenizer.cpp)
+target_link_libraries(test_gemma4_tokenizer PRIVATE helios-engine)
+
+# Canonical text-only Gemma 4 chat framing
+add_executable(test_chat_template tests/test_chat_template.cpp)
+target_link_libraries(test_chat_template PRIVATE helios-engine)
+
+# CK turn framing is deterministic and model/GPU independent.
+add_executable(test_ck_policy tests/test_ck_policy.cpp)
+target_link_libraries(test_ck_policy PRIVATE helios-engine)
+
+# Real HNF inspector (with block loading test)
+add_executable(inspect_hnf tools/inspect_hnf.cpp)
+target_link_libraries(inspect_hnf PRIVATE helios-engine)
+
+# Stable metadata-only boundary consumed by HexOS. It does not create a CUDA
+# context or load model weights.
+add_executable(helios_model_probe tools/helios_model_probe.cpp)
+target_link_libraries(helios_model_probe PRIVATE helios-engine)
+
+# Lector HNFv10 con ficheros del escritor de Rust (helios_convert_v10, `hnf10 fixtures`).
+add_executable(test_hnf10 tests/test_hnf10.cpp)
+target_link_libraries(test_hnf10 PRIVATE helios-engine)
+
+# Configuración efectiva clave a clave, para comparar formatos del mismo modelo.
+add_executable(hnf_config_dump tools/hnf_config_dump.cpp)
+target_link_libraries(hnf_config_dump PRIVATE helios-engine)
+
+# Enable testing
+enable_testing()
+add_test(NAME TensorRegistryTest COMMAND test_tensor)
+add_test(NAME MemoryPoolTest COMMAND test_memory)
+add_test(NAME CommandBufferTest COMMAND test_command)
+add_test(NAME EngineTest COMMAND test_engine)
+add_test(NAME KernelTest COMMAND test_kernels)
+add_test(NAME HQ31KTest COMMAND test_hq31k)
+add_test(NAME HQ62EmbeddingTest COMMAND test_hq62_embedding)
+add_test(NAME HqsWideKTest COMMAND test_hqs_wide)
+add_test(NAME HqsSymmetricTest COMMAND test_hqs_symmetric)
+add_test(NAME HnfLoaderTest COMMAND test_hnf_loader)
+add_test(NAME Gemma4MetadataTest COMMAND test_gemma4_metadata)
+add_test(NAME Gemma4VisionMetadataTest COMMAND test_gemma4_vision_metadata)
+add_test(NAME Gemma4VisionPreprocessTest COMMAND test_gemma4_vision_preprocess)
+add_test(NAME Gemma4VisionRunnerTest COMMAND test_gemma4_vision_runner)
+# Torre visual del 26B con pesos reales contra el oráculo FP32
+# (tools/gemma4_vision_oracle.py). Se salta si este equipo no tiene los ficheros.
+set(HELIOS_26B_VISION_HNF
+    "$ENV{HOME}/Documentos/GitHub/helios_convert_v10/output/gemma4-26b-moe-dense-hq8-gptq-vision.v10.hnf"
+    CACHE FILEPATH "HNFv10 del 26B con visión para Gemma4VisionRunner26BTest")
+set(HELIOS_26B_VISION_ORACLE "$ENV{HOME}/.cache/helios/gemma4_vision_oracle/26b-fp32"
+    CACHE PATH "Oráculo FP32 de la torre del 26B")
+add_test(NAME Gemma4VisionRunner26BTest
+         COMMAND test_gemma4_vision_runner ${HELIOS_26B_VISION_HNF} ${HELIOS_26B_VISION_ORACLE})
+set_tests_properties(Gemma4VisionRunner26BTest PROPERTIES SKIP_RETURN_CODE 77)
+add_test(NAME Gemma4MultimodalTest COMMAND test_gemma4_multimodal)
+add_test(NAME Gemma4UnifiedEmbedderTest COMMAND test_gemma4_unified_embedder)
+add_test(NAME Gemma4PrimitivesTest COMMAND test_gemma4_primitives)
+add_test(NAME Gemma4SplitTest COMMAND test_gemma4_split)
+add_test(NAME Gemma4MoeTest COMMAND test_gemma4_moe ${CMAKE_SOURCE_DIR}/tests/data/gemma4_moe_small.bin)
+add_test(NAME DeltaNetTest COMMAND test_delta_net)
+add_test(NAME Gemma4PleTest COMMAND test_gemma4_ple)
+add_test(NAME Gemma4GraphTest COMMAND test_gemma4_graph)
+add_test(NAME Gemma4KVTest COMMAND test_gemma4_kv)
+add_executable(test_attention_split tests/test_attention_split.cu)
+target_link_libraries(test_attention_split PRIVATE helios-engine)
+add_test(NAME AttentionSplitTest COMMAND test_attention_split)
+add_executable(test_attention_flash_decode tests/test_attention_flash_decode.cu)
+target_link_libraries(test_attention_flash_decode PRIVATE helios-engine)
+add_test(NAME AttentionFlashDecodeTest COMMAND test_attention_flash_decode)
+add_executable(test_gemv_variants tests/test_gemv_variants.cu)
+target_link_libraries(test_gemv_variants PRIVATE helios-engine)
+add_test(NAME GemvVariantsTest COMMAND test_gemv_variants)
+add_executable(test_attention_prefill_gemm tests/test_attention_prefill_gemm.cu)
+target_link_libraries(test_attention_prefill_gemm PRIVATE helios-engine)
+add_test(NAME AttentionPrefillGemmTest COMMAND test_attention_prefill_gemm)
+add_executable(test_attention_prefill_flash tests/test_attention_prefill_flash.cu)
+target_link_libraries(test_attention_prefill_flash PRIVATE helios-engine)
+add_test(NAME AttentionPrefillFlashTest COMMAND test_attention_prefill_flash)
+add_executable(test_attention_split_model tests/test_attention_split_model.cu)
+target_link_libraries(test_attention_split_model PRIVATE helios-engine)
+add_executable(test_attention_prefill tests/test_attention_prefill.cu)
+target_link_libraries(test_attention_prefill PRIVATE helios-engine)
+add_test(NAME AttentionPrefillTest COMMAND test_attention_prefill)
+add_executable(test_attention_prefill_model tests/test_attention_prefill_model.cu)
+target_link_libraries(test_attention_prefill_model PRIVATE helios-engine)
+add_test(NAME GptqTest COMMAND test_gptq)
+add_test(NAME Hnf10ReaderTest COMMAND test_hnf10 ${CMAKE_SOURCE_DIR}/tests/data/hnf10)
+add_test(NAME Gemma4TokenizerTest COMMAND test_gemma4_tokenizer)
+add_test(NAME ChatTemplateTest COMMAND test_chat_template)
+add_test(NAME CkPolicyTest COMMAND test_ck_policy)
+
+# Generation test with KV cache
+add_executable(test_generate_kv tests/test_generate_kv.cpp)
+target_link_libraries(test_generate_kv PRIVATE helios-engine)
+
+# Tokenizer test
+add_executable(test_tokenizer tests/test_tokenizer.cpp)
+target_link_libraries(test_tokenizer PRIVATE helios-engine)
+
+# Gemma 4 complete greedy/sampled generation through heterogeneous/shared KV
+add_executable(test_gemma4_generate tests/test_gemma4_generate.cu)
+target_link_libraries(test_gemma4_generate PRIVATE helios-engine)
+
+# Gemma 4 raw-logit dump for converter quantization experiments
+add_executable(gemma4_dump_logits tools/gemma4_dump_logits.cu)
+target_link_libraries(gemma4_dump_logits PRIVATE helios-engine)
+
+add_executable(gemma4_multimodal_dump tools/gemma4_multimodal_dump.cu)
+target_link_libraries(gemma4_multimodal_dump PRIVATE helios-engine)
+
+# V6 product probe: PNG decoding remains a CLI dependency; the engine API
+# continues to consume dependency-free RGB8 buffers supplied by HexOS/UI.
+if(NOT WIN32 OR HELIOS_SYSTEM_DEPS)
+    find_package(PNG QUIET)
+endif()
+if(PNG_FOUND)
+    add_executable(gemma4_vision_chat tools/gemma4_vision_chat.cu)
+    target_link_libraries(gemma4_vision_chat PRIVATE helios-engine PNG::PNG)
+else()
+    message(STATUS "libpng not found: gemma4_vision_chat V6 will not be built")
+endif()
+
+# Gemma 4 token-by-token quality calibration (NLL/entropy/top-1)
+add_executable(gemma4_calibrate tools/gemma4_calibrate.cu)
+target_link_libraries(gemma4_calibrate PRIVATE helios-engine)
+
+# ========== HELIOS CHAT (heredado) ==========
+# Chat de terminal con bucle de generación y KV propios, anterior a
+# InferenceSession. No recibe lo nuevo (plan de colocación, caché de expertos,
+# contexto automático). Se conserva porque tools/calibrate.py y tools/hq31_ab.py
+# lo usan por defecto y sirve de oráculo de paridad.
+add_executable(helios_chat heredado/helios_chat.cpp)
+target_link_libraries(helios_chat PRIVATE helios-engine)
+
+# ===== HELIOS RUNTIME (E1: eventos tipados, ruta paralela al REPL) ==========
+# No sustituye a helios_chat: convive con el. helios_chat sigue siendo el
+# oraculo contra el que se mide la paridad.
+add_executable(test_mini_json tests/test_mini_json.cpp)
+add_test(NAME mini_json COMMAND test_mini_json)
+
+# Volcador de referencia del CK (E2): no toca CUDA, solo la politica.
+add_executable(ck_dump tools/ck_dump.cpp src/ck_policy.cpp)
+target_include_directories(ck_dump PRIVATE src)
+
+# Icono de los ejecutables que se reparten (solo Windows; en Linux lo pone el paquete).
+if(WIN32)
+    enable_language(RC)
+    set(HELIOS_ICON_RC assets/icono/hector.rc)
+endif()
+
+add_executable(helios_runtime tools/helios_runtime.cpp ${HELIOS_ICON_RC})
+target_link_libraries(helios_runtime PRIVATE helios-engine)
+
+# helios_server: HTTP local (API compatible con OpenAI) con la página de chat
+# dentro del binario. La página se vuelca a un array de bytes al configurar.
+set(HELIOS_SERVER_PAGE ${CMAKE_CURRENT_SOURCE_DIR}/tools/helios_server.html)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${HELIOS_SERVER_PAGE})
+file(READ ${HELIOS_SERVER_PAGE} HELIOS_SERVER_PAGE_HEX HEX)
+string(LENGTH "${HELIOS_SERVER_PAGE_HEX}" HELIOS_SERVER_PAGE_SIZE)
+math(EXPR HELIOS_SERVER_PAGE_SIZE "${HELIOS_SERVER_PAGE_SIZE} / 2")
+string(REGEX REPLACE "(................................................................)" "\\1\n"
+       HELIOS_SERVER_PAGE_HEX "${HELIOS_SERVER_PAGE_HEX}")
+string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," HELIOS_SERVER_PAGE_HEX "${HELIOS_SERVER_PAGE_HEX}")
+file(GENERATE OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/generated/helios_server_page.hpp CONTENT
+"// Generado desde tools/helios_server.html: no editar.
+#pragma once
+#include <cstddef>
+static const unsigned char kServerPage[] = {
+${HELIOS_SERVER_PAGE_HEX}
+};
+static const size_t kServerPageSize = ${HELIOS_SERVER_PAGE_SIZE};
+")
+add_executable(helios_server tools/helios_server.cpp tools/stb_image_impl.cpp ${HELIOS_ICON_RC})
+# stb_image es de terceros: se compila sin avisos.
+if(MSVC)
+    set_source_files_properties(tools/stb_image_impl.cpp PROPERTIES COMPILE_OPTIONS "/w")
+else()
+    set_source_files_properties(tools/stb_image_impl.cpp PROPERTIES COMPILE_OPTIONS "-w")
+endif()
+target_link_libraries(helios_server PRIVATE helios-engine)
+target_include_directories(helios_server PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/generated)
+if(WIN32)
+    target_link_libraries(helios_server PRIVATE ws2_32 shell32 advapi32)
+endif()
+
+# Herramientas web del servidor: lo que se comprueba sin red (URL, direcciones
+# privadas, HTML a texto, resultados del buscador).
+add_executable(test_web_tools tests/test_web_tools.cpp)
+if(WIN32)
+    target_link_libraries(test_web_tools PRIVATE ws2_32)
+endif()
+add_test(NAME web_tools COMMAND test_web_tools)
+
+# helios_server de extremo a extremo: arranca el ejecutable sin modelo y le habla
+# por HTTP (carga, contexto, turnos, streaming, recorte). Se salta si este equipo
+# no tiene el HNF; ocupa la GPU, así que no convive con otro servidor cargado.
+set(HELIOS_SERVER_TEST_HNF
+    "$ENV{HOME}/Documentos/GitHub/helios_convert_v10/output/gemma4-e4b-it-compacto-vision.v10.hnf"
+    CACHE FILEPATH "HNF de Gemma 4 pequeño para ServerEndToEndTest")
+add_executable(test_server_e2e tests/test_server_e2e.cpp)
+if(WIN32)
+    target_link_libraries(test_server_e2e PRIVATE ws2_32)
+endif()
+add_dependencies(test_server_e2e helios_server)
+add_test(NAME ServerEndToEndTest
+         COMMAND test_server_e2e $<TARGET_FILE:helios_server> ${HELIOS_SERVER_TEST_HNF})
+set_tests_properties(ServerEndToEndTest PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 900)
+
+# Puente de prompts preformateados para clientes antiguos (heredado).
+add_executable(helios_formatted heredado/helios_formatted.cpp)
+target_link_libraries(helios_formatted PRIVATE helios-engine)
+target_include_directories(helios_formatted PRIVATE src)
+
+# Aislamiento entre sesiones sobre unos mismos pesos.
+add_executable(sesiones_test tools/sesiones_test.cpp)
+target_link_libraries(sesiones_test PRIVATE helios-engine)
+target_include_directories(sesiones_test PRIVATE src)
+
+# Real-weight regression: explicit HNF argument, never silently skipped by CTest.
+add_executable(test_inference_session_gemma4 tests/test_inference_session_gemma4.cpp)
+target_link_libraries(test_inference_session_gemma4 PRIVATE helios-engine)
+
+add_executable(test_inference_cancellation tests/test_inference_cancellation.cpp)
+target_link_libraries(test_inference_cancellation PRIVATE helios-engine)
+# Tampoco es un add_test: necesita un HNF de la familia Qwen3.5.
+add_executable(test_qwen35_session tests/test_qwen35_session.cpp)
+target_link_libraries(test_qwen35_session PRIVATE helios-engine)
+
+# ============================================================================
+# Info
+# ============================================================================
+
+message(STATUS "")
+message(STATUS "=== HELIOS ENGINE ===")
+message(STATUS "Build type: ${CMAKE_BUILD_TYPE}")
+message(STATUS "CUDA architectures: ${CMAKE_CUDA_ARCHITECTURES}")
+message(STATUS "C++ compiler: ${CMAKE_CXX_COMPILER}")
+message(STATUS "CUDA compiler: ${CMAKE_CUDA_COMPILER}")
+message(STATUS "")
+
+# HQS x.3 integration check.
+add_executable(test_hqs_v3 tests/test_hqs_v3.cu)
+target_link_libraries(test_hqs_v3 PRIVATE helios-engine)
+add_test(NAME HqsV3Integration COMMAND test_hqs_v3)
+
+# HQS v4 kernel check on synthetic blocks.
+add_executable(test_hqs_v4 tests/test_hqs_v4.cu)
+target_include_directories(test_hqs_v4 PRIVATE kernels)
+target_link_libraries(test_hqs_v4 PRIVATE helios-engine)
+add_test(NAME HqsV4Kernels COMMAND test_hqs_v4)
+
+add_executable(test_hq8 tests/test_hq8.cu)
+target_include_directories(test_hq8 PRIVATE kernels)
+target_link_libraries(test_hq8 PRIVATE helios-engine)
+add_test(NAME Hq8Kernels COMMAND test_hq8)
+
+add_executable(test_global_grouped tests/test_global_grouped.cu)
+target_link_libraries(test_global_grouped PRIVATE helios-engine)
+add_test(NAME AttentionGlobalGroupedTest COMMAND test_global_grouped)
