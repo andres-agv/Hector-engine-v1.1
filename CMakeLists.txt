@@ -118,7 +118,6 @@ set(ENGINE_SOURCES
     src/htf_tokenizer.cpp
     src/chat_template.cpp
     src/hexos_bridge.cpp
-    src/ck_policy.cpp
     src/inference_session.cpp
 )
 
@@ -362,7 +361,8 @@ add_executable(test_chat_template tests/test_chat_template.cpp)
 target_link_libraries(test_chat_template PRIVATE helios-engine)
 
 # CK turn framing is deterministic and model/GPU independent.
-add_executable(test_ck_policy tests/test_ck_policy.cpp)
+add_executable(test_ck_policy tests/test_ck_policy.cpp heredado/ck_policy.cpp)
+target_include_directories(test_ck_policy PRIVATE heredado)
 target_link_libraries(test_ck_policy PRIVATE helios-engine)
 
 # Real HNF inspector (with block loading test)
@@ -483,9 +483,10 @@ target_link_libraries(gemma4_calibrate PRIVATE helios-engine)
 # ========== HELIOS CHAT (heredado) ==========
 # Chat de terminal con bucle de generación y KV propios, anterior a
 # InferenceSession. No recibe lo nuevo (plan de colocación, caché de expertos,
-# contexto automático). Se conserva porque tools/calibrate.py y tools/hq31_ab.py
-# lo usan por defecto y sirve de oráculo de paridad.
-add_executable(helios_chat heredado/helios_chat.cpp)
+# contexto automático). Lleva además perfil, memoria y la política CK, que hoy
+# son cosa del agente de Hexos. Se conserva con sus scripts de calibración
+# (heredado/calibrate.py, heredado/hq31_ab.py); ver heredado/README.md.
+add_executable(helios_chat heredado/helios_chat.cpp heredado/ck_policy.cpp)
 target_link_libraries(helios_chat PRIVATE helios-engine)
 
 # ===== HELIOS RUNTIME (E1: eventos tipados, ruta paralela al REPL) ==========
@@ -495,8 +496,8 @@ add_executable(test_mini_json tests/test_mini_json.cpp)
 add_test(NAME mini_json COMMAND test_mini_json)
 
 # Volcador de referencia del CK (E2): no toca CUDA, solo la politica.
-add_executable(ck_dump tools/ck_dump.cpp src/ck_policy.cpp)
-target_include_directories(ck_dump PRIVATE src)
+add_executable(ck_dump heredado/ck_dump.cpp heredado/ck_policy.cpp)
+target_include_directories(ck_dump PRIVATE src tools)
 
 # Icono de los ejecutables que se reparten (solo Windows; en Linux lo pone el paquete).
 if(WIN32)

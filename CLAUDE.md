@@ -48,8 +48,10 @@ ctest --test-dir build --output-on-failure -j 1
   servicio NDJSON que usa Hexos.
 - `tests/`: todas las pruebas. `informes/`: evidencia fechada, planes y notas;
   el índice es `informes/ESTADO_ACTUAL.md`.
-- `heredado/`: `helios_chat` y `helios_formatted`. Se compilan, pero llevan su
-  propia ruta de generación y no reciben lo nuevo. No partas de ellos.
+- `heredado/`: el asistente de terminal antiguo (`helios_chat`, `ck_policy`,
+  `ck_dump`, `calibrate.py`, `hq31_ab.py`) y `helios_formatted`. Se compilan, pero
+  llevan su propia ruta de generación y no reciben lo nuevo. No partas de ellos;
+  qué es cada cosa está en `heredado/README.md`.
 
 ## Decisiones tomadas
 
@@ -65,9 +67,10 @@ ctest --test-dir build --output-on-failure -j 1
 
 ## Limpieza pendiente, por orden
 
-1. Apuntar `tools/calibrate.py` y `tools/hq31_ab.py` a `helios_runtime` y retirar
-   `helios_chat`, decidiendo antes si se conserva su pensamiento adaptativo y su
-   ritmo de lectura.
+1. Confirmar en `hexos-core` que nada ejecuta lo de `heredado/` y que perfil,
+   memoria y política viven ya en el agente; entonces borrar la carpeta entera.
+   Los scripts de calibración miden a `helios_chat` como asistente: no se pueden
+   apuntar a `helios_runtime` sin reescribirlos.
 2. Comparar el contrato NDJSON (`tools/RUNTIME_PROTOCOL.md`) con el servidor HTTP
    y decidir si Hexos pasa a HTTP. Toca el repositorio `hexos-core`: revisarlo antes.
 3. Partir los ficheros largos: `graph_builder.cpp`, `hnf_loader.cpp`,

@@ -230,8 +230,10 @@ mostrar texto progresivo no aumenta por sí mismo los tokens/s.
 - `tests/`: todas las pruebas, también las que no entran en CTest.
 - `informes/`: evidencia fechada, planes y notas de diseño. Empieza por
   [el estado actual](informes/ESTADO_ACTUAL.md).
-- `heredado/`: `helios_chat` y `helios_formatted`. Se siguen compilando, pero
+- `heredado/`: el asistente de terminal antiguo (`helios_chat`, su política CK y
+  sus scripts de calibración) y `helios_formatted`. Se siguen compilando, pero
   llevan su propia ruta de generación y no reciben lo nuevo; no partir de ellos.
+  Detalle en [heredado/README.md](heredado/README.md).
 
 ## Licencia
 

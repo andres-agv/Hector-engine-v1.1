@@ -11,9 +11,9 @@ usuario SINTÉTICA. No toca la memoria real de nadie y es reproducible en
 cualquier máquina — el calibrador no sabe quién eres.
 
 Uso:
-  tools/calibrate.py --model out.hnf
-  tools/calibrate.py --model out.hnf --configs 1.15/384/0.1 1.1/128/0 --seeds 5
-  tools/calibrate.py --model out.hnf --categories memoria larga --verbose
+  heredado/calibrate.py --model out.hnf
+  heredado/calibrate.py --model out.hnf --configs 1.15/384/0.1 1.1/128/0 --seeds 5
+  heredado/calibrate.py --model out.hnf --categories memoria larga --verbose
 """
 
 import argparse

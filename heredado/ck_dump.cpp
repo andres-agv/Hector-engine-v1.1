@@ -11,7 +11,7 @@
 #include <iostream>
 #include <string>
 
-#include "../src/ck_policy.hpp"
+#include "ck_policy.hpp"
 #include "mini_json.hpp"
 
 using namespace helios;
