@@ -67,10 +67,12 @@ ctest --test-dir build --output-on-failure -j 1
 
 ## Limpieza pendiente, por orden
 
-1. Confirmar en `hexos-core` que nada ejecuta lo de `heredado/` y que perfil,
-   memoria y política viven ya en el agente; entonces borrar la carpeta entera.
-   Los scripts de calibración miden a `helios_chat` como asistente: no se pueden
-   apuntar a `helios_runtime` sin reescribirlos.
+1. `heredado/` no se puede borrar todavía: `hexos-core` sigue usando `helios_chat`
+   (lo arranca `hexos_serve` y es el oráculo de sus scripts) y `ck_policy` como
+   referencia de su CK. Se retira cuando allí se cierre la fase E6 de su
+   `docs/PLAN_EVACUACION_COGNITIVA.md`. Detalle en `heredado/README.md`.
+   Los lanzadores de Hexos buscan `../Hector-engine/build/...`: con esta carpeta
+   hay que darles `HELIOS_CHAT_BIN` y `HELIOS_RUNTIME_BIN`.
 2. Comparar el contrato NDJSON (`tools/RUNTIME_PROTOCOL.md`) con el servidor HTTP
    y decidir si Hexos pasa a HTTP. Toca el repositorio `hexos-core`: revisarlo antes.
 3. Partir los ficheros largos: `graph_builder.cpp`, `hnf_loader.cpp`,

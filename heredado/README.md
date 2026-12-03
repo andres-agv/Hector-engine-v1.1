@@ -31,5 +31,25 @@ ni cancelación. Hexos usa hoy `helios_runtime`.
 
 ## Cuándo se puede borrar
 
-Cuando se confirme en `hexos-core` que nada ejecuta estos binarios y que perfil,
-memoria y política viven ya en el agente. Hasta entonces se conservan juntos.
+Todavía no. Revisado `hexos-core` el 2026-12-03 (commit `7e89433`):
+
+- `hexos_serve` arranca `helios_chat` por defecto y traduce su salida de terminal
+  (`hexos/src/serve/`); `runtime/run-helios-chat` es su lanzador.
+- `tools/oraculo.py` y `tools/medir_conversacion.py` usan `helios_chat` como
+  oráculo del comportamiento cognitivo.
+- Hexos tiene su propio `ck_dump` y lo compara con el de aquí sobre el mismo
+  corpus: `ck_policy` es la referencia mientras dure esa migración.
+- `hexos/agent/native.py` aún admite `helios_formatted` como puente de
+  compatibilidad.
+
+Esto corresponde a la fase E6 de `hexos-core/docs/PLAN_EVACUACION_COGNITIVA.md`
+(«cortar la ruta legacy y adelgazar `helios_chat`»), que tiene hechas E2, E3 y E4
+pero no esa. La carpeta se borra cuando E6 se cierre allí: la interfaz ya no
+lanza un REPL y la política cognitiva no tiene referencia que mantener aquí.
+
+Dos rutas a tener en cuenta al usar este repositorio con Hexos: sus lanzadores
+buscan por defecto `../Hector-engine/build/helios_chat` y
+`../Hector-engine/build/helios_runtime`. Con esta carpeta hay que pasarles
+`HELIOS_CHAT_BIN` y `HELIOS_RUNTIME_BIN`, o cambiar allí el valor por defecto. Y
+su documentación cita `src/ck_policy.*` y `tools/ck_dump.cpp`, que aquí están en
+`heredado/`.
