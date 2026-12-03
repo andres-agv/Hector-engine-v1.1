@@ -51,7 +51,7 @@ __global__ void gemv_batch(const half* __restrict__ input,
         uint8_t sp = b8[8 + (lane >> 1)], mp = b8[24 + (lane >> 1)];
         uint8_t q_s = (lane & 1) ? (sp & 0x0F) : (sp >> 4);
         uint8_t q_m = (lane & 1) ? (mp & 0x0F) : (mp >> 4);
-        float scoeff = d_scale * float(q_s) * (1.0f/15.0f) * (1.0f/HQ4K_Q_MAX);
+        float scoeff = d_scale * float(q_s) * (1.0f/15.0f) * (1.0f/Q_MAX_4BIT);
         float min_f  = fmaf(d_min, float(q_m) * (1.0f/15.0f), mbase);
         uint32_t packed = b32[10 + lane];        // se lee UNA vez para los M
         const int k_base = base_k + lane * GROUP_SIZE;

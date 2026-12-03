@@ -49,7 +49,7 @@ ctest --test-dir build --output-on-failure -j 1
 - `tests/`: todas las pruebas. `informes/`: evidencia fechada, planes y notas;
   el índice es `informes/ESTADO_ACTUAL.md`.
 - `heredado/`: el asistente de terminal antiguo (`helios_chat`, `ck_policy`,
-  `ck_dump`, `calibrate.py`, `hq31_ab.py`) y `helios_formatted`. Se compilan, pero
+  `ck_dump`, `hexos_bridge`, `calibrate.py`, `hq31_ab.py`) y `helios_formatted`. Se compilan, pero
   llevan su propia ruta de generación y no reciben lo nuevo. No partas de ellos;
   qué es cada cosa está en `heredado/README.md`.
 
@@ -71,7 +71,8 @@ ctest --test-dir build --output-on-failure -j 1
    2026-12-03). Hexos en producción no lo usa: solo sus herramientas de medición
    (`hexos_serve`, `tools/oraculo.py`) y la comparación de su CK con `ck_policy`.
    Antes de borrar, pasar esas baterías una última vez en Linux. Al borrar, quitar
-   también `tests/test_ck_policy.cpp` y sus entradas en CMake, y avisar de que en
+   también `tests/test_ck_policy.cpp`, `tests/test_generate_kv.cpp` (usa
+   `hexos_bridge`) y sus entradas en CMake, y avisar de que en
    `hexos-core` quedan huérfanos `hexos_serve`, `runtime/run-helios-chat` y esos
    scripts. Detalle en `heredado/README.md`.
    Los lanzadores de Hexos buscan `../Hector-engine/build/...`: con esta carpeta

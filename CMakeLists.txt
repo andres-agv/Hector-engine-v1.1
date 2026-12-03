@@ -117,7 +117,6 @@ set(ENGINE_SOURCES
     src/sampler.cpp
     src/htf_tokenizer.cpp
     src/chat_template.cpp
-    src/hexos_bridge.cpp
     src/inference_session.cpp
 )
 
@@ -446,7 +445,8 @@ add_test(NAME ChatTemplateTest COMMAND test_chat_template)
 add_test(NAME CkPolicyTest COMMAND test_ck_policy)
 
 # Generation test with KV cache
-add_executable(test_generate_kv tests/test_generate_kv.cpp)
+add_executable(test_generate_kv tests/test_generate_kv.cpp heredado/hexos_bridge.cpp)
+target_include_directories(test_generate_kv PRIVATE heredado)
 target_link_libraries(test_generate_kv PRIVATE helios-engine)
 
 # Tokenizer test
@@ -486,7 +486,7 @@ target_link_libraries(gemma4_calibrate PRIVATE helios-engine)
 # contexto automático). Lleva además perfil, memoria y la política CK, que hoy
 # son cosa del agente de Hexos. Se conserva con sus scripts de calibración
 # (heredado/calibrate.py, heredado/hq31_ab.py); ver heredado/README.md.
-add_executable(helios_chat heredado/helios_chat.cpp heredado/ck_policy.cpp)
+add_executable(helios_chat heredado/helios_chat.cpp heredado/ck_policy.cpp heredado/hexos_bridge.cpp)
 target_link_libraries(helios_chat PRIVATE helios-engine)
 
 # ===== HELIOS RUNTIME (E1: eventos tipados, ruta paralela al REPL) ==========
@@ -614,3 +614,23 @@ add_test(NAME Hq8Kernels COMMAND test_hq8)
 add_executable(test_global_grouped tests/test_global_grouped.cu)
 target_link_libraries(test_global_grouped PRIVATE helios-engine)
 add_test(NAME AttentionGlobalGroupedTest COMMAND test_global_grouped)
+
+# Bancos y sondas de medición. No son pruebas: se compilan para que no se
+# queden atrás cuando cambia el motor. Necesitan un HNF real para ejecutarse;
+# tools/quant_bench/README.md explica cada uno.
+foreach(bench
+        tools/bench_gemv.cu
+        tools/bench_gemv_hq51.cu
+        tools/gemv_batched_prototype.cu
+        tools/quant_bench/argmax_all_positions.cu
+        tools/quant_bench/argmax_all_positions_gemma4.cu
+        tools/quant_bench/audit_matmul_dtypes.cu
+        tools/quant_bench/dump_hidden_gemma4.cu
+        tools/quant_bench/logprob_secuencias.cu
+        tools/quant_bench/prefill_logits_gemma4.cu
+        tools/quant_bench/tok_codec.cpp)
+    get_filename_component(bench_name ${bench} NAME_WE)
+    add_executable(${bench_name} ${bench})
+    target_link_libraries(${bench_name} PRIVATE helios-engine)
+    target_include_directories(${bench_name} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+endforeach()

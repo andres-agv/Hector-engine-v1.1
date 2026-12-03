@@ -16,6 +16,9 @@ ejecutable, anterior a que esa capa pasara al agente de Hexos.
 - `ck_policy.*`: la política del CK que decide cuándo parar y cuánto presupuesto
   dar. Solo la usan `helios_chat`, `ck_dump` y `tests/test_ck_policy.cpp`.
 - `ck_dump.cpp`: vuelca esa política como referencia, sin tocar CUDA.
+- `hexos_bridge.*`: telemetría hacia Hexos por memoria compartida. El motor no
+  la usa; solo `helios_chat` y `tests/test_generate_kv.cpp`. En Windows es un
+  puente vacío.
 - `calibrate.py`, `hq31_ab.py`: miden el comportamiento de ese asistente
   (identidad, memoria, coletillas, repeticiones) lanzando `build/helios_chat`.
   Dependen de su salida de texto y de sus variables de entorno, así que no se
