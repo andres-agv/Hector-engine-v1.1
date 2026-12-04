@@ -574,6 +574,13 @@ target_link_libraries(test_inference_cancellation PRIVATE helios-engine)
 add_executable(test_qwen35_session tests/test_qwen35_session.cpp)
 target_link_libraries(test_qwen35_session PRIVATE helios-engine)
 
+# RAM disponible antes de anclar: sin modelo comprueba la regla; con modelo, que
+# la carga se niega con un mensaje claro si la RAM no da.
+add_executable(test_host_ram tests/test_host_ram.cpp)
+target_link_libraries(test_host_ram PRIVATE helios-engine)
+target_include_directories(test_host_ram PRIVATE src)
+add_test(NAME HostRamTest COMMAND test_host_ram)
+
 # Las pruebas con pesos reales entran en CTest con el modelo como opción. Si el
 # fichero no está, CTest las lista como no ejecutadas: no pasan en silencio.
 # Cargan el modelo en la GPU, así que van una a una (ctest -j 1) y sin otro
@@ -593,6 +600,7 @@ helios_model_test(AttentionPrefillModelTest test_attention_prefill_model "${HELI
 helios_model_test(AttentionSplitModelTest test_attention_split_model "${HELIOS_TEST_GEMMA4_16H_HNF}")
 helios_model_test(Qwen35SessionTest test_qwen35_session "${HELIOS_TEST_QWEN35_HNF}")
 helios_model_test(SessionIsolationTest sesiones_test "${HELIOS_TEST_GEMMA4_HNF}")
+helios_model_test(HostRamModelTest test_host_ram "${HELIOS_TEST_GEMMA4_HNF}")
 
 # ============================================================================
 # Info

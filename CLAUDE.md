@@ -32,9 +32,9 @@ cmake --build build
 ctest --test-dir build --output-on-failure -j 1
 ```
 
-- Resultado esperado en este equipo: 47 pruebas, 44 pasan y 3 se saltan por falta
+- Resultado esperado en este equipo: 49 pruebas, 46 pasan y 3 se saltan por falta
   de modelo (`Gemma4VisionRunner26BTest`, `AttentionSplitModelTest`,
-  `Qwen35SessionTest`). Sin `HELIOS_TEST_GEMMA4_HNF` se saltan cinco más.
+  `Qwen35SessionTest`). Sin `HELIOS_TEST_GEMMA4_HNF` se saltan seis más.
 - Las pruebas con pesos reales cargan un modelo en la GPU: para antes cualquier
   `helios_server` que esté corriendo (con 8 GB no caben dos).
 - Una prueba que no está en CTest se queda atrás sin que nadie lo note: las que
@@ -86,6 +86,15 @@ ctest --test-dir build --output-on-failure -j 1
   comprobado con el E4B en `tests/test_runtime_cancellation.py` (un adjunto) y
   en `test_runtime_real` de Hex-core (varios). Sin probar con Qwen 3.5 ni con el
   Gemma 26B.
+- **Se mira la RAM antes de anclar** (2026-12-04): `Model::load` compara lo que
+  va a RAM anclada con la disponible y se niega con «no hay RAM suficiente»; la
+  reserva de la caché de expertos se omite si no entra (`src/host_ram.hpp`,
+  `HELIOS_RAM_RESERVA_MB`). Nace de dos caídas del equipo Linux con el Qwen 3.6
+  35B forzado a 64 huecos. Comprobado en Windows con el E4B y RAM simulada
+  (`HostRamTest`, `HostRamModelTest`); **sin repetir aún el caso del 35B en
+  Linux**, y el margen de 2 GiB es una estimación, no una medida. Las cargas
+  que no pasan por `Model::load` (pruebas que usan `HnfLoader` a pelo) no
+  tienen esta comprobación.
 - **Lo que describe al modelo va en el HNF** (decidido el 2026-12-04): el motor lo
   lee y lo cuenta, no lo lleva escrito. Pendiente de aplicar: las marcas de turno
   (`<|turn>`/`<turn|>`, `<|im_start|>`/`<|im_end|>`), las de pensamiento

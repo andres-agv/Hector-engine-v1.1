@@ -23,6 +23,7 @@
 #include <iostream>
 #include <limits>
 #include "hnf_loader.hpp"
+#include "host_ram.hpp"
 #include "htf_tokenizer.hpp"
 #include "kv_cache.hpp"
 #include "model_capabilities.hpp"
@@ -794,6 +795,29 @@ void InferenceSession::reset() {
     impl_->sampler.clear_context();
 }
 
+// RAM que la carga del texto va a anclar: las tablas de embeddings de solo consulta y,
+// con caché de expertos, la copia completa de los expertos. Cada tensor pasa además por
+// un búfer normal antes de anclarse, así que se suma el mayor. Con HELIOS_EMBED_MMAP y un
+// driver que lea memoria paginable no se ancla nada: son páginas del fichero bajo demanda.
+static uint64_t pinned_ram_needed(const HnfLoader& loader) {
+    const char* mapped = getenv("HELIOS_EMBED_MMAP");
+    if (mapped && *mapped == '1') {
+        int device = 0, pageable = 0;
+        if (cudaGetDevice(&device) == cudaSuccess) {
+            cudaDeviceGetAttribute(&pageable, cudaDevAttrPageableMemoryAccess, device);
+        }
+        (void)cudaGetLastError();
+        if (pageable) return 0;
+    }
+    uint64_t total = 0, largest = 0;
+    for (const TensorEntry& tensor : loader.tensors()) {
+        if (tensor.block != "text_model" || !loader.tensor_lives_in_host_ram(tensor)) continue;
+        total += tensor.size;
+        largest = std::max<uint64_t>(largest, tensor.size);
+    }
+    return total + largest;
+}
+
 std::shared_ptr<Model> Model::load(const Config& config, std::string* error) {
     std::shared_ptr<Model> m(new Model());
     auto& s = *m->impl_;
@@ -850,6 +874,18 @@ std::shared_ptr<Model> Model::load(const Config& config, std::string* error) {
         // completa de los expertos en RAM.
         s.loader.set_expert_cache_slots(s.placement.expert_cache_slots);
         s.secondary_loader.set_expert_cache_slots(s.placement.expert_cache_slots);
+        // Lo que va a RAM se ancla, y anclar más de lo que hay no da un error: deja el
+        // sistema sin memoria. Se mira antes de cargar nada (host_ram.hpp).
+        if (const uint64_t pinned = pinned_ram_needed(s.loader); !host_ram_fits(pinned)) {
+            *error = "no hay RAM suficiente: este modelo deja " + std::to_string(pinned >> 20) +
+                     " MiB en RAM anclada y hay " + std::to_string(host_ram_available() >> 20) +
+                     " MiB disponibles (se dejan " + std::to_string(host_ram_margin() >> 20) +
+                     " MiB para el sistema)";
+            if (s.placement.expert_cache_slots) {
+                *error += "; con más VRAM libre irían menos expertos a RAM";
+            }
+            return nullptr;
+        }
         // La segunda GPU hace falta con capas repartidas o con la torre allí sola.
         const bool second_gpu_used = s.split_active() || s.placement.vision == Gemma4VisionPlace::Secondary;
         if (second_gpu_used) s.engine_config.device = 0;

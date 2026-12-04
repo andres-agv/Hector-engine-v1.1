@@ -39,6 +39,7 @@
 #include "engine.hpp"
 #include "graph_builder.hpp"
 #include "hnf_loader.hpp"
+#include "host_ram.hpp"
 #include "../kernels/kernels.hpp"
 
 #include <cuda_runtime.h>
@@ -98,6 +99,22 @@ public:
         // anclar, se sigue con la copia completa en vez de quedarse a medias.
         std::vector<void*> pool;
         const auto t_pool = std::chrono::steady_clock::now();
+        if (reserve_) {
+            // Mientras se llena, la reserva convive con la copia completa. Si las dos a la
+            // vez no caben en RAM no se intenta: anclar de más no falla, tumba el sistema.
+            uint64_t wanted = 0;
+            for (uint32_t l : indices) {
+                for (const char* which : {"gate_up", "down"}) {
+                    wanted += engine.tensors().at(expert_name(arch, l, which)).size_bytes / E * (E - (slots_ - 1));
+                }
+            }
+            if (!host_ram_fits(wanted)) {
+                reserve_ = false;
+                std::cerr << "[caché de expertos] la reserva (" << (wanted >> 20) << " MiB) no cabe en la RAM "
+                          << "disponible (" << (host_ram_available() >> 20) << " MiB): sigo con la copia completa"
+                          << std::endl;
+            }
+        }
         if (reserve_) {
             used_ = slots_ - 1;
             for (uint32_t l : indices) {

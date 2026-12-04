@@ -105,7 +105,7 @@ está, CTest las lista como no ejecutadas en vez de darlas por buenas:
 
 | Opción de CMake | Modelo | Pruebas |
 |---|---|---|
-| `HELIOS_TEST_GEMMA4_HNF` | Gemma 4 E2B o E4B | `ServerEndToEndTest`, `InferenceSessionGemma4Test`, `InferenceCancellationTest`, `AttentionPrefillModelTest`, `SessionIsolationTest` |
+| `HELIOS_TEST_GEMMA4_HNF` | Gemma 4 E2B o E4B | `ServerEndToEndTest`, `InferenceSessionGemma4Test`, `InferenceCancellationTest`, `AttentionPrefillModelTest`, `SessionIsolationTest`, `HostRamModelTest` |
 | `HELIOS_TEST_GEMMA4_16H_HNF` | Gemma 4 con 16 cabezas de consulta | `AttentionSplitModelTest` |
 | `HELIOS_TEST_QWEN35_HNF` | Familia Qwen3.5 | `Qwen35SessionTest` |
 | `HELIOS_26B_VISION_HNF`, `HELIOS_26B_VISION_ORACLE` | 26B con visión y su oráculo FP32 | `Gemma4VisionRunner26BTest` |
@@ -208,6 +208,14 @@ Python; su lanzador está en `hexos-core/runtime/run-helios-native`.
   VRAM). En Windows es un mapeo corriente del que se copia cada fase.
 - El plan de colocación de Gemma 4 guarda una reserva de VRAM para el escritorio
   y el trabajo (`HELIOS_VRAM_RESERVA_MB`, 1400 por defecto).
+- Antes de cargar, el motor compara lo que va a dejar en RAM anclada (esas
+  tablas y, con caché de expertos, la copia completa de los expertos de un MoE)
+  con la RAM disponible, dejando libre un margen para el sistema
+  (`HELIOS_RAM_RESERVA_MB`, 2048 por defecto). Si no cabe, la carga falla con
+  «no hay RAM suficiente» en vez de dejar el equipo sin memoria. La reserva de
+  la caché de expertos, que convive un momento con la copia completa, se omite
+  por la misma regla si no entra. `HELIOS_RAM_DISPONIBLE_MB` sustituye la RAM
+  medida y solo sirve para las pruebas.
 - El KV y el espacio de trabajo se reservan al cargar según la arquitectura y el
   contexto. Varias sesiones comparten pesos, pero generan en serie.
 

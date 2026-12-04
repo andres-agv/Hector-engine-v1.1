@@ -136,6 +136,12 @@ void advise(void*, size_t, Advice) {}
 
 size_t page_size() { return system_info().dwPageSize; }
 
+uint64_t available_ram_bytes() {
+    MEMORYSTATUSEX status;
+    status.dwLength = sizeof(status);
+    return GlobalMemoryStatusEx(&status) ? uint64_t(status.ullAvailPhys) : 0;
+}
+
 std::string home_dir() {
     for (const char* name : {"HOME", "USERPROFILE"}) {
         const char* value = std::getenv(name);
@@ -264,6 +270,19 @@ size_t page_size() {
         return raw > 0 ? size_t(raw) : size_t(4096);
     }();
     return value;
+}
+
+uint64_t available_ram_bytes() {
+    std::FILE* info = std::fopen("/proc/meminfo", "r");
+    if (!info) return 0;
+    char line[256];
+    unsigned long long kib = 0;
+    bool found = false;
+    while (!found && std::fgets(line, sizeof(line), info)) {
+        found = std::sscanf(line, "MemAvailable: %llu kB", &kib) == 1;
+    }
+    std::fclose(info);
+    return found ? uint64_t(kib) * 1024 : 0;
 }
 
 std::string home_dir() {

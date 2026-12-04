@@ -49,6 +49,11 @@ void advise(void* address, size_t size, Advice advice);
 // Tamaño de página (el de las pistas y el de map_anonymous).
 size_t page_size();
 
+// RAM física que el sistema puede dar ahora sin tirar de intercambio: en Linux,
+// MemAvailable de /proc/meminfo (cuenta la caché de disco que se puede soltar);
+// en Windows, la memoria física disponible. 0 si no se puede saber.
+uint64_t available_ram_bytes();
+
 // Directorio personal ($HOME; en Windows %USERPROFILE%). Vacío si no hay.
 std::string home_dir();
 
