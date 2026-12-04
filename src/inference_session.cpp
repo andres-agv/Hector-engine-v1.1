@@ -2,6 +2,7 @@
 #include "linear_state.hpp"
 #include "expert_cache.hpp"
 #include "qwen35_vision.hpp"
+#include "tool_format.hpp"
 
 #include <mutex>
 
@@ -1234,6 +1235,17 @@ std::shared_ptr<Model> Model::load(const Config& config, std::string* error) {
                 s.info.thinking_close = close;
                 if (s.tokenizer->token_to_id(open)) s.info.thinking_open = open;
             }
+        }
+        // Y cómo llama a herramientas, si su plantilla sabe ofrecérselas.
+        {
+            const ToolFormat tools = detect_tool_format(
+                s.info.chat_template,
+                [&](const std::string& token) { return s.tokenizer->token_to_id(token).has_value(); });
+            s.info.tool_syntax = tools.syntax;
+            s.info.tool_call_open = tools.call_open;
+            s.info.tool_call_close = tools.call_close;
+            s.info.tool_response_open = tools.response_open;
+            s.info.tool_response_close = tools.response_close;
         }
         return m;
     } catch (const std::exception& e) {

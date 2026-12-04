@@ -79,6 +79,15 @@ def main():
         check(thinking is None or (isinstance(thinking.get("close"), str) and thinking["close"]
                                    and (thinking.get("open") is None or isinstance(thinking["open"], str))),
               "thinking is neither null nor a pair of marks")
+        # How the model writes tool calls, or null when its template cannot offer tools.
+        check("tools" in ready["model"], "tools missing from ready")
+        tools = ready["model"]["tools"]
+        check(tools is None or (tools.get("syntax") in ("gemma4", "json", "qwen_xml")
+                                and all(isinstance(tools["call"].get(k), str) and tools["call"][k]
+                                        for k in ("open", "close"))
+                                and (tools.get("response") is None
+                                     or all(isinstance(tools["response"].get(k), str) for k in ("open", "close")))),
+              "tools is neither null nor a syntax with its marks")
         send({"type": "chat_template", "request_id": "template"})
         if announced:
             template, _ = until("result", "template")

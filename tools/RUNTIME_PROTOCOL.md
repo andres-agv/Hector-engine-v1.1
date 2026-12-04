@@ -25,6 +25,25 @@ están en el tokenizer del HNF: `{"open": "<think>", "close": "</think>"}` (o la
 de Gemma 4, `<|channel>` y `<channel|>`; `open` puede ser `null`), o `null` si el modelo
 no razona. Son para el cliente, que separa con ellas el razonamiento de la respuesta en
 el texto que recibe; el motor no cambia por anunciarlas.
+`tools` dice cómo llama el modelo a herramientas, sacado de la plantilla y del tokenizer
+del HNF, o `null` si su plantilla no sabe ofrecérselas (2026-12-05):
+
+```json
+"tools": {"syntax": "gemma4",
+          "call": {"open": "<|tool_call>", "close": "<tool_call|>"},
+          "response": {"open": "<|tool_response>", "close": "<tool_response|>"}}
+```
+
+`syntax` es cómo van el nombre y los argumentos entre las marcas de `call`:
+`gemma4` (`call:nombre{clave:<|"|>texto<|"|>,n:3}`), `json`
+(`{"name": "nombre", "arguments": {…}}`, Qwen 2.5 y 3) o `qwen_xml`
+(`<function=nombre><parameter=clave>valor</parameter></function>`, Qwen 3.5 y
+Qwen3-Coder). Las marcas de `call` son tokens del modelo; `response` es `null` si
+las suyas no lo son. Las herramientas se declaran con el campo `tools` de la propia
+plantilla, el prompt se envía preformateado y, si el modelo escribe la marca de
+apertura de la respuesta justo tras la llamada (Gemma 4), el cliente la pone en
+`stop_tokens` para cortar ahí. El motor no ejecuta herramientas ni cambia por
+anunciarlo. Un `ready` sin `tools` es de un runtime anterior.
 `chat_template_bytes` es el tamaño de la plantilla Jinja que viaja en el HNF (0 si
 no trae). La petición `chat_template` la devuelve byte a byte en el campo
 `chat_template` de su `result`. El motor no la interpreta: es para que el cliente

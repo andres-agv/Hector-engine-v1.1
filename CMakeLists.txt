@@ -135,6 +135,7 @@ set(ENGINE_SOURCES
     src/sampler.cpp
     src/htf_tokenizer.cpp
     src/chat_template.cpp
+    src/tool_format.cpp
     src/inference_session.cpp
 )
 
@@ -377,6 +378,10 @@ target_link_libraries(test_gemma4_tokenizer PRIVATE helios-engine)
 add_executable(test_chat_template tests/test_chat_template.cpp)
 target_link_libraries(test_chat_template PRIVATE helios-engine)
 
+# How a model writes tool calls, read from its template and tokenizer.
+add_executable(test_tool_format tests/test_tool_format.cpp)
+target_link_libraries(test_tool_format PRIVATE helios-engine)
+
 # CK turn framing is deterministic and model/GPU independent.
 add_executable(test_ck_policy tests/test_ck_policy.cpp heredado/ck_policy.cpp)
 target_include_directories(test_ck_policy PRIVATE heredado)
@@ -460,6 +465,7 @@ add_test(NAME GptqTest COMMAND test_gptq)
 add_test(NAME Hnf10ReaderTest COMMAND test_hnf10 ${CMAKE_SOURCE_DIR}/tests/data/hnf10)
 add_test(NAME Gemma4TokenizerTest COMMAND test_gemma4_tokenizer)
 add_test(NAME ChatTemplateTest COMMAND test_chat_template)
+add_test(NAME ToolFormatTest COMMAND test_tool_format)
 add_test(NAME CkPolicyTest COMMAND test_ck_policy)
 
 # Generation test with KV cache

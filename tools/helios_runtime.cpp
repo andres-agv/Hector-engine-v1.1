@@ -87,6 +87,20 @@ void emit(const std::string& line) {
     std::fflush(stdout);   // el cliente lee en streaming: sin flush no hay UI
 }
 
+// El campo `tools` de `ready`: cómo llama el modelo a herramientas, o null.
+template <class Info>
+std::string herramientas(const Info& info) {
+    if (info.tool_syntax.empty()) return "null";
+    const auto par = [](const std::string& open, const std::string& close) {
+        return "{\"open\":\"" + json_escape(open) + "\",\"close\":\"" + json_escape(close) + "\"}";
+    };
+    return "{\"syntax\":\"" + json_escape(info.tool_syntax) + "\",\"call\":" +
+           par(info.tool_call_open, info.tool_call_close) + ",\"response\":" +
+           (info.tool_response_open.empty() ? std::string("null")
+                                            : par(info.tool_response_open, info.tool_response_close)) +
+           "}";
+}
+
 std::string state_json(uint32_t before, uint32_t now, uint32_t max_seq) {
     return "\"model_state\":{\"cache_position_before\":" + std::to_string(before) +
            ",\"cache_position\":" + std::to_string(now) +
@@ -445,6 +459,8 @@ int main(int argc, char** argv) {
               : "{\"open\":" + (info.thinking_open.empty() ? std::string("null")
                                                              : "\"" + json_escape(info.thinking_open) + "\"") +
                     ",\"close\":\"" + json_escape(info.thinking_close) + "\"}") +
+         // Cómo llama a herramientas, o null si no llama.
+         ",\"tools\":" + herramientas(info) +
          memoria + "}}");
 
     // La sesión por defecto se abre DESPUÉS de `ready`: el protocolo exige que

@@ -88,8 +88,10 @@ ctest --test-dir build --output-on-failure -j 1
   `ready` y devuelve la plantilla Jinja del HNF con la petición `chat_template`
   (2026-12-04). El motor no la interpreta. `ready` anuncia también `bos_token` y
   `eos_token`, leídos del tokenizer del HNF, que son los valores que la plantilla
-  espera, y `thinking`, las marcas entre las que el modelo razona (o `null`), con las
-  que el cliente separa el razonamiento de la respuesta. Lo usa `Hex-core` (`andres-agv/Hex-core`), el cliente nuevo; `hexos-core`
+  espera, `thinking`, las marcas entre las que el modelo razona (o `null`), con las
+  que el cliente separa el razonamiento de la respuesta, y `tools`, cómo llama el
+  modelo a herramientas (sintaxis y marcas, o `null`), que saca `detect_tool_format`
+  (`src/tool_format.hpp`) de la plantilla y del tokenizer (2026-12-05). Lo usa `Hex-core` (`andres-agv/Hex-core`), el cliente nuevo; `hexos-core`
   sigue con su fichero `.jinja` suelto.
 - **Las imágenes procesadas cuentan para el prefijo** (2026-12-04): un adjunto
   queda anotado en el seguimiento del KV como su marcador más relleno, así que

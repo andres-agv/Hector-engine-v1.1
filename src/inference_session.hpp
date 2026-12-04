@@ -94,6 +94,13 @@ public:
         // que separa con ellas el razonamiento de la respuesta.
         std::string thinking_open;
         std::string thinking_close;
+        // Cómo llama este modelo a herramientas (ver `ToolFormat`), sacado de la
+        // plantilla y del tokenizer del HNF. `tool_syntax` vacío: no llama.
+        std::string tool_syntax;
+        std::string tool_call_open;
+        std::string tool_call_close;
+        std::string tool_response_open;
+        std::string tool_response_close;
     };
 
     // Carga los pesos. Devuelve nullptr y llena `error` si no puede.

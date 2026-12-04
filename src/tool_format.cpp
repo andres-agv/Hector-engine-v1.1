@@ -1,0 +1,43 @@
+#include "tool_format.hpp"
+
+namespace helios {
+
+ToolFormat detect_tool_format(const std::string& chat_template,
+                              const std::function<bool(const std::string&)>& is_token) {
+    ToolFormat format;
+    const auto mentions = [&](const char* text) { return chat_template.find(text) != std::string::npos; };
+    const auto tokens = [&](const char* open, const char* close) { return is_token(open) && is_token(close); };
+    // Una plantilla que no recibe `tools` no tiene cómo declarárselas al modelo.
+    if (!mentions("tools"))
+        return format;
+
+    if (mentions("<|tool_call>call:") && tokens("<|tool_call>", "<tool_call|>")) {
+        format.syntax = "gemma4";
+        format.call_open = "<|tool_call>";
+        format.call_close = "<tool_call|>";
+        if (tokens("<|tool_response>", "<tool_response|>")) {
+            format.response_open = "<|tool_response>";
+            format.response_close = "<tool_response|>";
+        }
+        return format;
+    }
+
+    if (mentions("<tool_call>") && tokens("<tool_call>", "</tool_call>")) {
+        // Qwen 3.5 y Qwen3-Coder escriben etiquetas; Qwen 2.5 y 3, JSON.
+        if (mentions("<function="))
+            format.syntax = "qwen_xml";
+        else if (mentions("\"name\"") || mentions("tojson"))
+            format.syntax = "json";
+        else
+            return format;
+        format.call_open = "<tool_call>";
+        format.call_close = "</tool_call>";
+        if (tokens("<tool_response>", "</tool_response>")) {
+            format.response_open = "<tool_response>";
+            format.response_close = "</tool_response>";
+        }
+    }
+    return format;
+}
+
+}  // namespace helios
