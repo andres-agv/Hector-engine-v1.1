@@ -438,6 +438,13 @@ int main(int argc, char** argv) {
                                                     : "\"" + json_escape(info.bos_token) + "\"") +
          ",\"eos_token\":" + (info.eos_token.empty() ? std::string("null")
                                                     : "\"" + json_escape(info.eos_token) + "\"") +
+         // Las marcas entre las que el modelo razona, o null si no razona.
+         ",\"thinking\":" +
+         (info.thinking_close.empty()
+              ? std::string("null")
+              : "{\"open\":" + (info.thinking_open.empty() ? std::string("null")
+                                                             : "\"" + json_escape(info.thinking_open) + "\"") +
+                    ",\"close\":\"" + json_escape(info.thinking_close) + "\"}") +
          memoria + "}}");
 
     // La sesión por defecto se abre DESPUÉS de `ready`: el protocolo exige que

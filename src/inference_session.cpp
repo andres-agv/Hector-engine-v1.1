@@ -1226,6 +1226,15 @@ std::shared_ptr<Model> Model::load(const Config& config, std::string* error) {
         s.info.chat_template = s.loader.chat_template();
         if (const auto id = s.tokenizer->bos_token_id()) s.info.bos_token = s.tokenizer->id_to_token(*id);
         if (const auto id = s.tokenizer->eos_token_id()) s.info.eos_token = s.tokenizer->id_to_token(*id);
+        // Se anuncia lo que hay en el tokenizer: sin la marca que cierra, no razona.
+        {
+            const char* open = s.is_gemma4 ? "<|channel>" : "<think>";
+            const char* close = s.is_gemma4 ? "<channel|>" : "</think>";
+            if (s.tokenizer->token_to_id(close)) {
+                s.info.thinking_close = close;
+                if (s.tokenizer->token_to_id(open)) s.info.thinking_open = open;
+            }
+        }
         return m;
     } catch (const std::exception& e) {
         *error = e.what();

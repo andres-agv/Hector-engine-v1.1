@@ -88,6 +88,12 @@ public:
         // de `bos_token` y `eos_token` que espera esa plantilla.
         std::string bos_token;
         std::string eos_token;
+        // Las marcas entre las que este modelo razona antes de contestar, tal como
+        // están en el tokenizer del HNF («<think>» y «</think>», o las de canal de
+        // Gemma 4). `thinking_close` vacío: el modelo no razona. Son para el cliente,
+        // que separa con ellas el razonamiento de la respuesta.
+        std::string thinking_open;
+        std::string thinking_close;
     };
 
     // Carga los pesos. Devuelve nullptr y llena `error` si no puede.

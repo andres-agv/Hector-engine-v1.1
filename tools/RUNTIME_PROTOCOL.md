@@ -20,6 +20,11 @@ no es que el modelo no vea, es que hay que liberar memoria y volver a cargarlo.
 HNF, en texto (`"<bos>"`), o `null` si no los declara: son los valores que la plantilla
 espera en sus variables del mismo nombre. Un `ready` sin esos campos es de un runtime
 anterior a este cambio (2026-12-04).
+`thinking` son las marcas entre las que el modelo razona antes de contestar, tal como
+están en el tokenizer del HNF: `{"open": "<think>", "close": "</think>"}` (o las de canal
+de Gemma 4, `<|channel>` y `<channel|>`; `open` puede ser `null`), o `null` si el modelo
+no razona. Son para el cliente, que separa con ellas el razonamiento de la respuesta en
+el texto que recibe; el motor no cambia por anunciarlas.
 `chat_template_bytes` es el tamaño de la plantilla Jinja que viaja en el HNF (0 si
 no trae). La petición `chat_template` la devuelve byte a byte en el campo
 `chat_template` de su `result`. El motor no la interpreta: es para que el cliente

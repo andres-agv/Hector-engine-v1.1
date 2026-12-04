@@ -73,6 +73,12 @@ def main():
         for key in ("bos_token", "eos_token"):
             check(key in ready["model"], key + " missing from ready")
             check(ready["model"][key] is None or isinstance(ready["model"][key], str), key + " is not text")
+        # The marks the model reasons between, or null when it does not reason.
+        check("thinking" in ready["model"], "thinking missing from ready")
+        thinking = ready["model"]["thinking"]
+        check(thinking is None or (isinstance(thinking.get("close"), str) and thinking["close"]
+                                   and (thinking.get("open") is None or isinstance(thinking["open"], str))),
+              "thinking is neither null nor a pair of marks")
         send({"type": "chat_template", "request_id": "template"})
         if announced:
             template, _ = until("result", "template")
