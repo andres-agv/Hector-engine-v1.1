@@ -1,6 +1,6 @@
-// tools/qwen35_vision_dump.cu
+// tools/qwen35/qwen35_vision_dump.cu
 // La torre visual de Qwen3.5 sobre una imagen, volcando su salida a .npy para compararla con
-// tools/reference/qwen35_vision_ref.py --dump (salida.npy).
+// tools/qwen35/qwen35_vision_ref.py --dump (salida.npy).
 //
 //     qwen35_vision_dump <modelo.hnf> <imagen.ppm> <salida.npy>
 //

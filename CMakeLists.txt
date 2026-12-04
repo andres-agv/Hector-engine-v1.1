@@ -305,19 +305,19 @@ target_link_libraries(test_gemma4_moe PRIVATE helios-engine)
 add_executable(test_delta_net tests/test_delta_net.cu)
 target_link_libraries(test_delta_net PRIVATE helios-engine)
 
-# Qwen3.5 capa a capa: vuelca cada salida para compararla con tools/reference/qwen35_ref.py.
+# Qwen3.5 capa a capa: vuelca cada salida para compararla con tools/qwen35/qwen35_ref.py.
 # No es un add_test: necesita un HNF que no vive en el repositorio.
-add_executable(qwen35_dump tools/qwen35_dump.cu)
+add_executable(qwen35_dump tools/qwen35/qwen35_dump.cu)
 target_link_libraries(qwen35_dump PRIVATE helios-engine)
-add_executable(qwen35_vision_dump tools/qwen35_vision_dump.cu)
+add_executable(qwen35_vision_dump tools/qwen35/qwen35_vision_dump.cu)
 target_link_libraries(qwen35_vision_dump PRIVATE helios-engine)
 
 # Cola MoE de una capa real contra el oraculo FP32. Necesita references/ y no es
 # un add_test porque esos datos no viven en el repositorio.
-add_executable(gemma4_moe_generate tools/gemma4_moe_generate.cu)
+add_executable(gemma4_moe_generate tools/gemma4/gemma4_moe_generate.cu)
 target_link_libraries(gemma4_moe_generate PRIVATE helios-engine)
 
-add_executable(gemma4_moe_control_replay tools/gemma4_moe_control_replay.cu)
+add_executable(gemma4_moe_control_replay tools/gemma4/gemma4_moe_control_replay.cu)
 target_link_libraries(gemma4_moe_control_replay PRIVATE helios-engine)
 
 # GPTQ sobre rejillas HQS para las herramientas de refinado; el runtime no enlaza cuSOLVER.
@@ -325,11 +325,11 @@ add_library(helios-gptq STATIC src/gptq.cu)
 target_link_libraries(helios-gptq PUBLIC helios-engine CUDA::cublas CUDA::cusolver)
 add_executable(test_gptq tests/test_gptq.cu)
 target_link_libraries(test_gptq PRIVATE helios-gptq)
-add_executable(hnf_refine tools/hnf_refine.cu)
+add_executable(hnf_refine tools/hnf/hnf_refine.cu)
 target_link_libraries(hnf_refine PRIVATE helios-gptq)
 # qwen35_refine usa pread/fsync de POSIX y aún no está portado a Windows.
 if(NOT WIN32)
-    add_executable(qwen35_refine tools/qwen35_refine.cu)
+    add_executable(qwen35_refine tools/hnf/qwen35_refine.cu)
     target_link_libraries(qwen35_refine PRIVATE helios-gptq)
 endif()
 
@@ -365,12 +365,12 @@ target_include_directories(test_ck_policy PRIVATE heredado)
 target_link_libraries(test_ck_policy PRIVATE helios-engine)
 
 # Real HNF inspector (with block loading test)
-add_executable(inspect_hnf tools/inspect_hnf.cpp)
+add_executable(inspect_hnf tools/hnf/inspect_hnf.cpp)
 target_link_libraries(inspect_hnf PRIVATE helios-engine)
 
 # Stable metadata-only boundary consumed by HexOS. It does not create a CUDA
 # context or load model weights.
-add_executable(helios_model_probe tools/helios_model_probe.cpp)
+add_executable(helios_model_probe tools/hnf/helios_model_probe.cpp)
 target_link_libraries(helios_model_probe PRIVATE helios-engine)
 
 # Lector HNFv10 con ficheros del escritor de Rust (helios_convert_v10, `hnf10 fixtures`).
@@ -378,7 +378,7 @@ add_executable(test_hnf10 tests/test_hnf10.cpp)
 target_link_libraries(test_hnf10 PRIVATE helios-engine)
 
 # Configuración efectiva clave a clave, para comparar formatos del mismo modelo.
-add_executable(hnf_config_dump tools/hnf_config_dump.cpp)
+add_executable(hnf_config_dump tools/hnf/hnf_config_dump.cpp)
 target_link_libraries(hnf_config_dump PRIVATE helios-engine)
 
 # Enable testing
@@ -398,7 +398,7 @@ add_test(NAME Gemma4VisionMetadataTest COMMAND test_gemma4_vision_metadata)
 add_test(NAME Gemma4VisionPreprocessTest COMMAND test_gemma4_vision_preprocess)
 add_test(NAME Gemma4VisionRunnerTest COMMAND test_gemma4_vision_runner)
 # Torre visual del 26B con pesos reales contra el oráculo FP32
-# (tools/gemma4_vision_oracle.py). Se salta si este equipo no tiene los ficheros.
+# (tools/gemma4/gemma4_vision_oracle.py). Se salta si este equipo no tiene los ficheros.
 set(HELIOS_26B_VISION_HNF
     "$ENV{HOME}/Documentos/GitHub/helios_convert_v10/output/gemma4-26b-moe-dense-hq8-gptq-vision.v10.hnf"
     CACHE FILEPATH "HNFv10 del 26B con visión para Gemma4VisionRunner26BTest")
@@ -458,10 +458,10 @@ add_executable(test_gemma4_generate tests/test_gemma4_generate.cu)
 target_link_libraries(test_gemma4_generate PRIVATE helios-engine)
 
 # Gemma 4 raw-logit dump for converter quantization experiments
-add_executable(gemma4_dump_logits tools/gemma4_dump_logits.cu)
+add_executable(gemma4_dump_logits tools/gemma4/gemma4_dump_logits.cu)
 target_link_libraries(gemma4_dump_logits PRIVATE helios-engine)
 
-add_executable(gemma4_multimodal_dump tools/gemma4_multimodal_dump.cu)
+add_executable(gemma4_multimodal_dump tools/gemma4/gemma4_multimodal_dump.cu)
 target_link_libraries(gemma4_multimodal_dump PRIVATE helios-engine)
 
 # V6 product probe: PNG decoding remains a CLI dependency; the engine API
@@ -470,14 +470,14 @@ if(NOT WIN32 OR HELIOS_SYSTEM_DEPS)
     find_package(PNG QUIET)
 endif()
 if(PNG_FOUND)
-    add_executable(gemma4_vision_chat tools/gemma4_vision_chat.cu)
+    add_executable(gemma4_vision_chat tools/gemma4/gemma4_vision_chat.cu)
     target_link_libraries(gemma4_vision_chat PRIVATE helios-engine PNG::PNG)
 else()
     message(STATUS "libpng not found: gemma4_vision_chat V6 will not be built")
 endif()
 
 # Gemma 4 token-by-token quality calibration (NLL/entropy/top-1)
-add_executable(gemma4_calibrate tools/gemma4_calibrate.cu)
+add_executable(gemma4_calibrate tools/gemma4/gemma4_calibrate.cu)
 target_link_libraries(gemma4_calibrate PRIVATE helios-engine)
 
 # ========== HELIOS CHAT (heredado) ==========
@@ -561,7 +561,7 @@ target_link_libraries(helios_formatted PRIVATE helios-engine)
 target_include_directories(helios_formatted PRIVATE src)
 
 # Aislamiento entre sesiones sobre unos mismos pesos.
-add_executable(sesiones_test tools/sesiones_test.cpp)
+add_executable(sesiones_test tests/sesiones_test.cpp)
 target_link_libraries(sesiones_test PRIVATE helios-engine)
 target_include_directories(sesiones_test PRIVATE src)
 
@@ -629,9 +629,9 @@ add_test(NAME AttentionGlobalGroupedTest COMMAND test_global_grouped)
 # queden atrás cuando cambia el motor. Necesitan un HNF real para ejecutarse;
 # tools/quant_bench/README.md explica cada uno.
 foreach(bench
-        tools/bench_gemv.cu
-        tools/bench_gemv_hq51.cu
-        tools/gemv_batched_prototype.cu
+        tools/bench/bench_gemv.cu
+        tools/bench/bench_gemv_hq51.cu
+        tools/bench/gemv_batched_prototype.cu
         tools/quant_bench/argmax_all_positions.cu
         tools/quant_bench/argmax_all_positions_gemma4.cu
         tools/quant_bench/audit_matmul_dtypes.cu

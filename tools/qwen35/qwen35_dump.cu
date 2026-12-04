@@ -1,10 +1,10 @@
-// tools/qwen35_dump.cu
+// tools/qwen35/qwen35_dump.cu
 // ============================================================================
 // Qwen3.5 capa a capa, token a token, volcando cada salida a .npy
 // ============================================================================
 //
 // Ejecuta un HNF de la familia Qwen3.5 con el camino general del motor, pero capa por capa,
-// y deja en disco lo mismo que tools/reference/qwen35_ref.py: el embedding, lo que aporta la
+// y deja en disco lo mismo que tools/qwen35/qwen35_ref.py: el embedding, lo que aporta la
 // atención de cada capa, la salida de cada capa, la norma final y los logits. Comparando los
 // dos volcados se ve en qué capa empieza a apartarse el motor, si se aparta.
 //

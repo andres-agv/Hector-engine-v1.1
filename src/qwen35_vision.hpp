@@ -4,7 +4,7 @@
 // ============================================================================
 //
 // Convierte una imagen RGB8 en vectores del ancho del modelo de texto, uno por cada bloque
-// de 2×2 parches. Es lo que hace tools/reference/qwen35_vision_ref.py, que es su vara de
+// de 2×2 parches. Es lo que hace tools/qwen35/qwen35_vision_ref.py, que es su vara de
 // medir: redimensionado a múltiplos de 32 píxeles, parches de 3×2×16×16 en orden de bloques
 // de fusión, posición aprendida interpolada, bloques con atención completa y rotación en dos
 // ejes, y la fusión final.

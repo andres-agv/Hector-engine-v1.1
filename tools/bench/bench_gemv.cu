@@ -1,6 +1,6 @@
 #include <string>
 #include <cstdint>
-// tools/bench_gemv.cu
+// tools/bench/bench_gemv.cu
 // ============================================================================
 // Micro-banco del GEMV cuantizado — aislado, reproducible, sin conversación
 // ============================================================================

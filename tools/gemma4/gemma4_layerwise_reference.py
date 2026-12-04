@@ -39,7 +39,7 @@ from hnf10 import decode, decode_hq44
 
 LAYERS, E, H, I, K, SHARED, HEADS = 30, 128, 2816, 704, 8, 2112, 16
 GLOBAL_LAYERS = {5, 11, 17, 23, 29}
-NAMES_HNF = os.environ.get('NAMES_HNF', str(Path(__file__).resolve().parents[2]/'helios_convert_v10/output/gemma4-26b-moe-dense-hq8-gptq.v10.hnf'))
+NAMES_HNF = os.environ.get('NAMES_HNF', str(Path(__file__).resolve().parents[3]/'helios_convert_v10/output/gemma4-26b-moe-dense-hq8-gptq.v10.hnf'))
 FIRST, MAX_FORCING, CHUNK = 16, 512, 64
 
 

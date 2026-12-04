@@ -49,7 +49,11 @@ ctest --test-dir build --output-on-failure -j 1
   generación; todo lo nuevo va sobre ella.
 - `tools/helios_server.*`: servidor HTTP local y su página. `tools/helios_runtime.cpp`:
   servicio NDJSON que usa Hexos.
-- `tests/`: todas las pruebas.
+- El resto de `tools/` va en subcarpetas: `hnf/` (inspección y refinado),
+  `gemma4/`, `qwen35/` (volcados y referencias en Python), `bench/` y
+  `quant_bench/`. En la raíz de `tools/` solo queda lo que sirve modelos.
+- `tests/`: todas las pruebas. `tests/sesiones_test.cpp` (aislamiento entre
+  sesiones) se compila pero aún no está en CTest: pide `--model`.
 - `informes/`: planes, notas de diseño y mediciones internas. **No se publica**:
   está en `.gitignore` y solo existe en el disco del autor. No la añadas a Git ni
   enlaces a ella desde ficheros publicados. Su índice es `informes/ESTADO_ACTUAL.md`.

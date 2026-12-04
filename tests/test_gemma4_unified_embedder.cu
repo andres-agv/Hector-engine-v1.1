@@ -1,5 +1,5 @@
 // Gemma 4 12B unified image/audio embedders against the Python oracle
-// (tools/gemma4_unified_mm_oracle.py). Without arguments only the weight-free
+// (tools/gemma4/gemma4_unified_mm_oracle.py). Without arguments only the weight-free
 // preprocessing contract runs; with `mm.hnf oracle_dir` every stage is compared.
 #include "gemma4_unified_embedder.hpp"
 

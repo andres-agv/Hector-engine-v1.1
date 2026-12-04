@@ -134,7 +134,8 @@ build/helios_runtime --model /ruta/modelo.hnf --ctx 16384|auto [--ctx-max N] --t
 build/helios_server [--model /ruta/modelo.hnf] [--models-dir carpeta] [--ctx auto|N] [--ctx-max 32768] --port 8080
 ```
 
-El resto de `tools/` son herramientas de volcado, calibración y medición.
+El resto de `tools/` es instrumental de inspección, volcado, calibración y
+medición, agrupado por subcarpetas (ver la estructura más abajo).
 
 ### `helios_server`
 
@@ -242,8 +243,16 @@ rutas mantienen cada operación fusionada.
   `hnf_loader.*` y `htf_tokenizer.*`, pesos, metadatos y tokenizer;
   `model_capabilities.*` y `multimodal_adapter.*`, capacidades y visión.
 - `kernels/`: operaciones CUDA, atención y multiplicaciones cuantizadas.
-- `tools/`: `helios_server.*`, `helios_runtime.cpp` y las herramientas de
-  inspección, volcado, calibración y medición.
+- `tools/`: en la raíz, lo que se usa para servir modelos: `helios_server.*`,
+  `helios_runtime.cpp`, su contrato `RUNTIME_PROTOCOL.md` y el HTTP y JSON
+  mínimos que comparten. El instrumental va en subcarpetas:
+  - `tools/hnf/`: inspección del contenedor (`inspect_hnf`, `hnf_config_dump`,
+    `helios_model_probe`) y refinado GPTQ (`hnf_refine`, `qwen35_refine`).
+  - `tools/gemma4/`: volcados, calibración y referencias en Python de Gemma 4 y
+    de su variante MoE.
+  - `tools/qwen35/`: volcados capa a capa de Qwen 3.5 y sus referencias en Python.
+  - `tools/bench/`: bancos de velocidad de los kernels GEMV.
+  - `tools/quant_bench/`: banco de fidelidad de la cuantización, con su README.
 - `tests/`: todas las pruebas.
 - `heredado/`: el asistente de terminal antiguo (`helios_chat`, su política CK,
   el puente de telemetría con Hexos y sus scripts de calibración) y

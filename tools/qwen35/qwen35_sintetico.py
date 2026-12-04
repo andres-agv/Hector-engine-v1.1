@@ -6,7 +6,7 @@
 No existe un hermano pequeño del Qwen3.6-35B-A3B: los Qwen3.5 pequeños son densos. Este modelo
 tiene su misma forma (capas DeltaNet y de atención con puerta, MoE con experto compartido,
 cabeza sin compartir) en pequeño. No sabe nada; sirve para ver que el motor calcula lo mismo
-que tools/reference/qwen35_ref.py, enrutado incluido. Los pesos se guardan en FP16 para que
+que tools/qwen35/qwen35_ref.py, enrutado incluido. Los pesos se guardan en FP16 para que
 los dos lean exactamente los mismos números.
 
 El conversor pide tokenizer: con --tokenizer se copian los ficheros de un modelo real, y el

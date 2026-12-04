@@ -238,7 +238,7 @@ void compare_boundary(const std::string& label,
             label + " falls below V0 correlation barrier");
 }
 
-// Pesos reales contra el oráculo FP32 de tools/gemma4_vision_oracle.py. La
+// Pesos reales contra el oráculo FP32 de tools/gemma4/gemma4_vision_oracle.py. La
 // geometría sale del HNF (E2B/E4B: 16 capas de 768; 26B: 27 de 1152), así que
 // el mismo test sirve para las dos torres.
 void test_real_frontier(const std::string& hnf_path,
