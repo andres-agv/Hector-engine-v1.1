@@ -72,9 +72,19 @@ ctest --test-dir build --output-on-failure -j 1
 - **El conversor es una herramienta aparte**: no se integra en la página.
 - **La plantilla sale del HNF**: `helios_runtime` anuncia `chat_template_bytes` en
   `ready` y devuelve la plantilla Jinja del HNF con la petición `chat_template`
-  (2026-12-04). El motor no la interpreta. Falta el lado de `hexos-core`: que
-  `native.py` use esa en vez de su fichero `.jinja` suelto. Los tokens de parada y
-  las marcas de pensamiento por familia siguen escritos en el motor.
+  (2026-12-04). El motor no la interpreta. `ready` anuncia también `bos_token` y
+  `eos_token`, leídos del tokenizer del HNF, que son los valores que la plantilla
+  espera. Lo usa `Hex-core` (`andres-agv/Hex-core`), el cliente nuevo; `hexos-core`
+  sigue con su fichero `.jinja` suelto.
+- **Lo que describe al modelo va en el HNF** (decidido el 2026-12-04): el motor lo
+  lee y lo cuenta, no lo lleva escrito. Pendiente de aplicar: las marcas de turno
+  (`<|turn>`/`<turn|>`, `<|im_start|>`/`<|im_end|>`), las de pensamiento
+  (`<think>`/`</think>` y el canal de Gemma) y el token final de reserva siguen
+  escritos por familia en `src/inference_session.cpp` (`is_gemma4`). El arreglo es
+  que el conversor las guarde en el manifiesto y el motor las lea de ahí, usando
+  lo escrito hoy solo cuando el HNF no las traiga, para no reconvertir los
+  modelos ya hechos. Toca el formato del HNF y el conversor, que nunca se ha
+  compilado en Windows.
 - **El servidor no lleva herramientas**: se quitaron las de búsqueda web
   (2026-12-04), que iban escritas a mano solo para Gemma 4. Declarar y ejecutar
   herramientas es cosa del cliente (Hexos). No volver a meterlas en

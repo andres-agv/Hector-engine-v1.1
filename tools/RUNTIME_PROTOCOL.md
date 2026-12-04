@@ -16,6 +16,10 @@ no lo espera (antes se quedaba esperándolo y el adjunto no se confirmaba).
 `ready` anuncia arquitectura, `max_seq_len`, `multimodal` y `vision_adapter`.
 `vision_dropped: true` dice que el HNF trae visión pero en esta carga no cupo en la VRAM:
 no es que el modelo no vea, es que hay que liberar memoria y volver a cargarlo.
+`bos_token` y `eos_token` son el token inicial y el final que declara el tokenizer del
+HNF, en texto (`"<bos>"`), o `null` si no los declara: son los valores que la plantilla
+espera en sus variables del mismo nombre. Un `ready` sin esos campos es de un runtime
+anterior a este cambio (2026-12-04).
 `chat_template_bytes` es el tamaño de la plantilla Jinja que viaja en el HNF (0 si
 no trae). La petición `chat_template` la devuelve byte a byte en el campo
 `chat_template` de su `result`. El motor no la interpreta: es para que el cliente

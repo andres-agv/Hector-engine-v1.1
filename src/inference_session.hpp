@@ -83,6 +83,11 @@ public:
         // Plantilla Jinja que viaja en el HNF, tal cual, o vacía si el fichero no la
         // trae. El motor no la interpreta: es para el cliente que formatea el prompt.
         std::string chat_template;
+        // Token inicial y final tal como los declara el tokenizer del HNF, en texto
+        // (p. ej. "<bos>"). Vacíos si el tokenizer no los declara. Son los valores
+        // de `bos_token` y `eos_token` que espera esa plantilla.
+        std::string bos_token;
+        std::string eos_token;
     };
 
     // Carga los pesos. Devuelve nullptr y llena `error` si no puede.

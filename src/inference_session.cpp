@@ -1132,6 +1132,8 @@ std::shared_ptr<Model> Model::load(const Config& config, std::string* error) {
         s.info.multimodal = (s.multimodal != nullptr);
         s.info.vision_dropped = s.placement.vision_dropped;
         s.info.chat_template = s.loader.chat_template();
+        if (const auto id = s.tokenizer->bos_token_id()) s.info.bos_token = s.tokenizer->id_to_token(*id);
+        if (const auto id = s.tokenizer->eos_token_id()) s.info.eos_token = s.tokenizer->id_to_token(*id);
         return m;
     } catch (const std::exception& e) {
         *error = e.what();

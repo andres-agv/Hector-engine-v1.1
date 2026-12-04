@@ -69,6 +69,10 @@ def main():
         # The Jinja template stored in the HNF reaches the client byte for byte,
         # so the adapter can format prompts without a separate file.
         announced = ready["model"]["chat_template_bytes"]
+        # The tokens the template needs come from the HNF tokenizer, as text or null.
+        for key in ("bos_token", "eos_token"):
+            check(key in ready["model"], key + " missing from ready")
+            check(ready["model"][key] is None or isinstance(ready["model"][key], str), key + " is not text")
         send({"type": "chat_template", "request_id": "template"})
         if announced:
             template, _ = until("result", "template")

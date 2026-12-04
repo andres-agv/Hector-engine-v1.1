@@ -432,7 +432,13 @@ int main(int argc, char** argv) {
               ? std::string("null")
               : "\"" + json_escape(info.vision_adapter) + "\"") +
          // Tamaño de la plantilla del HNF (0 si no trae): se pide con `chat_template`.
-         ",\"chat_template_bytes\":" + std::to_string(info.chat_template.size()) + memoria + "}}");
+         ",\"chat_template_bytes\":" + std::to_string(info.chat_template.size()) +
+         // Lo que el tokenizer del HNF declara, para quien aplique la plantilla.
+         ",\"bos_token\":" + (info.bos_token.empty() ? std::string("null")
+                                                    : "\"" + json_escape(info.bos_token) + "\"") +
+         ",\"eos_token\":" + (info.eos_token.empty() ? std::string("null")
+                                                    : "\"" + json_escape(info.eos_token) + "\"") +
+         memoria + "}}");
 
     // La sesión por defecto se abre DESPUÉS de `ready`: el protocolo exige que
     // `ready` sea el primer evento, y `session_opened` es un evento.
