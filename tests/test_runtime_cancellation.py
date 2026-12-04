@@ -124,10 +124,60 @@ def main():
         check(invalid["code"] == "invalid_stop_token", "runtime ignored stop_tokens")
         check(invalid["model_state"]["cache_position"] == repeated["model_state"]["cache_position"],
               "invalid stop token changed the cache")
+        # An image already processed stays in the KV: a later turn resends the whole
+        # prompt with its marker and no attachment, and nothing is processed again.
+        if ready["model"]["multimodal"]:
+            gen["stop_tokens"] = ["<turn|>"]
+            send({"type": "reset", "request_id": "before-image"})
+            until("result", "before-image")
+
+            def image(rid, rgb):
+                side = 224
+                send({"type": "attachment", "request_id": rid, "kind": "rgb8",
+                      "width": side, "height": side, "stride": side * 3, "bytes": side * side * 3})
+                proc.stdin.flush()
+                proc.stdin.buffer.write(bytes(rgb) * (side * side) + b"\n")
+                proc.stdin.buffer.flush()
+                until("result", rid)
+
+            def image_turn(rid, text, attachments):
+                send({"type": "turn", "request_id": rid, "attachment_ids": attachments,
+                      "messages": [{"role": "user", "content": text}], "generation": gen})
+
+            question = "<bos><|turn>user\n<|image|>¿De qué color es esta imagen? Una sola palabra.<turn|>\n<|turn>model\n"
+            image("red", (255, 0, 0))
+            image_turn("see", question, ["red"])
+            seen, _ = until("completed", "see")
+            check("roj" in seen["visible_text"].lower(), "the model did not see the image")
+            with_image = seen["model_state"]["cache_position"]
+            check(with_image > 200, "the image did not take its place in the KV")
+
+            follow = question + seen["visible_text"] + "<turn|>\n<|turn>user\nDilo otra vez, en mayúsculas.<turn|>\n<|turn>model\n"
+            image_turn("again", follow, [])
+            again, _ = until("completed", "again")
+            check(again["usage"]["prefill_reused"] >= with_image - 2, "the image was processed again")
+            check("ROJ" in again["visible_text"], "the follow-up lost the image")
+
+            # A second image: only the new one is processed.
+            third = follow + again["visible_text"] + "<turn|>\n<|turn>user\n<|image|>¿Y esta otra? Una sola palabra.<turn|>\n<|turn>model\n"
+            image("blue", (0, 0, 255))
+            image_turn("second", third, ["blue"])
+            second, _ = until("completed", "second")
+            check("azul" in second["visible_text"].lower(), "the second image was not seen")
+            check(second["usage"]["prefill_reused"] >= again["model_state"]["cache_position"] - 2,
+                  "the second image made the engine process the first again")
+
+            # With an empty KV the images of the prompt are gone: it says so.
+            send({"type": "reset", "request_id": "after-image"})
+            until("result", "after-image")
+            image_turn("lost", follow, [])
+            lost, _ = until("error", "lost")
+            check(lost["code"] == "image_marker_mismatch", "a marker without its image went through")
+            check(lost["model_state"]["cache_position"] == 0, "the rejected turn touched the KV")
         send({"type": "shutdown", "request_id": "end"})
         until("result", "end")
         check(proc.wait(timeout=10) == 0, "runtime failed on shutdown")
-        print("PASS runtime: targeted cancel, chunk progress, streaming order, timings and prefix reuse")
+        print("PASS runtime: targeted cancel, chunk progress, streaming order, timings, prefix reuse and images kept in the KV")
     finally:
         if proc.poll() is None:
             proc.terminate()

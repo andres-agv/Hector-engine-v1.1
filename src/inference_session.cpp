@@ -347,6 +347,12 @@ struct InferenceSession::Impl {
     // parte de un prompt nuevo ya está procesada. Se mantiene junto a position():
     // si alguna vez dejan de coincidir, se deja de reaprovechar en vez de
     // arriesgar un contexto corrupto.
+    //
+    // Un adjunto ocupa en el KV muchos puestos que no son tokens del tokenizador:
+    // se anota como su marcador seguido de `kKvFill` hasta completar lo que ocupa.
+    // Así un prompt reenviado, que trae un solo marcador por imagen, se puede
+    // comparar con lo que hay y la imagen ya procesada no se vuelve a pedir.
+    static constexpr int32_t kKvFill = std::numeric_limits<int32_t>::min();
     std::vector<int32_t> kv_tokens;
     bool kv_tracked = true;
     // Snapshot seguro para una petición cancelada mientras espera el modelo.
@@ -479,10 +485,15 @@ struct InferenceSession::Impl {
         rope_steps.clear();
         published_position.store(0, std::memory_order_relaxed);
     }
-    // El seguimiento solo vale si describe el KV entero. La ruta visual expande
-    // el marcador a soft tokens que no son del tokenizador, así que ahí se
-    // renuncia en vez de llevar una cuenta que ya no cuadra.
+    // El seguimiento solo vale si describe el KV entero: si una cuenta no cuadra,
+    // se renuncia en vez de reaprovechar un contexto que no se sabe cuál es.
     void untrack() { kv_tracked = false; kv_tokens.clear(); }
+    // Anota un adjunto que ocupa `slots` puestos del KV.
+    void track_attachment(int32_t marker, uint32_t slots) {
+        if (!kv_tracked || slots == 0) return;
+        kv_tokens.push_back(marker);
+        kv_tokens.insert(kv_tokens.end(), slots - 1, kKvFill);
+    }
     // Qwen3.5 con visión: lo que hay que sumar al puesto en la caché para tener la posición
     // de un token de texto. Vale 0 hasta que entra una imagen, que ocupa filas×columnas
     // puestos y solo avanza la posición lo que mide su lado. `rope_steps` guarda, por cada
@@ -1397,10 +1408,15 @@ bool InferenceSession::run_turn(const std::vector<ChatMessage>& messages,
         }
     }
     const AttachmentKind kind = audio ? AttachmentKind::AudioPcmF32 : AttachmentKind::ImageRgb8;
+    // Sin preformatear, el último mensaje de la persona lleva un marcador por adjunto.
+    std::string marcadores;
+    for (size_t i = 0; i < attachments.size(); ++i) {
+        if (i) marcadores += "\n";
+        marcadores += audio ? "<|audio|>" : "<|image|>";
+    }
     std::vector<int32_t> ids = gen.preformatted
         ? s.tokenizer->encode(messages[0].content, false, false)
-        : s.encode(messages, attachments.empty() ? nullptr : audio ? "<|audio|>" : "<|image|>",
-                   error_code, error);
+        : s.encode(messages, attachments.empty() ? nullptr : marcadores.c_str(), error_code, error);
     if (ids.empty()) {
         if (error_code->empty()) {
             *error_code = "empty_turn";
@@ -1413,25 +1429,10 @@ bool InferenceSession::run_turn(const std::vector<ChatMessage>& messages,
         *error = "este modelo no declara adaptador multimodal";
         return false;
     }
-    // Con prompt preformateado el marcador lo coloca quien renderiza la plantilla,
-    // y aquí ya no hay mensajes que anotar. Se comprueba en vez de suponerlo: sin
-    // marcador el prefill visual falla en silencio aunque los pixeles esten bien.
-    if (gen.preformatted && !attachments.empty()) {
-        const int32_t marker = s.multimodal->marker_token(kind);
-        if (marker < 0) {
-            *error_code = "unsupported_attachment";
-            *error = audio ? "el modelo no admite audio" : "el modelo no declara configuracion visual";
-            return false;
-        }
-        const size_t marcadores = static_cast<size_t>(
-            std::count(ids.begin(), ids.end(), marker));
-        if (marcadores != attachments.size()) {
-            *error_code = "image_marker_mismatch";
-            *error = "el prompt preformateado trae " + std::to_string(marcadores) +
-                     (audio ? " marcadores de audio y el turno " : " marcadores de imagen y el turno ") +
-                     std::to_string(attachments.size()) + " adjuntos";
-            return false;
-        }
+    if (gen.preformatted && !attachments.empty() && s.multimodal->marker_token(kind) < 0) {
+        *error_code = "unsupported_attachment";
+        *error = audio ? "el modelo no admite audio" : "el modelo no declara configuracion visual";
+        return false;
     }
     // Reaprovechar lo ya procesado. Se compara en TOKENS y no en texto: partir la
     // cadena y tokenizar cada trozo aparte puede dar tokens distintos en la
@@ -1443,24 +1444,66 @@ bool InferenceSession::run_turn(const std::vector<ChatMessage>& messages,
         return true;
     }
     uint32_t reutilizados = 0;
-    if (gen.preformatted && gen.reuse_prefix && attachments.empty() && s.prefix_usable()) {
-        const size_t tope = std::min(s.kv_tokens.size(), ids.size());
-        size_t comun = 0;
-        while (comun < tope && s.kv_tokens[comun] == ids[comun]) comun++;
+    if (gen.preformatted && gen.reuse_prefix && s.prefix_usable()) {
+        // `puesto[i]` es el puesto del KV donde empieza el token i del prompt. Coincide
+        // con i hasta el primer adjunto ya procesado, que ocupa muchos puestos para un
+        // solo marcador del prompt (ver `kKvFill`).
+        std::vector<uint32_t> puesto;
+        size_t en_kv = 0;
+        while (puesto.size() < ids.size() && en_kv < s.kv_tokens.size() &&
+               s.kv_tokens[en_kv] == ids[puesto.size()]) {
+            puesto.push_back(static_cast<uint32_t>(en_kv));
+            ++en_kv;
+            while (en_kv < s.kv_tokens.size() && s.kv_tokens[en_kv] == Impl::kKvFill) ++en_kv;
+        }
+        size_t comun = puesto.size();
         // Keep the final token for forward when the entire prompt matches.
         // Validate the actual target before discarding any input IDs.
         if (comun == ids.size() && comun > 0) --comun;
         // Dejar el KV vacío no aporta nada y complica el resto; con cero comunes
         // se reinicia como siempre.
-        if (comun > 0 && s.can_rewind(static_cast<uint32_t>(comun))) {
-            s.rewind(static_cast<uint32_t>(comun));
+        const uint32_t destino = comun < puesto.size() ? puesto[comun] : static_cast<uint32_t>(en_kv);
+        if (comun > 0 && s.can_rewind(destino)) {
+            s.rewind(destino);
             // Con capas lineales el rebobinado cae en la copia del estado más cercana, que
-            // puede quedar antes de `comun`: solo se da por procesado lo que hay de verdad.
-            if (s.linear.active()) comun = s.position();
+            // puede quedar antes del destino: solo se da por procesado lo que hay de verdad.
+            // Si cae en mitad de un adjunto no hay token del prompt que empiece ahí.
+            if (s.position() != destino) {
+                const auto at = std::lower_bound(puesto.begin(), puesto.begin() + static_cast<long>(comun),
+                                                 s.position());
+                if (at != puesto.begin() + static_cast<long>(comun) && *at == s.position()) {
+                    comun = static_cast<size_t>(at - puesto.begin());
+                } else {
+                    s.clear();
+                    comun = 0;
+                }
+            }
             ids.erase(ids.begin(), ids.begin() + static_cast<long>(comun));
-            reutilizados = static_cast<uint32_t>(comun);
+            reutilizados = s.position();
         } else {
             s.clear();
+        }
+    }
+    // Con prompt preformateado el marcador lo coloca quien renderiza la plantilla,
+    // y aquí ya no hay mensajes que anotar. Se comprueba en vez de suponerlo: sin
+    // marcador el prefill visual falla en silencio aunque los pixeles esten bien, y
+    // un marcador sin adjunto entraría como un token cualquiera. Los marcadores del
+    // prefijo que se reaprovecha no cuentan: sus adjuntos ya están en el KV.
+    if (gen.preformatted && s.multimodal) {
+        for (const AttachmentKind k : {AttachmentKind::ImageRgb8, AttachmentKind::AudioPcmF32}) {
+            const int32_t marker = s.multimodal->marker_token(k);
+            if (marker < 0) continue;
+            const size_t marcadores = static_cast<size_t>(std::count(ids.begin(), ids.end(), marker));
+            const size_t esperados = (!attachments.empty() && k == kind) ? attachments.size() : 0;
+            if (marcadores != esperados) {
+                *error_code = "image_marker_mismatch";
+                *error = "el prompt preformateado trae " + std::to_string(marcadores) +
+                         (k == AttachmentKind::AudioPcmF32 ? " marcadores de audio" : " marcadores de imagen") +
+                         " que no están ya en el contexto y el turno " +
+                         std::to_string(esperados) + " adjuntos";
+                stats->cache_position = s.position();
+                return false;
+            }
         }
     }
     stats->prefill_reused = reutilizados;
@@ -1508,73 +1551,108 @@ bool InferenceSession::run_turn(const std::vector<ChatMessage>& messages,
         int32_t next = 0;
         bool prefill_cancelled = cancel_flag.load(std::memory_order_relaxed);
         if (!prefill_cancelled && !attachments.empty()) {
-            // El adaptador expande el placeholder y prefillea; la sesión solo
-            // avanza su posición lógica si la llamada tuvo éxito.
+            // Los adaptadores admiten un adjunto por llamada, así que el prompt se
+            // recorre de marcador en marcador: el texto que hay antes de cada uno y
+            // después el adjunto. La sesión solo avanza su posición lógica cuando la
+            // llamada tuvo éxito.
             //
-            // Si lo que rodea al marcador es texto causal (Gemma 4 12B), solo
-            // el marcador pasa por el adaptador: el texto de antes y el de
-            // después va por el prefill normal en trozos. Así el adaptador
-            // nunca ve más que el adjunto y no hace falta scratch de 6k.
-            std::vector<int32_t> head, after;
-            std::vector<int32_t> marked = ids;
-            if (s.multimodal->prefix_is_text()) {
-                const int32_t marker = s.multimodal->marker_token(kind);
-                const auto at = std::find(ids.begin(), ids.end(), marker);
+            // Si lo que rodea al marcador es texto causal (Gemma 4 12B, Qwen 3.5),
+            // solo el marcador pasa por el adaptador y todo el texto va por el prefill
+            // normal. Si no, el adaptador se lleva también el texto cercano a su
+            // marcador (y, con el último, el que queda detrás), pero no el lejano: su
+            // scratch no da para una conversación entera reenviada.
+            constexpr size_t kNear = 512;
+            const int32_t marker = s.multimodal->marker_token(kind);
+            const bool text_apart = s.multimodal->prefix_is_text();
+            size_t from = 0;
+            uint32_t fed = 0;
+            for (size_t k = 0; k < attachments.size() && !prefill_cancelled; ++k) {
+                const bool last = k + 1 == attachments.size();
+                const auto at = marker < 0 ? ids.end()
+                    : std::find(ids.begin() + static_cast<long>(from), ids.end(), marker);
                 if (at == ids.end()) {
                     *error_code = "image_marker_mismatch";
-                    *error = "el turno trae un adjunto pero ningún marcador para él";
+                    *error = "el turno trae " + std::to_string(attachments.size()) +
+                             " adjuntos y solo " + std::to_string(k) + " marcadores para ellos";
+                    if (s.position() != base) s.rewind(base);
+                    stats->cache_position = s.position();
                     return false;
                 }
-                head.assign(ids.begin(), at);
-                marked.assign(1, marker);
-                after.assign(at + 1, ids.end());
-            }
-            uint32_t head_tokens = 0;
-            if (!head.empty() &&
-                !s.forward_batch(head, stream, cancel_flag, head_tokens, on_prefill_progress)) {
-                prefill_cancelled = true;
-            }
-            MultimodalTurnInput turn;
-            turn.formatted_token_ids = marked;
-            for (const auto& a : attachments) {
+                const size_t pos = static_cast<size_t>(at - ids.begin());
+                const size_t head_end = text_apart ? pos : (pos - from > kNear ? pos - kNear : from);
+                const size_t marked_end = (!text_apart && last) ? ids.size() : pos + 1;
+                const std::vector<int32_t> head(ids.begin() + static_cast<long>(from),
+                                                ids.begin() + static_cast<long>(head_end));
+                const std::vector<int32_t> marked(ids.begin() + static_cast<long>(head_end),
+                                                  ids.begin() + static_cast<long>(marked_end));
+                uint32_t head_tokens = 0;
+                if (!head.empty() &&
+                    !s.forward_batch(head, stream, cancel_flag, head_tokens, on_prefill_progress)) {
+                    prefill_cancelled = true;
+                    break;
+                }
+                fed += head_tokens;
+                const auto& a = attachments[k];
+                MultimodalTurnInput turn;
+                turn.formatted_token_ids = marked;
                 turn.attachments.push_back({kind, a.data, a.byte_size,
                                             a.audio ? "audio/pcm-f32" : "image/rgb8",
                                             a.width, a.height, a.row_stride_bytes,
                                             a.sample_rate, a.channels});
-            }
-            std::string verr;
-            if (!validate_multimodal_turn(turn, s.multimodal->limits(), &verr)) {
-                *error_code = "invalid_attachment";
-                *error = verr;
-                if (!head.empty()) s.rewind(base);
-                return false;
-            }
-            MultimodalPrefillResult pr;
-            // El prefill visual reescribe las vistas de scratch igual que
-            // forward_batch: el próximo decode tiene que reconstruir las suyas.
-            s.invalidate_graphs();
-            s.decode_cb_built = false;
-            turn.position_delta = s.rope_delta;
-            if (!prefill_cancelled &&
-                !s.multimodal->prefill(turn, {s.kv_prefix, s.position(),
-                                              s.kv_config.max_seq_len},
-                                       pr, &verr)) {
-                *error_code = "attachment_prefill_failed";
-                *error = verr;
-                s.clear(); // partial visual writes may have overwritten the ring
-                stats->cache_position = s.position();
-                return false;
-            }
-            if (!prefill_cancelled) {
+                std::string verr;
+                if (!validate_multimodal_turn(turn, s.multimodal->limits(), &verr)) {
+                    *error_code = "invalid_attachment";
+                    *error = verr;
+                    if (s.position() != base) s.rewind(base);
+                    stats->cache_position = s.position();
+                    return false;
+                }
+                MultimodalPrefillResult pr;
+                // El prefill visual reescribe las vistas de scratch igual que
+                // forward_batch: el próximo decode tiene que reconstruir las suyas.
+                s.invalidate_graphs();
+                s.decode_cb_built = false;
+                turn.position_delta = s.rope_delta;
+                if (cancel_flag.load(std::memory_order_relaxed)) {
+                    prefill_cancelled = true;
+                    break;
+                }
+                if (!s.multimodal->prefill(turn, {s.kv_prefix, s.position(),
+                                                  s.kv_config.max_seq_len},
+                                           pr, &verr)) {
+                    *error_code = "attachment_prefill_failed";
+                    *error = verr;
+                    s.clear(); // partial visual writes may have overwritten the ring
+                    stats->cache_position = s.position();
+                    return false;
+                }
                 s.advance(pr.sequence_tokens);
                 if (pr.position_delta_change) {
                     // A partir de aquí el texto ya no está en la posición de su puesto.
                     s.rope_steps.emplace_back(s.position(), s.rope_delta);
                     s.rope_delta += pr.position_delta_change;
                 }
-                // Los soft tokens de la imagen no son del tokenizador: a partir de
-                // aquí no se puede afirmar qué hay en el KV, así que no se reaprovecha.
-                s.untrack();
+                // Los puestos del adjunto no son tokens del tokenizador: se anotan
+                // como su marcador y relleno. El adjunto ocupa lo que sobra tras
+                // descontar el texto que el adaptador se llevó con él, y está donde
+                // estaba su marcador.
+                {
+                    const auto mark = std::find(marked.begin(), marked.end(), marker);
+                    const size_t texto = marked.size() - 1;
+                    if (mark == marked.end() || pr.sequence_tokens <= texto ||
+                        std::count(marked.begin(), marked.end(), marker) != 1) {
+                        s.untrack();
+                    } else if (s.kv_tracked) {
+                        s.kv_tokens.insert(s.kv_tokens.end(), marked.begin(), mark);
+                        s.track_attachment(marker, pr.sequence_tokens - static_cast<uint32_t>(texto));
+                        s.kv_tokens.insert(s.kv_tokens.end(), mark + 1, marked.end());
+                    }
+                }
+                fed += pr.sequence_tokens;
+                from = marked_end;
+            }
+            if (!prefill_cancelled) {
+                const std::vector<int32_t> after(ids.begin() + static_cast<long>(from), ids.end());
                 uint32_t after_tokens = 0;
                 if (!after.empty()) {
                     auto result = s.forward_batch(after, stream, cancel_flag,
@@ -1587,7 +1665,7 @@ bool InferenceSession::run_turn(const std::vector<ChatMessage>& messages,
                                             s.model_config.vocab_size(),
                                             s.sample_config, stream);
                 }
-                stats->prefill_tokens = head_tokens + pr.sequence_tokens + after_tokens;
+                stats->prefill_tokens = fed + after_tokens;
             }
         } else if (!prefill_cancelled) {
             auto result = s.forward_batch(ids, stream, cancel_flag,

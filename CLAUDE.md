@@ -76,6 +76,16 @@ ctest --test-dir build --output-on-failure -j 1
   `eos_token`, leídos del tokenizer del HNF, que son los valores que la plantilla
   espera. Lo usa `Hex-core` (`andres-agv/Hex-core`), el cliente nuevo; `hexos-core`
   sigue con su fichero `.jinja` suelto.
+- **Las imágenes procesadas cuentan para el prefijo** (2026-12-04): un adjunto
+  queda anotado en el seguimiento del KV como su marcador más relleno, así que
+  un prompt preformateado reenviado entero lo reaprovecha y solo se adjuntan las
+  imágenes nuevas. Un marcador que no está en el KV y no trae adjunto es
+  `image_marker_mismatch`. Un turno admite varios adjuntos: cada adaptador sigue
+  procesando uno por llamada y la sesión recorre el prompt de marcador en
+  marcador (`inference_session.cpp`). Contrato en `tools/RUNTIME_PROTOCOL.md`,
+  comprobado con el E4B en `tests/test_runtime_cancellation.py` (un adjunto) y
+  en `test_runtime_real` de Hex-core (varios). Sin probar con Qwen 3.5 ni con el
+  Gemma 26B.
 - **Lo que describe al modelo va en el HNF** (decidido el 2026-12-04): el motor lo
   lee y lo cuenta, no lo lleva escrito. Pendiente de aplicar: las marcas de turno
   (`<|turn>`/`<turn|>`, `<|im_start|>`/`<|im_end|>`), las de pensamiento

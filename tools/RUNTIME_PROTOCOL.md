@@ -113,6 +113,34 @@ consume; una cancelación sin generación permite reintentar. `attachment_drop`
 permite descartarlo explícitamente. La capacidad visual depende del HNF y su
 adaptador, no del nombre de archivo.
 
+### Adjuntos y prefijo reaprovechado
+
+Un adjunto procesado se queda en el KV y cuenta para `reuse_prefix`: el prompt
+reenviado trae un marcador por imagen (el que ponga la plantilla del modelo) y el
+runtime lo empareja con la imagen que ya tiene en ese sitio, sin volver a pedirla.
+`attachment_ids` lleva **solo** los adjuntos de los marcadores que quedan fuera del
+prefijo reaprovechado, en orden. Así un cliente que formatea puede reenviar la
+conversación entera en cada turno también cuando hay imágenes: el primer turno con
+la imagen la adjunta; los siguientes, no.
+
+Si el prompt trae marcadores que no están en el KV y no vienen como adjuntos
+(sesión nueva, `reset`, un prefijo que ya no coincide), el turno se rechaza con
+`image_marker_mismatch` en vez de procesar el marcador como un token cualquiera.
+También se rechaza así cuando el número de adjuntos no coincide con el de esos
+marcadores. `prefill_reused` cuenta puestos del KV, así que incluye los que ocupa
+una imagen reaprovechada.
+
+Un turno puede traer varios adjuntos, en el mismo mensaje o repartidos por la
+conversación: el runtime recorre el prompt de marcador en marcador y procesa cada
+adjunto en su sitio. Para recuperar las imágenes que el KV ya no tiene basta con
+reenviar la conversación entera con todas adjuntas, en un solo turno. Cuando
+formatea el runtime (sin `preformatted`), todos los adjuntos van con el mensaje
+nuevo, un marcador por cada uno delante del texto.
+
+Antes de este cambio (2026-12-04) un turno con adjunto dejaba el KV sin seguimiento:
+el turno preformateado siguiente no reaprovechaba nada y se apilaba entero detrás
+de lo que hubiera.
+
 ## Evidencia
 
 [Test de protocolo real](../tests/test_runtime_cancellation.py) y
