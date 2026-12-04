@@ -80,6 +80,9 @@ public:
         bool multimodal = false;
         std::string vision_adapter;   // vacío si no hay
         bool vision_dropped = false;  // el HNF trae visión, pero en esta carga no cupo en la VRAM
+        // Plantilla Jinja que viaja en el HNF, tal cual, o vacía si el fichero no la
+        // trae. El motor no la interpreta: es para el cliente que formatea el prompt.
+        std::string chat_template;
     };
 
     // Carga los pesos. Devuelve nullptr y llena `error` si no puede.

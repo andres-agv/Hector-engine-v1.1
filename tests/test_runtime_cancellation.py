@@ -64,8 +64,19 @@ def main():
               "messages": [{"role": "user", "content": prompt(body)}], "generation": gen})
 
     try:
-        until("ready")
+        ready, _ = until("ready")
         until("session_opened")
+        # The Jinja template stored in the HNF reaches the client byte for byte,
+        # so the adapter can format prompts without a separate file.
+        announced = ready["model"]["chat_template_bytes"]
+        send({"type": "chat_template", "request_id": "template"})
+        if announced:
+            template, _ = until("result", "template")
+            check(len(template["chat_template"].encode("utf-8")) == announced, "template size differs from ready")
+            check(template["model_state"]["cache_position"] == 0, "template request touched the KV")
+        else:
+            missing, _ = until("error", "template")
+            check(missing["code"] == "no_chat_template", "missing template not reported")
         # Wrong targets must not cancel an unrelated active turn. After an
         # explicit rejection, another progress event proves work continued.
         body = "El servidor registra eventos de red, memoria, disco y conexiones activas.\n" * 384

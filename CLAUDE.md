@@ -66,6 +66,11 @@ ctest --test-dir build --output-on-failure -j 1
 - **La página es una herramienta de pruebas**: sirve para cargar, medir y testear.
   Sin rediseños ni pulido por iniciativa propia.
 - **El conversor es una herramienta aparte**: no se integra en la página.
+- **La plantilla sale del HNF**: `helios_runtime` anuncia `chat_template_bytes` en
+  `ready` y devuelve la plantilla Jinja del HNF con la petición `chat_template`
+  (2026-12-04). El motor no la interpreta. Falta el lado de `hexos-core`: que
+  `native.py` use esa en vez de su fichero `.jinja` suelto. Los tokens de parada y
+  las marcas de pensamiento por familia siguen escritos en el motor.
 - **El servidor no lleva herramientas**: se quitaron las de búsqueda web
   (2026-12-04), que iban escritas a mano solo para Gemma 4. Declarar y ejecutar
   herramientas es cosa del cliente (Hexos). No volver a meterlas en

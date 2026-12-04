@@ -62,6 +62,18 @@ std::string json_escape(const std::string& s) {
     return o;
 }
 
+// Como json_escape pero sin perder ningún byte: la plantilla tiene que llegar
+// al cliente idéntica a la del HNF, retornos de carro incluidos.
+std::string json_escape_exact(const std::string& s) {
+    std::string o;
+    o.reserve(s.size() + s.size() / 8);
+    for (unsigned char c : s) {
+        if (c == '\r') o += "\\r";
+        else o += json_escape(std::string(1, static_cast<char>(c)));
+    }
+    return o;
+}
+
 // --------------------------------------------------------------------------
 // Salida: una línea por evento, y solo por stdout.
 // --------------------------------------------------------------------------
@@ -418,7 +430,9 @@ int main(int argc, char** argv) {
          ",\"vision_adapter\":" +
          (info.vision_adapter.empty()
               ? std::string("null")
-              : "\"" + json_escape(info.vision_adapter) + "\"") + memoria + "}}");
+              : "\"" + json_escape(info.vision_adapter) + "\"") +
+         // Tamaño de la plantilla del HNF (0 si no trae): se pide con `chat_template`.
+         ",\"chat_template_bytes\":" + std::to_string(info.chat_template.size()) + memoria + "}}");
 
     // La sesión por defecto se abre DESPUÉS de `ready`: el protocolo exige que
     // `ready` sea el primer evento, y `session_opened` es un evento.
@@ -498,6 +512,18 @@ int main(int argc, char** argv) {
         }
         if (p.tipo == "status") {
             emit_result(p.id, true, antes, antes, session_capacity);
+            continue;
+        }
+        if (p.tipo == "chat_template") {
+            // La plantilla Jinja del HNF, sin tocar: el cliente formatea con ella.
+            if (info.chat_template.empty()) {
+                emit_error(p.id, "no_chat_template", "este HNF no trae plantilla de chat",
+                           antes, antes, session_capacity);
+            } else {
+                emit("{\"type\":\"result\",\"request_id\":\"" + json_escape(p.id) +
+                     "\",\"ok\":true,\"chat_template\":\"" + json_escape_exact(info.chat_template) +
+                     "\"," + state_json(antes, antes, session_capacity) + "}");
+            }
             continue;
         }
         if (p.tipo == "reset") {

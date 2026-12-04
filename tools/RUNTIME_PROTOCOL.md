@@ -16,6 +16,11 @@ no lo espera (antes se quedaba esperándolo y el adjunto no se confirmaba).
 `ready` anuncia arquitectura, `max_seq_len`, `multimodal` y `vision_adapter`.
 `vision_dropped: true` dice que el HNF trae visión pero en esta carga no cupo en la VRAM:
 no es que el modelo no vea, es que hay que liberar memoria y volver a cargarlo.
+`chat_template_bytes` es el tamaño de la plantilla Jinja que viaja en el HNF (0 si
+no trae). La petición `chat_template` la devuelve byte a byte en el campo
+`chat_template` de su `result`. El motor no la interpreta: es para que el cliente
+formatee con la plantilla del propio modelo y envíe el prompt con
+`generation.preformatted=true`, sin llevar un fichero aparte.
 La sesión predeterminada es `"0"`. Se pueden abrir otras sesiones sobre los
 mismos pesos; solo una genera a la vez. Hay eventos de sesión sin `request_id`
 (`session_opened`, `session_closed`, `session_paused`), distintos de los terminales.
@@ -26,6 +31,7 @@ mismos pesos; solo una genera a la vez. Hay eventos de sesión sin `request_id`
 | `session_open` | `session`, `max_seq_len` opcional | `result` o `error` |
 | `session_close` | `session` (no se elimina `0`) | `result` o `error` |
 | `reset`, `status` | `session` opcional | `result` o `error` |
+| `chat_template` | — | `result` con `chat_template`, o `error: no_chat_template` |
 | `attachment` | `kind: rgb8`, `width`, `height`, `stride`, `bytes` + payload | `result` o `error` |
 | `attachment_drop` | `attachment_id` | `result`; eliminación idempotente |
 | `cancel` | `target`: ID de turno activo | `result` o `error: not_active` |
