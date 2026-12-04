@@ -77,6 +77,12 @@ cuBLAS. La configuración descarga xxHash 0.8.3 (fijado por commit) y usa un
 CRC-32 propio en lugar de zlib; con `-DHELIOS_SYSTEM_DEPS=ON` busca las de vcpkg.
 Lo que depende del sistema está en `src/platform.*`.
 
+Con Visual Studio en un idioma que no sea inglés, Ninja puede no enterarse de
+los cambios en las cabeceras y dejar binarios viejos al recompilar. La primera
+compilación no se ve afectada. CMake lo avisa al configurar y dice cómo
+comprobarlo; se evita del todo con el paquete de idioma inglés de Visual Studio
+y `VSLANG=1033`.
+
 ### Un binario para varias series de RTX
 
 Por defecto se compila solo para la gráfica de la máquina

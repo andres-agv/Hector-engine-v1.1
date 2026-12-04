@@ -19,6 +19,24 @@
 cmake_minimum_required(VERSION 3.18)
 project(helios-engine LANGUAGES CXX CUDA)
 
+# Ninja sabe qué cabeceras usa cada fichero leyendo el aviso de /showIncludes de
+# MSVC, que compara byte a byte con el que CMake guardó al configurar. Con Visual
+# Studio en un idioma que no sea inglés el aviso lleva letras acentuadas, cuyos
+# bytes dependen de la página de códigos de la consola: si configurar y compilar
+# no coinciden, Ninja se queda sin dependencias y un cambio en un .hpp no
+# recompila nada, sin avisar (pasó el 2026-12-04 con el compilador en español).
+if(MSVC AND CMAKE_GENERATOR MATCHES "Ninja" AND CMAKE_CXX_CL_SHOWINCLUDES_PREFIX MATCHES "[^ -~]")
+    message(WARNING
+        "El compilador no está en inglés (aviso de inclusión: "
+        "'${CMAKE_CXX_CL_SHOWINCLUDES_PREFIX}'). Ninja puede no ver los cambios en "
+        "las cabeceras y dejar binarios viejos sin avisar. Configura y compila "
+        "siempre desde la misma consola y comprueba tras compilar que "
+        "'ninja -C <carpeta> -t deps CMakeFiles/helios-engine.dir/src/inference_session.cpp.obj' "
+        "lista cabeceras; si dice '#deps 0', reconfigura con 'cmake --fresh' y "
+        "compila entero. Para evitarlo del todo, instala el paquete de idioma "
+        "inglés de Visual Studio y define VSLANG=1033 antes de configurar.")
+endif()
+
 # ============================================================================
 # C++ / CUDA Standards
 # ============================================================================
