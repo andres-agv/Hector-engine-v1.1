@@ -41,6 +41,12 @@ ctest --test-dir build --output-on-failure -j 1
   necesitan modelo se registran con `helios_model_test` en CMake.
 - La página `tools/helios_server.html` va incrustada en el ejecutable: tras
   cambiarla hay que recompilar `helios_server`, y antes pararlo.
+- **En este equipo Ninja no ve las cabeceras** (visto el 2026-12-04): con el
+  compilador en español falla la detección de `/showIncludes` y cada objeto sale
+  con cero dependencias (`ninja -C build -t deps <objeto>`). Un cambio que solo
+  toca un `.hpp` no recompila nada y `cmake --build` dice «no work to do»: tras
+  tocar una cabecera, `ninja -C build -t clean` y compilar entero. Arreglo
+  pendiente: configurar con `VSLANG=1033` en una carpeta de compilación nueva.
 - Binario para varias series de RTX: `-DHELIOS_CUDA_ARCHITECTURES="75;86;89;120"`.
 
 ## Estructura
@@ -101,8 +107,15 @@ ctest --test-dir build --output-on-failure -j 1
   12 GB). Comprobado en Linux, 4070 Ti y 2080 Ti, con el 35B y el 26B en los tres
   modos y con 8 GiB simulados: texto idéntico en todos los modos, pico de 15,9 GB
   con el 35B automático (antes caía el equipo). Cifras en el README («Memoria»).
-  **Sin probar en Windows**: allí no hay modo fichero, y la reserva leída del
-  fichero usa `std::ifstream` en vez de `pread`. Las cargas que no pasan por
+  En Windows (8 GB, 26B con 22 de 128 huecos) cargan y dan el mismo texto la
+  reserva, que es la que elige el automático (13-15 tok/s), y la completa
+  forzada (17-18); allí no hay modo fichero y la reserva se lee con
+  `std::ifstream` en vez de `pread`. **Sin explicar**: una carga de siete falló
+  al anclar la reserva (9,9 de 11,2 GiB, con 15,9 disponibles) y la siguiente
+  entró. No se reprodujo llenando la caché de disco, dejando 15 GiB de RAM ni
+  dejando 10 GiB de compromiso libre. Se añadió un reintento por parte
+  (`kPinAttempts` en `expert_cache.hpp`) que **no se ha visto actuar**: no dar
+  el fallo por resuelto. Las cargas que no pasan por
   `Model::load` (pruebas que usan `HnfLoader` a pelo) no tienen esta comprobación.
 - **Lo que describe al modelo va en el HNF** (decidido el 2026-12-04): el motor lo
   lee y lo cuenta, no lo lleva escrito. Pendiente de aplicar: las marcas de turno

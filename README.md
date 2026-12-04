@@ -243,6 +243,20 @@ Python; su lanzador está en `hexos-core/runtime/run-helios-native`.
 
   Con una 2080 Ti más la 4070 Ti el Qwen se reparte con 237 de 256 huecos y va a
   89 tok/s, y el 26B cabe entero y va a 97.
+
+  En Windows, el mismo día, con una RTX 5070 Laptop de 8 GB y 31,6 GB de RAM (unos
+  17 disponibles), contexto de 4096 y el texto también idéntico entre modos:
+
+  | Modelo y huecos | Modo | tok/s | RAM anclada |
+  |---|---|---|---|
+  | Gemma 4 26B, 22 de 128 | Reserva (automático) | 13-15 | 11,2 GiB |
+  | Gemma 4 26B, 22 de 128 | Copia completa (forzada) | 17-18 | 13,6 GiB |
+
+  Con tan pocos huecos casi todos los expertos van a RAM de todos modos y la
+  reserva ahorra poco. Allí no hay modo fichero: con 8 GiB simulados la carga
+  se niega. Una de siete cargas falló al anclar la reserva con RAM de sobra y la
+  siguiente entró sin cambiar nada; no se ha reproducido ni se conoce la causa,
+  y desde entonces cada parte de la reserva se reintenta antes de dar el error.
 - `HELIOS_RAM_DISPONIBLE_MB` y `HELIOS_RAM_TOTAL_MB` sustituyen la RAM medida y
   solo sirven para las pruebas.
 - El KV y el espacio de trabajo se reservan al cargar según la arquitectura y el

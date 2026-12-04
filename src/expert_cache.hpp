@@ -63,6 +63,7 @@
 #include <iostream>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <vector>
 
 #ifdef _WIN32
@@ -113,11 +114,24 @@ public:
             for (uint32_t l : indices) {
                 for (const char* which : {"gate_up", "down"}) {
                     const TensorInfo& all = engine.tensors().at(expert_name(arch, l, which));
+                    // Anclar puede fallar un momento aunque la RAM dé: pasó una vez en Windows
+                    // con el 26B (2026-12-04), a los 9,9 de 11,2 GiB y con 15,9 disponibles, y
+                    // la carga siguiente entró sin cambiar nada. No se ha vuelto a reproducir
+                    // ni se sabe la causa, así que se espera y se reintenta antes de rendirse.
                     void* host = nullptr;
-                    if (cudaHostAlloc(&host, all.size_bytes / E * (E - used_), cudaHostAllocMapped) != cudaSuccess) {
+                    cudaError_t pinned = cudaErrorMemoryAllocation;
+                    for (int attempt = 0; attempt < kPinAttempts; ++attempt) {
+                        pinned = cudaHostAlloc(&host, all.size_bytes / E * (E - used_), cudaHostAllocMapped);
+                        if (pinned == cudaSuccess) break;
+                        (void)cudaGetLastError();
                         host = nullptr;
-                        break;
+                        if (attempt + 1 < kPinAttempts) {
+                            std::cerr << "[caché de expertos] no pude anclar la reserva a los "
+                                      << (reserve_bytes_ >> 20) << " MiB: reintento en 1 s" << std::endl;
+                            std::this_thread::sleep_for(std::chrono::seconds(1));
+                        }
                     }
+                    if (pinned != cudaSuccess) break;
                     pool.push_back(host);
                     reserve_bytes_ += all.size_bytes / E * (E - used_);
                 }
@@ -127,7 +141,9 @@ public:
                 (void)cudaGetLastError();
                 for (void* host : pool) cudaFreeHost(host);
                 throw std::runtime_error("no pude anclar la reserva de expertos (" +
-                                         std::to_string(reserve_bytes_ >> 20) + " MiB pedidos hasta el fallo)");
+                                         std::to_string(reserve_bytes_ >> 20) + " MiB pedidos hasta el fallo, tras " +
+                                         std::to_string(kPinAttempts) + " intentos); cierra programas que usen "
+                                         "mucha RAM y vuelve a cargar, o prueba HELIOS_EXPERTOS_RAM=completa");
             }
         }
         if (!reserve_) used_ = slots_;
@@ -520,7 +536,8 @@ private:
     uint32_t used_ = 0;              // huecos ocupados: slots_, o slots_ - 1 con reserva
     bool reserve_ = false;
     size_t reserve_bytes_ = 0;
-    size_t adopted_ = 0;             // partes de la reserva que ya son de un tensor del registro
+    static constexpr int kPinAttempts = 4;   // intentos de anclar cada parte de la reserva
+    size_t adopted_ = 0;            // partes de la reserva que ya son de un tensor del registro
     double fill_s_ = 0.0, reserve_s_ = 0.0;   // lo que tardó la carga, para el registro
     std::vector<Layer> layers_;
     std::vector<std::string> names_;
