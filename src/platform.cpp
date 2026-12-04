@@ -142,6 +142,12 @@ uint64_t available_ram_bytes() {
     return GlobalMemoryStatusEx(&status) ? uint64_t(status.ullAvailPhys) : 0;
 }
 
+uint64_t total_ram_bytes() {
+    MEMORYSTATUSEX status;
+    status.dwLength = sizeof(status);
+    return GlobalMemoryStatusEx(&status) ? uint64_t(status.ullTotalPhys) : 0;
+}
+
 std::string home_dir() {
     for (const char* name : {"HOME", "USERPROFILE"}) {
         const char* value = std::getenv(name);
@@ -272,18 +278,22 @@ size_t page_size() {
     return value;
 }
 
-uint64_t available_ram_bytes() {
+static uint64_t meminfo_bytes(const char* format) {
     std::FILE* info = std::fopen("/proc/meminfo", "r");
     if (!info) return 0;
     char line[256];
     unsigned long long kib = 0;
     bool found = false;
     while (!found && std::fgets(line, sizeof(line), info)) {
-        found = std::sscanf(line, "MemAvailable: %llu kB", &kib) == 1;
+        found = std::sscanf(line, format, &kib) == 1;
     }
     std::fclose(info);
     return found ? uint64_t(kib) * 1024 : 0;
 }
+
+uint64_t available_ram_bytes() { return meminfo_bytes("MemAvailable: %llu kB"); }
+
+uint64_t total_ram_bytes() { return meminfo_bytes("MemTotal: %llu kB"); }
 
 std::string home_dir() {
     const char* value = std::getenv("HOME");

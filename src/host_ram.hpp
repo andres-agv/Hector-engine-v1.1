@@ -12,8 +12,10 @@
 
 #include "platform.hpp"
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdlib>
+#include <string>
 
 namespace helios {
 
@@ -46,6 +48,128 @@ inline bool host_ram_fits(uint64_t bytes) {
     if (!known) return true;
     const uint64_t margin = host_ram_margin();
     return available > margin && bytes <= available - margin;
+}
+
+inline uint64_t host_ram_total() {
+    const char* fake = std::getenv("HELIOS_RAM_TOTAL_MB");
+    if (fake && *fake) return uint64_t(std::strtoull(fake, nullptr, 10)) << 20;
+    return platform::total_ram_bytes();
+}
+
+// ============================================================================
+// DÓNDE VIVEN LOS EXPERTOS QUE NO CABEN EN VRAM
+// ============================================================================
+//
+// Un MoE con caché de expertos (expert_cache.hpp) lee de RAM los que no están en VRAM.
+// Esos pueden estar en tres sitios, y cada uno gasta una RAM distinta:
+//
+//   Completa  La copia entera de los expertos, anclada. Cada fallo de caché es una sola
+//             copia por PCIe: la más rápida (medido en Linux, 4070 Ti: el 26B a 55-69
+//             tok/s contra 44-58 con reserva, y el Qwen 3.6 35B con 104 huecos a 56-68
+//             contra 44-56). Es la que más RAM ancla.
+//   Reserva   Solo los que no están en VRAM, anclados y leídos directamente del fichero:
+//             la copia entera no llega a existir. Cada fallo sube uno y baja otro.
+//   Fichero   Solo Linux: los expertos se quedan en el fichero mapeado y la tarjeta los
+//             lee por páginas. No ancla nada (la caché de disco se puede soltar), pero es
+//             la más lenta.
+//
+// La completa solo se elige con holgura: lo que deja libre tiene que cubrir el margen y
+// además una quinta parte de la RAM del equipo (al menos 4 GiB), porque esa RAM ya no
+// vuelve mientras el modelo esté cargado y el resto del sistema sigue necesitando la suya.
+// Si no, la reserva; si tampoco cabe, el fichero; si nada cabe, no se carga.
+
+enum class ExpertMemory { Completa, Reserva, Fichero };
+
+inline const char* expert_memory_name(ExpertMemory mode) {
+    switch (mode) {
+        case ExpertMemory::Completa: return "copia completa anclada";
+        case ExpertMemory::Reserva: return "reserva anclada leída del fichero";
+        case ExpertMemory::Fichero: return "fichero mapeado";
+    }
+    return "?";
+}
+
+struct ExpertMemoryNeeds {
+    uint64_t base = 0;      // lo que se ancla en cualquier caso (tablas de embeddings...)
+    uint64_t full = 0;      // la copia completa de los expertos, más su búfer de paso
+    uint64_t reserve = 0;   // la reserva con los huecos elegidos, más su búfer de paso
+    bool can_reserve = true;  // hay más huecos que top-k: la reserva necesita uno libre
+    bool can_map = false;     // la tarjeta lee memoria paginable (Linux con HMM)
+};
+
+struct ExpertMemoryChoice {
+    bool ok = false;
+    ExpertMemory mode = ExpertMemory::Completa;
+    uint64_t pinned = 0;    // lo que va a quedar anclado
+    std::string error;      // si !ok, por qué
+};
+
+// HELIOS_EXPERTOS_RAM=completa|reserva|fichero fuerza el modo (si cabe).
+// HELIOS_EXPERTOS_RESERVA=0, de antes, equivale a pedir la completa.
+inline int expert_memory_request() {
+    const char* forced = std::getenv("HELIOS_EXPERTOS_RAM");
+    if (forced && *forced) {
+        const std::string value(forced);
+        if (value == "completa") return int(ExpertMemory::Completa);
+        if (value == "reserva") return int(ExpertMemory::Reserva);
+        if (value == "fichero") return int(ExpertMemory::Fichero);
+        return -2;  // valor desconocido: se dice al cargar
+    }
+    const char* off = std::getenv("HELIOS_EXPERTOS_RESERVA");
+    if (off && *off == '0') return int(ExpertMemory::Completa);
+    return -1;
+}
+
+// La regla, sin tocar el sistema: `available`, `total` y `margin` en bytes; `total` 0 si
+// no se sabe (entonces la holgura es solo el mínimo de 4 GiB). `forced` como lo devuelve
+// expert_memory_request().
+inline ExpertMemoryChoice choose_expert_memory(const ExpertMemoryNeeds& needs, uint64_t available,
+                                               uint64_t total, uint64_t margin, int forced) {
+    ExpertMemoryChoice out;
+    const uint64_t usable = available > margin ? available - margin : 0;
+    const auto fits = [&](uint64_t bytes) { return bytes <= usable; };
+    const uint64_t comfort = std::max<uint64_t>(4ull << 30, total / 5);
+    const uint64_t complete = needs.base + needs.full;
+    const uint64_t reserve = needs.base + needs.reserve;
+    const auto mib = [](uint64_t bytes) { return std::to_string(bytes >> 20) + " MiB"; };
+    const auto take = [&](ExpertMemory mode, uint64_t pinned) {
+        out.ok = true;
+        out.mode = mode;
+        out.pinned = pinned;
+        return out;
+    };
+    if (forced == -2) {
+        out.error = "HELIOS_EXPERTOS_RAM solo admite completa, reserva o fichero";
+        return out;
+    }
+    if (forced >= 0) {
+        const ExpertMemory mode = ExpertMemory(forced);
+        if (mode == ExpertMemory::Reserva && !needs.can_reserve) {
+            out.error = "HELIOS_EXPERTOS_RAM=reserva necesita más huecos de caché que expertos por token";
+            return out;
+        }
+        if (mode == ExpertMemory::Fichero && !needs.can_map) {
+            out.error = "HELIOS_EXPERTOS_RAM=fichero necesita que la tarjeta lea memoria paginable "
+                        "(solo el driver de Linux lo ofrece)";
+            return out;
+        }
+        const uint64_t pinned = mode == ExpertMemory::Completa ? complete
+                              : mode == ExpertMemory::Reserva ? reserve : needs.base;
+        if (fits(pinned)) return take(mode, pinned);
+        out.error = std::string("no hay RAM suficiente para los expertos en ") + expert_memory_name(mode) +
+                    ": hacen falta " + mib(pinned) + " anclados y hay " + mib(available) +
+                    " disponibles (se dejan " + mib(margin) + " para el sistema)";
+        return out;
+    }
+    if (complete <= usable && usable - complete >= comfort) return take(ExpertMemory::Completa, complete);
+    if (needs.can_reserve && fits(reserve)) return take(ExpertMemory::Reserva, reserve);
+    if (needs.can_map && fits(needs.base)) return take(ExpertMemory::Fichero, needs.base);
+    out.error = "no hay RAM suficiente: los expertos que no caben en VRAM necesitan " +
+                mib(needs.can_reserve ? reserve : complete) + " anclados";
+    if (!needs.can_map) out.error += " (en este sistema no se pueden leer del fichero mapeado)";
+    out.error += " y hay " + mib(available) + " disponibles (se dejan " + mib(margin) +
+                 " para el sistema); con más VRAM libre irían menos expertos a RAM";
+    return out;
 }
 
 }  // namespace helios

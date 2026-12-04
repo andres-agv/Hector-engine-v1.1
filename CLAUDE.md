@@ -87,14 +87,23 @@ ctest --test-dir build --output-on-failure -j 1
   en `test_runtime_real` de Hex-core (varios). Sin probar con Qwen 3.5 ni con el
   Gemma 26B.
 - **Se mira la RAM antes de anclar** (2026-12-04): `Model::load` compara lo que
-  va a RAM anclada con la disponible y se niega con «no hay RAM suficiente»; la
-  reserva de la caché de expertos se omite si no entra (`src/host_ram.hpp`,
-  `HELIOS_RAM_RESERVA_MB`). Nace de dos caídas del equipo Linux con el Qwen 3.6
-  35B forzado a 64 huecos. Comprobado en Windows con el E4B y RAM simulada
-  (`HostRamTest`, `HostRamModelTest`); **sin repetir aún el caso del 35B en
-  Linux**, y el margen de 2 GiB es una estimación, no una medida. Las cargas
-  que no pasan por `Model::load` (pruebas que usan `HnfLoader` a pelo) no
-  tienen esta comprobación.
+  va a RAM anclada con la disponible y se niega con «no hay RAM suficiente»
+  (`src/host_ram.hpp`, `HELIOS_RAM_RESERVA_MB`). Nace de dos caídas del equipo
+  Linux con el Qwen 3.6 35B forzado a 64 huecos: anclaba la copia completa de
+  los expertos (~20 GB) y encima la reserva (~13,7 GB) en 30 GB.
+- **Los expertos fuera de VRAM van donde quepan** (2026-12-04, rama
+  `engine/safe-moe-memory`): `choose_expert_memory` elige copia completa (solo
+  con holgura: margen más un quinto de la RAM, mínimo 4 GiB), reserva leída del
+  fichero (el cargador no lee esos expertos; la caché los trae a VRAM y a la
+  reserva con `pread`, así que nunca se juntan copia y reserva) o fichero mapeado
+  (solo Linux). `HELIOS_EXPERTOS_RAM` fuerza un modo. El plan del Qwen baja ya
+  hasta top-k + 8 huecos, como el de Gemma (antes, la mitad: el 35B no cargaba en
+  12 GB). Comprobado en Linux, 4070 Ti y 2080 Ti, con el 35B y el 26B en los tres
+  modos y con 8 GiB simulados: texto idéntico en todos los modos, pico de 15,9 GB
+  con el 35B automático (antes caía el equipo). Cifras en el README («Memoria»).
+  **Sin probar en Windows**: allí no hay modo fichero, y la reserva leída del
+  fichero usa `std::ifstream` en vez de `pread`. Las cargas que no pasan por
+  `Model::load` (pruebas que usan `HnfLoader` a pelo) no tienen esta comprobación.
 - **Lo que describe al modelo va en el HNF** (decidido el 2026-12-04): el motor lo
   lee y lo cuenta, no lo lleva escrito. Pendiente de aplicar: las marcas de turno
   (`<|turn>`/`<turn|>`, `<|im_start|>`/`<|im_end|>`), las de pensamiento

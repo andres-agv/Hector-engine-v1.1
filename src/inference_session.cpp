@@ -795,27 +795,47 @@ void InferenceSession::reset() {
     impl_->sampler.clear_context();
 }
 
-// RAM que la carga del texto va a anclar: las tablas de embeddings de solo consulta y,
-// con caché de expertos, la copia completa de los expertos. Cada tensor pasa además por
-// un búfer normal antes de anclarse, así que se suma el mayor. Con HELIOS_EMBED_MMAP y un
-// driver que lea memoria paginable no se ancla nada: son páginas del fichero bajo demanda.
-static uint64_t pinned_ram_needed(const HnfLoader& loader) {
-    const char* mapped = getenv("HELIOS_EMBED_MMAP");
-    if (mapped && *mapped == '1') {
-        int device = 0, pageable = 0;
-        if (cudaGetDevice(&device) == cudaSuccess) {
-            cudaDeviceGetAttribute(&pageable, cudaDevAttrPageableMemoryAccess, device);
-        }
-        (void)cudaGetLastError();
-        if (pageable) return 0;
+// ¿La tarjeta lee memoria paginable (un fichero mapeado)? Solo con el driver de Linux.
+static bool pageable_memory_readable() {
+    int device = 0, pageable = 0;
+    if (cudaGetDevice(&device) == cudaSuccess) {
+        cudaDeviceGetAttribute(&pageable, cudaDevAttrPageableMemoryAccess, device);
     }
-    uint64_t total = 0, largest = 0;
+    (void)cudaGetLastError();
+    return pageable != 0;
+}
+
+// RAM que la carga del texto va a anclar en cada modo de los expertos (host_ram.hpp).
+// `base`: las tablas de embeddings de solo consulta, más el mayor de esos tensores, que
+// pasa por un búfer normal antes de anclarse; con HELIOS_EMBED_MMAP y un driver que lea
+// memoria paginable no se ancla nada (son páginas del fichero bajo demanda). `full`: la
+// copia completa de los expertos y su búfer de paso. `reserve`: la reserva con `slots`
+// huecos (uno libre para los intercambios) y el búfer de 64 MiB con que se lee del fichero.
+static ExpertMemoryNeeds expert_memory_needs(const HnfLoader& loader, uint32_t slots, uint32_t experts,
+                                             uint32_t top_k) {
+    ExpertMemoryNeeds needs;
+    needs.can_map = pageable_memory_readable();
+    const char* mapped = getenv("HELIOS_EMBED_MMAP");
+    const bool embed_mapped = mapped && *mapped == '1' && needs.can_map;
+    uint64_t base = 0, base_largest = 0, full_largest = 0;
     for (const TensorEntry& tensor : loader.tensors()) {
         if (tensor.block != "text_model" || !loader.tensor_lives_in_host_ram(tensor)) continue;
-        total += tensor.size;
-        largest = std::max<uint64_t>(largest, tensor.size);
+        if (loader.is_cached_expert(tensor)) {
+            needs.full += tensor.size;
+            full_largest = std::max<uint64_t>(full_largest, tensor.size);
+            if (experts) needs.reserve += tensor.size / experts * (experts - (slots - 1));
+        } else if (!embed_mapped) {
+            base += tensor.size;
+            base_largest = std::max<uint64_t>(base_largest, tensor.size);
+        }
     }
-    return total + largest;
+    needs.base = base + base_largest;
+    if (needs.full) {
+        needs.full += full_largest;
+        needs.reserve += uint64_t(64) << 20;
+    }
+    needs.can_reserve = slots > top_k && slots < experts;
+    return needs;
 }
 
 std::shared_ptr<Model> Model::load(const Config& config, std::string* error) {
@@ -875,16 +895,41 @@ std::shared_ptr<Model> Model::load(const Config& config, std::string* error) {
         s.loader.set_expert_cache_slots(s.placement.expert_cache_slots);
         s.secondary_loader.set_expert_cache_slots(s.placement.expert_cache_slots);
         // Lo que va a RAM se ancla, y anclar más de lo que hay no da un error: deja el
-        // sistema sin memoria. Se mira antes de cargar nada (host_ram.hpp).
-        if (const uint64_t pinned = pinned_ram_needed(s.loader); !host_ram_fits(pinned)) {
-            *error = "no hay RAM suficiente: este modelo deja " + std::to_string(pinned >> 20) +
-                     " MiB en RAM anclada y hay " + std::to_string(host_ram_available() >> 20) +
-                     " MiB disponibles (se dejan " + std::to_string(host_ram_margin() >> 20) +
-                     " MiB para el sistema)";
-            if (s.placement.expert_cache_slots) {
-                *error += "; con más VRAM libre irían menos expertos a RAM";
+        // sistema sin memoria. Se mira antes de cargar nada y, con caché de expertos, se
+        // elige dónde viven los que no están en VRAM según la RAM que hay (host_ram.hpp).
+        {
+            uint32_t experts = 0, top_k = 0;
+            if (s.loader.has_gemma4_config()) {
+                experts = s.loader.gemma4_config().moe_experts;
+                top_k = s.loader.gemma4_config().moe_top_k;
+            } else {
+                experts = uint32_t(s.loader.config().get<int64_t>("moe_experts", 0));
+                top_k = uint32_t(s.loader.config().get<int64_t>("moe_top_k", 0));
             }
-            return nullptr;
+            const uint32_t slots = s.placement.expert_cache_slots;
+            const ExpertMemoryNeeds needs = expert_memory_needs(s.loader, slots, experts, top_k);
+            const uint64_t available = host_ram_available();
+            const uint64_t margin = host_ram_margin();
+            if (slots && needs.full) {
+                const ExpertMemoryChoice choice = choose_expert_memory(
+                    needs, available, host_ram_total(), margin, expert_memory_request());
+                if (!choice.ok) {
+                    *error = choice.error;
+                    return nullptr;
+                }
+                s.loader.set_expert_memory(choice.mode);
+                s.secondary_loader.set_expert_memory(choice.mode);
+                std::cerr << "[modelo] expertos fuera de VRAM: " << expert_memory_name(choice.mode) << ", "
+                          << (choice.pinned >> 20) << " MiB anclados (copia completa " << (needs.full >> 20)
+                          << ", reserva " << (needs.reserve >> 20) << "; disponibles " << (available >> 20)
+                          << ", margen " << (margin >> 20) << ")" << std::endl;
+            } else if (!host_ram_fits(needs.base)) {
+                *error = "no hay RAM suficiente: este modelo deja " + std::to_string(needs.base >> 20) +
+                         " MiB en RAM anclada y hay " + std::to_string(available >> 20) +
+                         " MiB disponibles (se dejan " + std::to_string(margin >> 20) +
+                         " MiB para el sistema)";
+                return nullptr;
+            }
         }
         // La segunda GPU hace falta con capas repartidas o con la torre allí sola.
         const bool second_gpu_used = s.split_active() || s.placement.vision == Gemma4VisionPlace::Secondary;
@@ -999,7 +1044,7 @@ std::shared_ptr<Model> Model::load(const Config& config, std::string* error) {
             std::cerr << "[modelo] caché de expertos: " << s.arch.moe_cache_slots << " de " << cache_arch.moe_experts
                       << " por capa en VRAM, el resto se lee de RAM";
             if (reserva) std::cerr << " (reserva anclada de " << reserva / (1024 * 1024) << " MB, uno de los huecos libre)";
-            else std::cerr << " (copia completa)";
+            else std::cerr << " (" << expert_memory_name(s.loader.expert_memory()) << ")";
             std::cerr << std::endl;
         }
         if (s.is_gemma4 && s.loader.gemma4_config().has_flag(GEMMA4_EXT_FLAG_MOE)) {

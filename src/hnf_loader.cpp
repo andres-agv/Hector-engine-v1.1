@@ -1572,7 +1572,21 @@ bool HnfLoader::load_tensor(std::ifstream& f, const TensorEntry& entry,
         std::cerr << "HnfLoader: Block is empty: " << entry.block << std::endl;
         return false;
     }
-    
+
+    // Expertos de un MoE con caché y reserva: no se leen aquí. La caché de expertos los
+    // trae del fichero directamente a la VRAM y a la reserva, así que la copia completa no
+    // llega a ocupar RAM (antes se anclaba entera y la reserva se llenaba desde ella: el
+    // Qwen 3.6 35B pedía 20 + 13,7 GiB a la vez y dejaba un equipo de 30 GB sin memoria).
+    const bool cached_expert = is_cached_expert(entry);
+    if (cached_expert && expert_memory_ == ExpertMemory::Reserva) {
+        TensorInfo info;
+        info.shape = entry.shape;
+        info.dtype = dtype;
+        info.size_bytes = entry.size;
+        registry.register_tensor(entry.name, info);
+        return true;
+    }
+
     // ¿Este tensor vive en RAM? La tabla de embeddings ocupa 1.16 GB en un 8B
     // pero por token solo se lee UNA fila (8 KB). Tenerla en VRAM es malgastar
     // memoria carísima: en RAM anclada+mapeada la GPU lee esa fila por PCIe en
@@ -1611,7 +1625,8 @@ bool HnfLoader::load_tensor(std::ifstream& f, const TensorEntry& entry,
     // Linux HMM permite que un kernel CUDA lea directamente un mmap pageable.
     // El puntero es estable (compatible con CUDA Graph), pero solo se vuelven
     // residentes las paginas de las filas realmente consultadas.
-    if (to_host && mmap_requested && !file_path_.empty()) {
+    const bool map_expert = cached_expert && expert_memory_ == ExpertMemory::Fichero;
+    if (to_host && (mmap_requested || map_expert) && !file_path_.empty()) {
         int device = 0;
         int pageable = 0;
         if (cudaGetDevice(&device) == cudaSuccess) {
@@ -1633,6 +1648,13 @@ bool HnfLoader::load_tensor(std::ifstream& f, const TensorEntry& entry,
             }
         }
         if (!file_mapped) {
+            if (map_expert) {
+                // Se eligió este modo porque la RAM no da para anclarlos: caer a la RAM
+                // anclada dejaría el sistema sin memoria.
+                std::cerr << "HnfLoader: no pude mapear " << entry.name
+                          << " y no hay RAM para anclarlo" << std::endl;
+                return false;
+            }
             std::cerr << "HnfLoader: mmap pageable no disponible para "
                       << entry.name << " — usando RAM mapeada" << std::endl;
         }

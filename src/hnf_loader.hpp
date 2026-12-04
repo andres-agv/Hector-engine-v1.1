@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <cstdlib>
 #include "engine.hpp"
+#include "host_ram.hpp"
 #include "htf_tokenizer.hpp"
 #include <functional>
 #include <string>
@@ -708,16 +709,25 @@ public:
         return embeddings_in_ram_requested() || (mmap_env && *mmap_env == '1');
     }
     bool tensor_lives_in_host_ram(const TensorEntry& entry) const {
-        // Con caché de expertos, la copia completa de los expertos de un MoE va a RAM y en
-        // VRAM solo queda la caché (expert_cache.hpp). Lo decide la colocación del modelo.
-        if (expert_cache_slots_ > 0 && entry.name.find(".moe.experts.") != std::string::npos) return true;
+        // Con caché de expertos, los expertos de un MoE quedan fuera de la VRAM y allí solo
+        // está la caché (expert_cache.hpp). Lo decide la colocación del modelo.
+        if (is_cached_expert(entry)) return true;
         return embed_offload_requested() &&
                entry.name.find("token_embedding") != std::string::npos &&
                detail::embedding_is_lookup_only(entry, tensors_);
     }
+    // Un tensor de expertos de un MoE que va con caché de expertos.
+    bool is_cached_expert(const TensorEntry& entry) const {
+        return expert_cache_slots_ > 0 && entry.name.find(".moe.experts.") != std::string::npos;
+    }
     // Huecos por capa de la caché de expertos con la que se va a cargar; 0 es sin caché.
     void set_expert_cache_slots(uint32_t slots) { expert_cache_slots_ = slots; }
     uint32_t expert_cache_slots() const { return expert_cache_slots_; }
+    // Dónde se dejan esos expertos (host_ram.hpp). Con Reserva el cargador no los lee:
+    // registra el tensor sin datos y la caché los trae del fichero a la VRAM y a la
+    // reserva. Con Fichero se mapean; con Completa se anclan enteros.
+    void set_expert_memory(ExpertMemory mode) { expert_memory_ = mode; }
+    ExpertMemory expert_memory() const { return expert_memory_; }
     // HELIOS_EXPERTOS_CACHE fuerza los huecos (0 la prohíbe). Sin ella, -1: la colocación
     // usa la caché solo si el modelo no cabe entero, con los más huecos que entren.
     static int expert_cache_request() {
@@ -808,6 +818,7 @@ private:
     uint64_t block_weight_[HNF_BLOCK_COUNT] = {};
     uint64_t file_size_ = 0;
     uint32_t expert_cache_slots_ = 0;
+    ExpertMemory expert_memory_ = ExpertMemory::Completa;
     std::string chat_template_;
     ModelConfig config_;                                    // Default/text config
     std::unordered_map<BlockID, ModelConfig> block_configs_; // Per-block configs

@@ -39,6 +39,65 @@ int main(int argc, char** argv) {
         require(!host_ram_fits(1), "cabe algo con menos RAM que margen");
         platform::set_env("HELIOS_RAM_RESERVA_MB", "0");
         require(host_ram_fits(1024ull << 20) && !host_ram_fits((1024ull << 20) + 1), "margen 0 mal aplicado");
+        require(platform::total_ram_bytes() >= real, "la RAM total es menor que la disponible");
+
+        // Dónde dejar los expertos que no caben en VRAM. Números de un equipo de 30 GiB con
+        // 26 disponibles y 2 de margen (el de las caídas del 2026-12-04).
+        const uint64_t GiB = 1ull << 30;
+        const auto choose = [&](const ExpertMemoryNeeds& n, uint64_t available, int forced = -1) {
+            return choose_expert_memory(n, available, 30 * GiB, 2 * GiB, forced);
+        };
+        ExpertMemoryNeeds qwen35b;   // Qwen 3.6 35B, 104 de 256 huecos en una 4070 Ti
+        qwen35b.base = GiB;
+        qwen35b.full = 20 * GiB;
+        qwen35b.reserve = 14 * GiB;
+        qwen35b.can_map = true;
+        ExpertMemoryNeeds gemma26b;  // Gemma 4 26B, 61 de 128 huecos
+        gemma26b.base = GiB / 2;
+        gemma26b.full = 13 * GiB;
+        gemma26b.reserve = 7 * GiB;
+        // La completa del 35B cabría, pero dejaría 3 GiB: sin holgura, va a la reserva.
+        auto c = choose(qwen35b, 26 * GiB);
+        require(c.ok && c.mode == ExpertMemory::Reserva && c.pinned == 15 * GiB, "35B en 30 GiB: debía ir a la reserva");
+        // El 26B deja de sobra: copia completa, la rápida.
+        c = choose(gemma26b, 26 * GiB);
+        require(c.ok && c.mode == ExpertMemory::Completa && c.pinned == 13 * GiB + GiB / 2, "26B en 30 GiB: debía ir completo");
+        // Con 12 GiB disponibles el 35B no cabe ni con reserva: en Linux, al fichero; donde
+        // no se puede mapear, no carga, y lo dice.
+        c = choose(qwen35b, 12 * GiB);
+        require(c.ok && c.mode == ExpertMemory::Fichero && c.pinned == GiB, "35B en 12 GiB: debía ir al fichero");
+        qwen35b.can_map = false;
+        c = choose(qwen35b, 12 * GiB);
+        require(!c.ok && c.error.find("no hay RAM suficiente") != std::string::npos, "35B sin mapa: debía negarse");
+        qwen35b.can_map = true;
+        // Sin hueco libre para intercambiar no hay reserva posible.
+        qwen35b.can_reserve = false;
+        c = choose(qwen35b, 26 * GiB);
+        require(c.ok && c.mode == ExpertMemory::Fichero, "sin reserva posible debía ir al fichero");
+        qwen35b.can_reserve = true;
+        // Con menos RAM que margen no cabe nada, ni las tablas.
+        c = choose(qwen35b, GiB);
+        require(!c.ok, "cargó con menos RAM que margen");
+        // Forzado: se respeta si cabe, aunque no haya holgura; si no cabe, error claro.
+        c = choose(qwen35b, 26 * GiB, int(ExpertMemory::Completa));
+        require(c.ok && c.mode == ExpertMemory::Completa, "no se respetó la completa forzada");
+        c = choose(qwen35b, 12 * GiB, int(ExpertMemory::Completa));
+        require(!c.ok && c.error.find("copia completa") != std::string::npos, "completa forzada sin RAM: debía negarse");
+        qwen35b.can_map = false;
+        c = choose(qwen35b, 26 * GiB, int(ExpertMemory::Fichero));
+        require(!c.ok && c.error.find("paginable") != std::string::npos, "fichero forzado sin mapa: debía negarse");
+        c = choose(qwen35b, 26 * GiB, -2);
+        require(!c.ok && c.error.find("HELIOS_EXPERTOS_RAM") != std::string::npos, "valor desconocido sin error");
+        // Las variables de entorno.
+        platform::set_env("HELIOS_EXPERTOS_RAM", "reserva");
+        require(expert_memory_request() == int(ExpertMemory::Reserva), "HELIOS_EXPERTOS_RAM=reserva no se lee");
+        platform::set_env("HELIOS_EXPERTOS_RAM", "cualquiera");
+        require(expert_memory_request() == -2, "HELIOS_EXPERTOS_RAM desconocido no se señala");
+        platform::unset_env("HELIOS_EXPERTOS_RAM");
+        platform::set_env("HELIOS_EXPERTOS_RESERVA", "0");
+        require(expert_memory_request() == int(ExpertMemory::Completa), "HELIOS_EXPERTOS_RESERVA=0 ya no pide la completa");
+        platform::unset_env("HELIOS_EXPERTOS_RESERVA");
+        require(expert_memory_request() == -1, "sin variables debía decidir la carga");
 
         if (argc >= 2) {
             // Un equipo con 64 MiB libres: las tablas de embeddings del modelo no caben.

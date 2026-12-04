@@ -54,6 +54,9 @@ size_t page_size();
 // en Windows, la memoria física disponible. 0 si no se puede saber.
 uint64_t available_ram_bytes();
 
+// RAM física total del equipo (MemTotal en Linux). 0 si no se puede saber.
+uint64_t total_ram_bytes();
+
 // Directorio personal ($HOME; en Windows %USERPROFILE%). Vacío si no hay.
 std::string home_dir();
 

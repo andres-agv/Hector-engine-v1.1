@@ -15,20 +15,24 @@
 // token, after_token() mira qué faltó y lo sube al sitio del experto que lleve más tiempo
 // sin usarse.
 //
-// Dónde están los que no caben en VRAM:
+// Dónde están los que no caben en VRAM lo elige la carga según la RAM (host_ram.hpp,
+// ExpertMemory) y el cargador lo aplica:
 //
-//   RESERVA (lo normal). Una reserva de RAM anclada con sitio solo para los que no están en
-//   VRAM: E - slots + 1 por capa (2,3 GiB en el 35B con 224 huecos). Cada experto está en
-//   un único sitio. Para poder intercambiar sin memoria intermedia, un hueco de VRAM de
-//   cada capa se deja libre: el que sube se copia ahí, el desalojado baja al sitio de la
-//   reserva que el otro deja, y su hueco pasa a ser el libre. Una vez llenas la caché y la
-//   reserva, la copia completa que dejó el cargador se suelta y el fichero ya no se toca.
+//   COMPLETA. Todos los expertos siguen en la copia anclada del cargador y de ahí se leen;
+//   un fallo es una sola copia por PCIe. La más rápida, y la que más RAM ancla.
 //
-//   COPIA COMPLETA (HELIOS_EXPERTOS_RESERVA=0, o si no se puede anclar la reserva). Todos
-//   los expertos siguen en la copia del cargador y de ahí se leen. Si esa copia es el
-//   fichero mapeado, cada lectura son fallos de página atendidos de 4 KiB en 4 KiB, y si el
-//   fichero no cabe en la caché de disco, además van al disco: medido en el 35B, el mismo
-//   turno genera a 66 tok/s así y a 85 con los expertos en RAM anclada.
+//   RESERVA. Una reserva de RAM anclada con sitio solo para los que no están en VRAM:
+//   E - slots + 1 por capa (2,3 GiB en el 35B con 224 huecos). El cargador no lee estos
+//   expertos: la caché los trae del fichero a la VRAM y a la reserva, así que la copia
+//   completa no llega a ocupar RAM. Cada experto está en un único sitio. Para poder
+//   intercambiar sin memoria intermedia, un hueco de VRAM de cada capa se deja libre: el
+//   que sube se copia ahí, el desalojado baja al sitio de la reserva que el otro deja, y su
+//   hueco pasa a ser el libre. Son dos copias por fallo: un 20-25 % más lenta que la
+//   completa con muchos fallos (26B y 35B en una 4070 Ti, 2026-12-04).
+//
+//   FICHERO (solo Linux). La copia completa es el fichero mapeado: cada lectura son fallos
+//   de página atendidos de 4 KiB en 4 KiB, y si el fichero no cabe en la caché de disco,
+//   además van al disco. No ancla nada; es el último recurso cuando la RAM no da para más.
 //
 // El prefill lee de la caché lo que está y de la RAM lo que no, y no la mueve: en una
 // tanda de 1.024 tokens salen elegidos casi todos los expertos de cada capa.
@@ -88,33 +92,22 @@ public:
         K_ = arch.moe_top_k;
         E_ = E;
         slots_ = std::min(slots, E);
-        const char* off = std::getenv("HELIOS_EXPERTOS_RESERVA");
-        reserve_ = slots_ < E && slots_ > K_ && !(off && *off == '0');
+        // El modo lo eligió la carga según la RAM (host_ram.hpp) y el cargador lo aplicó.
+        const ExpertMemory mode = loader ? loader->expert_memory() : ExpertMemory::Completa;
+        reserve_ = slots_ < E && mode == ExpertMemory::Reserva;
         if (slots_ < K_) throw std::invalid_argument("la caché de expertos necesita al menos top-k huecos");
+        if (reserve_ && slots_ <= K_) {
+            throw std::invalid_argument("la reserva de expertos necesita más huecos que expertos por token");
+        }
         std::vector<uint32_t> indices;
         for (uint32_t l = 0; l < arch.num_layers; ++l) {
             if (engine.tensors().exists(expert_name(arch, l, "gate_up"))) indices.push_back(l);
         }
-        // La reserva de todas las capas se pide antes de tocar nada: si no hay RAM que
-        // anclar, se sigue con la copia completa en vez de quedarse a medias.
+        // La reserva de todas las capas se pide antes de tocar nada. Su tamaño ya lo contó
+        // la carga al elegir el modo; si aun así no se puede anclar, no hay copia completa a
+        // la que volver (el cargador no la leyó) y la carga falla con un error claro.
         std::vector<void*> pool;
         const auto t_pool = std::chrono::steady_clock::now();
-        if (reserve_) {
-            // Mientras se llena, la reserva convive con la copia completa. Si las dos a la
-            // vez no caben en RAM no se intenta: anclar de más no falla, tumba el sistema.
-            uint64_t wanted = 0;
-            for (uint32_t l : indices) {
-                for (const char* which : {"gate_up", "down"}) {
-                    wanted += engine.tensors().at(expert_name(arch, l, which)).size_bytes / E * (E - (slots_ - 1));
-                }
-            }
-            if (!host_ram_fits(wanted)) {
-                reserve_ = false;
-                std::cerr << "[caché de expertos] la reserva (" << (wanted >> 20) << " MiB) no cabe en la RAM "
-                          << "disponible (" << (host_ram_available() >> 20) << " MiB): sigo con la copia completa"
-                          << std::endl;
-            }
-        }
         if (reserve_) {
             used_ = slots_ - 1;
             for (uint32_t l : indices) {
@@ -133,18 +126,48 @@ public:
             if (pool.size() != indices.size() * 2) {
                 (void)cudaGetLastError();
                 for (void* host : pool) cudaFreeHost(host);
-                pool.clear();
-                reserve_ = false;
-                reserve_bytes_ = 0;
-                std::cerr << "[caché de expertos] no pude anclar la reserva de RAM: sigo con la copia completa"
-                          << std::endl;
+                throw std::runtime_error("no pude anclar la reserva de expertos (" +
+                                         std::to_string(reserve_bytes_ >> 20) + " MiB pedidos hasta el fallo)");
             }
         }
         if (!reserve_) used_ = slots_;
         const double pool_s = seconds_since(t_pool);
+        // Si algo falla a medias (el fichero no se lee, la VRAM no da), el destructor no
+        // llega a ejecutarse: se suelta aquí todo lo pedido, incluida la parte de la reserva
+        // que aún no adoptó ningún tensor, para que un servidor pueda cargar otro modelo.
+        try {
+            build_layers(arch, indices, pool);
+        } catch (...) {
+            for (size_t j = adopted_; j < pool.size(); ++j) cudaFreeHost(pool[j]);
+            close_file();
+            release();
+            throw;
+        }
+        if (layers_.empty()) return;
+        if (reserve_) {
+            std::cerr << "[caché de expertos] " << layers_.size() << " capas: anclar la reserva " << pool_s
+                      << " s, llenar la VRAM " << fill_s_ << " s, llenar la reserva " << reserve_s_ << " s" << std::endl;
+        }
+    }
+
+    ~ExpertCache() {
+        release();
+        if (tokens_) {
+            std::cerr << "[caché de expertos] " << layers_.size() << " capas, " << slots_ << " de " << E_
+                      << " huecos: " << tokens_ << " tokens, " << double(misses_) / double(tokens_)
+                      << " lecturas de RAM por token, " << uploads_ << " expertos subidos" << std::endl;
+        }
+    }
+
+private:
+    void build_layers(const ArchDescriptor& arch, const std::vector<uint32_t>& indices,
+                      const std::vector<void*>& pool) {
+        const uint32_t E = E_;
         for (size_t i = 0; i < indices.size(); ++i) {
             const uint32_t l = indices[i];
-            Layer layer;
+            // Se apunta antes de llenarla: si la segunda parte falla, release() suelta la primera.
+            layers_.emplace_back();
+            Layer& layer = layers_.back();
             layer.index = l;
             layer.gate_up = part(expert_name(arch, l, "gate_up"), GraphBuilder::expert_cache_name(arch, l, "gate_up"),
                                  reserve_ ? pool[2 * i] : nullptr);
@@ -157,16 +180,9 @@ public:
             // Los demás, en la RAM: en su sitio de la reserva o, sin ella, en el suyo de siempre.
             for (uint32_t e = used_; e < E; ++e) layer.slot_of[e] = -1 - int32_t(reserve_ ? e - used_ : e);
             layer.spare = used_;
-            layers_.push_back(std::move(layer));
         }
-#ifndef _WIN32
-        if (fd_ >= 0) { ::close(fd_); fd_ = -1; }
-#endif
+        close_file();
         if (layers_.empty()) return;
-        if (reserve_) {
-            std::cerr << "[caché de expertos] " << layers_.size() << " capas: anclar la reserva " << pool_s
-                      << " s, llenar la VRAM " << fill_s_ << " s, llenar la reserva " << reserve_s_ << " s" << std::endl;
-        }
         // Mapas y registros de todas las capas, seguidos: se leen y escriben de una vez.
         check(cudaMalloc(&maps_, layers_.size() * E * sizeof(int32_t)), "reservar los mapas de la caché");
         check(cudaMalloc(&records_, layers_.size() * K_ * sizeof(int32_t)), "reservar los registros de la caché");
@@ -179,18 +195,29 @@ public:
         }
     }
 
-    ~ExpertCache() {
+    // Suelta lo que es de la caché (lo adoptado por el registro lo suelta el registro).
+    void release() {
         engine_.activate();
         for (const std::string& name : names_) engine_.tensors().remove(name);
-        for (Layer& layer : layers_) { cudaFree(layer.gate_up.cache); cudaFree(layer.down.cache); }
+        names_.clear();
+        for (Layer& layer : layers_) {
+            cudaFree(layer.gate_up.cache);
+            cudaFree(layer.down.cache);
+            layer.gate_up.cache = layer.down.cache = nullptr;
+        }
         if (maps_) cudaFree(maps_);
         if (records_) cudaFree(records_);
-        if (tokens_) {
-            std::cerr << "[caché de expertos] " << layers_.size() << " capas, " << slots_ << " de " << E_
-                      << " huecos: " << tokens_ << " tokens, " << double(misses_) / double(tokens_)
-                      << " lecturas de RAM por token, " << uploads_ << " expertos subidos" << std::endl;
-        }
+        maps_ = nullptr;
+        records_ = nullptr;
     }
+
+    void close_file() {
+#ifndef _WIN32
+        if (fd_ >= 0) { ::close(fd_); fd_ = -1; }
+#endif
+    }
+
+public:
     ExpertCache(const ExpertCache&) = delete;
     ExpertCache& operator=(const ExpertCache&) = delete;
 
@@ -306,21 +333,41 @@ private:
     Part part(const std::string& source, const std::string& cached, void* reserve) {
         const TensorInfo& all = engine_.tensors().at(source);
         if (all.shape.size() != 3 || all.shape[0] != E_) throw std::runtime_error(source + ": no son expertos empaquetados");
-        if (!all.host_mapped && !all.file_mapped) {
+        // Sin datos: el cargador lo dejó para que se lea aquí del fichero (modo Reserva).
+        const bool from_file = all.ptr == nullptr;
+        if (from_file && !reserve) {
+            throw std::runtime_error(source + ": los expertos sin cargar solo valen con reserva");
+        }
+        if (!from_file && !all.host_mapped && !all.file_mapped) {
             throw std::runtime_error(source + ": con caché de expertos, la copia completa tiene que estar en RAM");
         }
         Part p;
         p.all = static_cast<const uint8_t*>(all.ptr);
         p.stride = all.size_bytes / E_;
         check(cudaMalloc(&p.cache, p.stride * slots_), "reservar la caché de expertos");
+        try {
+            fill(p, all, source, cached, reserve, from_file);
+        } catch (...) {
+            cudaFree(p.cache);
+            throw;
+        }
+        return p;
+    }
+
+    void fill(Part& p, const TensorInfo& all, const std::string& source, const std::string& cached,
+              void* reserve, bool from_file) {
         // El fichero mapeado va marcado como de acceso aleatorio, que es lo suyo para leer
         // después un experto suelto. Aquí se lee casi entero y de seguido, y con esa marca
         // cada página de 4 KiB se pide al disco por separado: llenar la caché del 35B
         // tardaba 226 s con un disco que lee esos 16 GiB en 45. Se quita mientras dura.
         const auto t_fill = std::chrono::steady_clock::now();
-        advise(all, 0, p.stride * used_, MADV_SEQUENTIAL);
-        check(cudaMemcpy(p.cache, p.all, p.stride * used_, cudaMemcpyDefault), "llenar la caché de expertos");
-        advise(all, 0, p.stride * used_, MADV_RANDOM);
+        if (from_file) {
+            upload_from_file(source, 0, p.cache, p.stride * used_);
+        } else {
+            advise(all, 0, p.stride * used_, MADV_SEQUENTIAL);
+            check(cudaMemcpy(p.cache, p.all, p.stride * used_, cudaMemcpyDefault), "llenar la caché de expertos");
+            advise(all, 0, p.stride * used_, MADV_RANDOM);
+        }
         fill_s_ += seconds_since(t_fill);
         TensorInfo info;
         info.ptr = p.cache;
@@ -339,7 +386,9 @@ private:
             // Ese tramo va a vivir en la reserva, así que no debe quedarse además en la caché
             // de disco: ocuparía dos veces en RAM y echaría de la caché lo que la siguiente
             // carga sí va a leer (medido: 7-10 GiB releídos del disco en cada carga).
-            if (!(all.file_mapped && read_from_file(source, p.stride * used_, reserve, bytes))) {
+            const bool read = (from_file || all.file_mapped) && read_from_file(source, p.stride * used_, reserve, bytes);
+            if (!read && from_file) throw std::runtime_error(source + ": no pude leer los expertos del fichero");
+            if (!read) {
                 // Sin fichero que leer: del mapa, o de la copia anclada del cargador por su
                 // dirección de anfitrión. A través del mapa el núcleo trae 128 KiB por fallo
                 // de página: los 2,3 GiB del 35B tardan 30 s por USB, contra 7 leyendo.
@@ -354,9 +403,9 @@ private:
             p.reserve = static_cast<uint8_t*>(reserve);
             p.all = nullptr;
             engine_.tensors().replace_storage(source, device, reserve, bytes, true);
+            ++adopted_;   // desde aquí esa parte de la reserva la suelta el registro
             reserve_s_ += seconds_since(t_reserve);
         }
-        return p;
     }
 
     // Lee `bytes` de un tensor directamente del fichero, a partir de `offset`, y los saca de
@@ -399,6 +448,28 @@ private:
         (void)posix_fadvise(fd_, start, off_t(bytes), POSIX_FADV_DONTNEED);
         return true;
 #endif
+    }
+
+    // Sube a la VRAM `bytes` de un tensor leídos del fichero, a trozos y a través de un búfer
+    // anclado pequeño: es lo único que pasa por la RAM.
+    void upload_from_file(const std::string& name, size_t offset, uint8_t* device, size_t bytes) {
+        constexpr size_t kChunk = size_t(64) << 20;
+        void* staging = nullptr;
+        check(cudaHostAlloc(&staging, std::min(bytes, kChunk), cudaHostAllocDefault), "anclar el búfer de paso");
+        try {
+            for (size_t done = 0; done < bytes;) {
+                const size_t n = std::min(bytes - done, kChunk);
+                if (!read_from_file(name, offset + done, staging, n)) {
+                    throw std::runtime_error(name + ": no pude leer los expertos del fichero");
+                }
+                check(cudaMemcpy(device + done, staging, n, cudaMemcpyHostToDevice), "subir expertos a la caché");
+                done += n;
+            }
+        } catch (...) {
+            cudaFreeHost(staging);
+            throw;
+        }
+        cudaFreeHost(staging);
     }
 
     // Consejo al sistema sobre `bytes` de un tensor que vive en el fichero mapeado, a partir
@@ -449,6 +520,7 @@ private:
     uint32_t used_ = 0;              // huecos ocupados: slots_, o slots_ - 1 con reserva
     bool reserve_ = false;
     size_t reserve_bytes_ = 0;
+    size_t adopted_ = 0;             // partes de la reserva que ya son de un tensor del registro
     double fill_s_ = 0.0, reserve_s_ = 0.0;   // lo que tardó la carga, para el registro
     std::vector<Layer> layers_;
     std::vector<std::string> names_;

@@ -9,10 +9,11 @@ Héctor solo genera: no lleva agente, memoria ni herramientas propias. Esa capa
 es del cliente: [Hex-core](https://github.com/andres-agv/Hex-core), la aplicación
 de escritorio, o el agente Python de `hexos-core`, que es anterior.
 
-**Estado a 2026-12-03.** En Windows 11 con una RTX 5070 de 8 GB, la suite pasa
+**Estado a 2026-12-04.** En Windows 11 con una RTX 5070 de 8 GB, la suite pasa
 entera y se han ejecutado a mano el Gemma 4 E4B y el 26B MoE, los dos con texto e
-imagen. Linux es la plataforma de origen, pero esta revisión del árbol aún no se
-ha vuelto a validar allí.
+imagen. En Linux (Ubuntu 26.04, CUDA 13.1, RTX 4070 Ti de 12 GB y RTX 2080 Ti de
+11 GB) la suite pasa entera, también con el Qwen 3.6 35B, y el 26B y el 35B
+cargan en una sola tarjeta o repartidos entre las dos.
 
 ## Empezar
 
@@ -35,8 +36,9 @@ safetensors; los convierte `helios_convert_v10`, que es otro proyecto.
   con el E4B); `helios_server` admite una por turno. La torre
   se queda en RAM y solo sube a VRAM la fase que se está calculando. La visión
   sin codificador del 12B unified no está integrada.
-- **Modelos que no caben en VRAM.** El 26B MoE funciona en 8 GB con una caché de
-  expertos: los más usados en VRAM y el resto leídos de RAM. Gemma 4 también se
+- **Modelos que no caben en VRAM.** El 26B MoE funciona en 8 GB y el Qwen 3.6
+  35B en 12 GB con una caché de expertos: los más usados en VRAM y el resto
+  leídos de RAM, sin pasarse de la RAM del equipo (ver «Memoria»). Gemma 4 también se
   reparte entre dos GPUs por capas enteras (`src/gemma4_split.*`); la segunda da
   memoria, no velocidad.
 - **Contexto.** Automático según la VRAM libre al cargar, o fijo. KV por sesión,
@@ -208,14 +210,41 @@ Python; su lanzador está en `hexos-core/runtime/run-helios-native`.
   VRAM). En Windows es un mapeo corriente del que se copia cada fase.
 - El plan de colocación de Gemma 4 guarda una reserva de VRAM para el escritorio
   y el trabajo (`HELIOS_VRAM_RESERVA_MB`, 1400 por defecto).
-- Antes de cargar, el motor compara lo que va a dejar en RAM anclada (esas
-  tablas y, con caché de expertos, la copia completa de los expertos de un MoE)
-  con la RAM disponible, dejando libre un margen para el sistema
-  (`HELIOS_RAM_RESERVA_MB`, 2048 por defecto). Si no cabe, la carga falla con
-  «no hay RAM suficiente» en vez de dejar el equipo sin memoria. La reserva de
-  la caché de expertos, que convive un momento con la copia completa, se omite
-  por la misma regla si no entra. `HELIOS_RAM_DISPONIBLE_MB` sustituye la RAM
-  medida y solo sirve para las pruebas.
+- Antes de cargar, el motor compara lo que va a dejar en RAM anclada con la RAM
+  disponible, dejando libre un margen para el sistema (`HELIOS_RAM_RESERVA_MB`,
+  2048 por defecto). La RAM anclada no se puede paginar: pedir más de la que hay
+  no da un error, deja el equipo sin memoria. Si no cabe, la carga falla con
+  «no hay RAM suficiente» y dice cuánta hace falta.
+- **Un MoE que no cabe en VRAM** (caché de expertos) deja en RAM los expertos que
+  no están en la tarjeta, y el motor elige dónde según la RAM que hay:
+
+  | Modo | Qué ancla | Velocidad |
+  |---|---|---|
+  | Copia completa | Todos los expertos | La más rápida: una copia por PCIe en cada fallo de caché |
+  | Reserva | Solo los que no están en VRAM, leídos directamente del fichero | Un 20-25 % más lenta: cada fallo sube un experto y baja otro |
+  | Fichero (solo Linux) | Nada: la tarjeta lee el fichero mapeado | La más lenta; depende del disco |
+
+  La copia completa solo se elige si después queda libre el margen más una quinta
+  parte de la RAM del equipo (al menos 4 GiB). Si no, la reserva; si tampoco cabe,
+  el fichero; si nada cabe, no se carga. `HELIOS_EXPERTOS_RAM=completa|reserva|fichero`
+  fuerza un modo (y sigue negándose si no cabe). La copia completa nunca llega a
+  existir en modo reserva, así que no hay un momento en que se junten las dos.
+
+  Medido el 2026-12-04 en Linux con una RTX 4070 Ti de 12 GB y 30 GB de RAM (dos
+  turnos de 256 tokens, el texto generado es idéntico en los tres modos):
+
+  | Modelo y huecos | Modo | tok/s | RAM usada en el sistema |
+  |---|---|---|---|
+  | Qwen 3.6 35B, 109 de 256 | Reserva (automático) | 46-58 | 15,9 GB |
+  | Qwen 3.6 35B, 109 de 256 | Copia completa (forzada) | 58-69 | 23,4 GB |
+  | Qwen 3.6 35B, 109 de 256 | Fichero (forzado; disco SATA) | 16-21 | 5,5 GB |
+  | Gemma 4 26B, 61 de 128 | Copia completa (automático) | 55-69 | 17,8 GB |
+  | Gemma 4 26B, 61 de 128 | Reserva (forzada) | 44-59 | 11,6 GB |
+
+  Con una 2080 Ti más la 4070 Ti el Qwen se reparte con 237 de 256 huecos y va a
+  89 tok/s, y el 26B cabe entero y va a 97.
+- `HELIOS_RAM_DISPONIBLE_MB` y `HELIOS_RAM_TOTAL_MB` sustituyen la RAM medida y
+  solo sirven para las pruebas.
 - El KV y el espacio de trabajo se reservan al cargar según la arquitectura y el
   contexto. Varias sesiones comparten pesos, pero generan en serie.
 

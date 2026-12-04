@@ -235,12 +235,21 @@ Gemma4Placement gemma4_placement(const HnfLoader& loader, uint32_t max_seq, uint
         // Los huecos: los que diga HELIOS_EXPERTOS_CACHE; si no dice nada, todos los expertos
         // en VRAM si caben y, si no, los más huecos con los que el modelo entre. Cuáles se
         // usan depende del texto, así que cuantos más huecos, menos lecturas de RAM.
+        // Se baja hasta top-k + 8, como en Gemma. Antes el suelo era la mitad de los
+        // expertos y el Qwen 3.6 35B no cargaba en una tarjeta de 12 GB, aunque con 104 de
+        // 256 huecos genera a 56-68 tok/s (4070 Ti, medido el 2026-12-04). Una vez
+        // encontrado un tamaño que cabe se apuran los huecos sueltos: cada 8 son cientos de
+        // megas de VRAM sin usar.
         const int requested = HnfLoader::expert_cache_request();
         if (!experts || requested == 0) return plan(experts, true);
         if (requested > 0) return plan(std::min<uint64_t>(uint64_t(requested), experts), true);
         if (plan(experts, false).fit != Gemma4Fit::NoFit) return plan(experts, true);
-        for (uint64_t slots = experts - 8; slots >= std::max<uint64_t>(top_k, experts / 2); slots -= 8) {
-            if (plan(slots, false).fit != Gemma4Fit::NoFit) return plan(slots, true);
+        const auto fits = [&](uint64_t slots) { return plan(slots, false).fit != Gemma4Fit::NoFit; };
+        for (int64_t slots = int64_t(experts) - 8; slots >= int64_t(top_k) + 8; slots -= 8) {
+            if (!fits(uint64_t(slots))) continue;
+            uint64_t best = uint64_t(slots);
+            while (best + 1 < experts && fits(best + 1)) ++best;
+            return plan(best, true);
         }
         return plan(experts, true);
     }
