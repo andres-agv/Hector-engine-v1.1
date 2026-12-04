@@ -114,10 +114,10 @@ public:
             for (uint32_t l : indices) {
                 for (const char* which : {"gate_up", "down"}) {
                     const TensorInfo& all = engine.tensors().at(expert_name(arch, l, which));
-                    // Anclar puede fallar un momento aunque la RAM dé: pasó una vez en Windows
-                    // con el 26B (2026-12-04), a los 9,9 de 11,2 GiB y con 15,9 disponibles, y
-                    // la carga siguiente entró sin cambiar nada. No se ha vuelto a reproducir
-                    // ni se sabe la causa, así que se espera y se reintenta antes de rendirse.
+                    // La RAM se contó al empezar la carga y otro proceso puede habérsela
+                    // llevado desde entonces: pasó una vez en Windows con el 26B (2026-12-04),
+                    // a los 9,9 de 11,2 GiB, muy probablemente porque otro modelo se estaba
+                    // cargando a la vez. Se espera y se reintenta antes de rendirse.
                     void* host = nullptr;
                     cudaError_t pinned = cudaErrorMemoryAllocation;
                     for (int attempt = 0; attempt < kPinAttempts; ++attempt) {

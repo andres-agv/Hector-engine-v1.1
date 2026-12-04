@@ -254,9 +254,11 @@ Python; su lanzador está en `hexos-core/runtime/run-helios-native`.
 
   Con tan pocos huecos casi todos los expertos van a RAM de todos modos y la
   reserva ahorra poco. Allí no hay modo fichero: con 8 GiB simulados la carga
-  se niega. Una de siete cargas falló al anclar la reserva con RAM de sobra y la
-  siguiente entró sin cambiar nada; no se ha reproducido ni se conoce la causa,
-  y desde entonces cada parte de la reserva se reintenta antes de dar el error.
+  se niega. La RAM se mide una vez, al empezar a cargar: si otro
+  proceso ocupa mucha mientras tanto (otro modelo cargándose a la vez, por
+  ejemplo), anclar la reserva puede fallar aunque al principio cupiera. Pasó una
+  vez en estas pruebas, muy probablemente por eso. Cada parte de la reserva se
+  reintenta antes de dar el error, y basta con volver a cargar.
 - `HELIOS_RAM_DISPONIBLE_MB` y `HELIOS_RAM_TOTAL_MB` sustituyen la RAM medida y
   solo sirven para las pruebas.
 - El KV y el espacio de trabajo se reservan al cargar según la arquitectura y el

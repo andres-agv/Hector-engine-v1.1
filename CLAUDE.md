@@ -119,12 +119,15 @@ ctest --test-dir build --output-on-failure -j 1
   En Windows (8 GB, 26B con 22 de 128 huecos) cargan y dan el mismo texto la
   reserva, que es la que elige el automático (13-15 tok/s), y la completa
   forzada (17-18); allí no hay modo fichero y la reserva se lee con
-  `std::ifstream` en vez de `pread`. **Sin explicar**: una carga de siete falló
-  al anclar la reserva (9,9 de 11,2 GiB, con 15,9 disponibles) y la siguiente
-  entró. No se reprodujo llenando la caché de disco, dejando 15 GiB de RAM ni
-  dejando 10 GiB de compromiso libre. Se añadió un reintento por parte
-  (`kPinAttempts` en `expert_cache.hpp`) que **no se ha visto actuar**: no dar
-  el fallo por resuelto. Las cargas que no pasan por
+  `std::ifstream` en vez de `pread`. Una carga de unas quince falló al anclar
+  la reserva (9,9 de 11,2 GiB, con 15,9 disponibles) y la siguiente entró. Causa
+  probable, no demostrada: otra sesión estaba cargando el E4B en ese momento y
+  se llevó RAM que ya se había contado como libre (la comprobación mira la RAM
+  una vez, al empezar). No se reprodujo con la caché de disco llena, con 15 GiB
+  de RAM ni con 10 GiB de compromiso libre. Queda un reintento por parte
+  (`kPinAttempts` en `expert_cache.hpp`) que no se ha visto actuar. Decidido
+  con el usuario: no perseguirlo ahora; si vuelve a saltar sin otra carga a la
+  vez, entonces sí. Las cargas que no pasan por
   `Model::load` (pruebas que usan `HnfLoader` a pelo) no tienen esta comprobación.
 - **Lo que describe al modelo va en el HNF** (decidido el 2026-12-04): el motor lo
   lee y lo cuenta, no lo lleva escrito. Pendiente de aplicar: las marcas de turno
