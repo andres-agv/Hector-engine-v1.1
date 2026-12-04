@@ -9,7 +9,7 @@
 // Todo greedy: si algo cambia entre dos ejecuciones, es contaminación, no
 // muestreo.
 //
-// uso: sesiones_test --model <hnf> [--ctx N]
+// uso: sesiones_test <hnf> [--ctx N]      (también vale --model <hnf>)
 
 #include "inference_session.hpp"
 
@@ -70,9 +70,10 @@ int main(int argc, char** argv) {
     for (int i = 1; i < argc; i++) {
         if (!std::strcmp(argv[i], "--model") && i + 1 < argc) modelo = argv[++i];
         else if (!std::strcmp(argv[i], "--ctx") && i + 1 < argc) ctx = (uint32_t)atoi(argv[++i]);
+        else if (argv[i][0] != '-' && modelo.empty()) modelo = argv[i];  // como lo pasa CTest
     }
     if (modelo.empty()) {
-        std::fprintf(stderr, "uso: sesiones_test --model <hnf> [--ctx N]\n");
+        std::fprintf(stderr, "uso: sesiones_test <hnf> [--ctx N]\n");
         return 2;
     }
 

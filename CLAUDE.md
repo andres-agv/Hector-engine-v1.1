@@ -32,9 +32,9 @@ cmake --build build
 ctest --test-dir build --output-on-failure -j 1
 ```
 
-- Resultado esperado en este equipo: 46 pruebas, 43 pasan y 3 se saltan por falta
+- Resultado esperado en este equipo: 47 pruebas, 44 pasan y 3 se saltan por falta
   de modelo (`Gemma4VisionRunner26BTest`, `AttentionSplitModelTest`,
-  `Qwen35SessionTest`). Sin `HELIOS_TEST_GEMMA4_HNF` se saltan cuatro más.
+  `Qwen35SessionTest`). Sin `HELIOS_TEST_GEMMA4_HNF` se saltan cinco más.
 - Las pruebas con pesos reales cargan un modelo en la GPU: para antes cualquier
   `helios_server` que esté corriendo (con 8 GB no caben dos).
 - Una prueba que no está en CTest se queda atrás sin que nadie lo note: las que
@@ -53,7 +53,7 @@ ctest --test-dir build --output-on-failure -j 1
   `gemma4/`, `qwen35/` (volcados y referencias en Python), `bench/` y
   `quant_bench/`. En la raíz de `tools/` solo queda lo que sirve modelos.
 - `tests/`: todas las pruebas. `tests/sesiones_test.cpp` (aislamiento entre
-  sesiones) se compila pero aún no está en CTest: pide `--model`.
+  sesiones) está en CTest como `SessionIsolationTest`, con el Gemma 4 pequeño.
 - `informes/`: planes, notas de diseño y mediciones internas. **No se publica**:
   está en `.gitignore` y solo existe en el disco del autor. No la añadas a Git ni
   enlaces a ella desde ficheros publicados. Su índice es `informes/ESTADO_ACTUAL.md`.

@@ -6,7 +6,8 @@ chat y API compatible con OpenAI (`helios_server`) y un servicio por
 entrada/salida estándar en NDJSON (`helios_runtime`).
 
 Héctor solo genera: no lleva agente, memoria ni herramientas propias. Esa capa
-vive en el repositorio `hexos-core`, que usa el motor como cliente.
+es del cliente: [Hex-core](https://github.com/andres-agv/Hex-core), la aplicación
+de escritorio, o el agente Python de `hexos-core`, que es anterior.
 
 **Estado a 2026-12-03.** En Windows 11 con una RTX 5070 de 8 GB, la suite pasa
 entera y se han ejecutado a mano el Gemma 4 E4B y el 26B MoE, los dos con texto e
@@ -29,7 +30,9 @@ safetensors; los convierte `helios_convert_v10`, que es otro proyecto.
 - **Modelos.** Gemma 4 E2B/E4B, 12B unified y 26B MoE; Qwen3 y la familia
   Qwen3.5. Cada arquitectura tiene su ruta: no se admite un transformer
   cualquiera por reconocer los nombres de sus tensores.
-- **Visión.** Gemma 4 con torre (E2B/E4B y 26B), una imagen por turno. La torre
+- **Visión.** Gemma 4 con torre (E2B/E4B y 26B). Por `helios_runtime` un turno
+  admite varias imágenes y las ya procesadas se reaprovechan del KV (comprobado
+  con el E4B); `helios_server` admite una por turno. La torre
   se queda en RAM y solo sube a VRAM la fase que se está calculando. La visión
   sin codificador del 12B unified no está integrada.
 - **Modelos que no caben en VRAM.** El 26B MoE funciona en 8 GB con una caché de
@@ -102,7 +105,7 @@ está, CTest las lista como no ejecutadas en vez de darlas por buenas:
 
 | Opción de CMake | Modelo | Pruebas |
 |---|---|---|
-| `HELIOS_TEST_GEMMA4_HNF` | Gemma 4 E2B o E4B | `ServerEndToEndTest`, `InferenceSessionGemma4Test`, `InferenceCancellationTest`, `AttentionPrefillModelTest` |
+| `HELIOS_TEST_GEMMA4_HNF` | Gemma 4 E2B o E4B | `ServerEndToEndTest`, `InferenceSessionGemma4Test`, `InferenceCancellationTest`, `AttentionPrefillModelTest`, `SessionIsolationTest` |
 | `HELIOS_TEST_GEMMA4_16H_HNF` | Gemma 4 con 16 cabezas de consulta | `AttentionSplitModelTest` |
 | `HELIOS_TEST_QWEN35_HNF` | Familia Qwen3.5 | `Qwen35SessionTest` |
 | `HELIOS_26B_VISION_HNF`, `HELIOS_26B_VISION_ORACLE` | 26B con visión y su oráculo FP32 | `Gemma4VisionRunner26BTest` |
@@ -124,7 +127,7 @@ porque son demostraciones o necesitan datos de referencia que no viven aquí.
 | Ejecutable | Para qué |
 |---|---|
 | `helios_server` | Servidor HTTP local con página de chat y API de OpenAI. |
-| `helios_runtime` | Servicio de inferencia por stdin/stdout en NDJSON. Es el que usa Hexos. |
+| `helios_runtime` | Servicio de inferencia por stdin/stdout en NDJSON. Es el que usan Hex-core y Hexos. |
 | `helios_model_probe` | Capacidades de un HNF sin cargar pesos ni crear contexto CUDA. |
 | `inspect_hnf`, `hnf_config_dump` | Inspección del contenedor y su configuración. |
 
@@ -191,8 +194,9 @@ argumentos no abre nada: sigue siendo un servidor.
 ### `helios_runtime`
 
 El [contrato NDJSON](tools/RUNTIME_PROTOCOL.md) describe peticiones, eventos, KV
-y cancelación. Hexos lo usa a través de su agente Python; su lanzador está en
-`hexos-core/runtime/run-helios-native`.
+y cancelación. Hex-core lo lanza como proceso hijo y formatea el prompt con la
+plantilla que el runtime le entrega del HNF. Hexos lo usa a través de su agente
+Python; su lanzador está en `hexos-core/runtime/run-helios-native`.
 
 ## Memoria
 

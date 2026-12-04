@@ -592,6 +592,7 @@ helios_model_test(InferenceCancellationTest test_inference_cancellation "${HELIO
 helios_model_test(AttentionPrefillModelTest test_attention_prefill_model "${HELIOS_TEST_GEMMA4_HNF}")
 helios_model_test(AttentionSplitModelTest test_attention_split_model "${HELIOS_TEST_GEMMA4_16H_HNF}")
 helios_model_test(Qwen35SessionTest test_qwen35_session "${HELIOS_TEST_QWEN35_HNF}")
+helios_model_test(SessionIsolationTest sesiones_test "${HELIOS_TEST_GEMMA4_HNF}")
 
 # ============================================================================
 # Info
