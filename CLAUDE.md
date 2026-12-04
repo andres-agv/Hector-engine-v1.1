@@ -41,12 +41,20 @@ ctest --test-dir build --output-on-failure -j 1
   necesitan modelo se registran con `helios_model_test` en CMake.
 - La página `tools/helios_server.html` va incrustada en el ejecutable: tras
   cambiarla hay que recompilar `helios_server`, y antes pararlo.
-- **En este equipo Ninja no ve las cabeceras** (visto el 2026-12-04): con el
-  compilador en español falla la detección de `/showIncludes` y cada objeto sale
-  con cero dependencias (`ninja -C build -t deps <objeto>`). Un cambio que solo
-  toca un `.hpp` no recompila nada y `cmake --build` dice «no work to do»: tras
-  tocar una cabecera, `ninja -C build -t clean` y compilar entero. Arreglo
-  pendiente: configurar con `VSLANG=1033` en una carpeta de compilación nueva.
+- **Configura y compila desde la misma consola** (2026-12-04). Este Visual Studio
+  solo tiene el idioma español, y el aviso de `/showIncludes` («Nota: inclusión
+  del archivo:») lleva una «ó» cuyos bytes dependen de la página de códigos de la
+  consola. CMake guarda el aviso al configurar y Ninja lo compara byte a byte al
+  compilar: si las dos consolas no coinciden, cada objeto sale con cero
+  dependencias, un cambio que solo toca un `.hpp` no recompila nada y
+  `cmake --build` dice «no work to do». Pasó aquí; se arregló reconfigurando con
+  `cmake --fresh` desde la consola de Claude (UTF-8, 65001), que es desde donde
+  se compila. Para comprobarlo: `ninja -C build -t deps
+  CMakeFiles/helios-engine.dir/src/inference_session.cpp.obj` tiene que listar
+  cabeceras. Si sale `#deps 0`, `cmake --fresh` con las mismas opciones y
+  compilar entero. `VSLANG=1033` no sirve mientras no se instale el paquete de
+  idioma inglés de Visual Studio; con él el aviso sería ASCII y el problema
+  desaparecería del todo.
 - Binario para varias series de RTX: `-DHELIOS_CUDA_ARCHITECTURES="75;86;89;120"`.
 
 ## Estructura
