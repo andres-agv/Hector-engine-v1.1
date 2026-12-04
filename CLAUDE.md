@@ -32,7 +32,7 @@ cmake --build build
 ctest --test-dir build --output-on-failure -j 1
 ```
 
-- Resultado esperado en este equipo: 47 pruebas, 44 pasan y 3 se saltan por falta
+- Resultado esperado en este equipo: 46 pruebas, 43 pasan y 3 se saltan por falta
   de modelo (`Gemma4VisionRunner26BTest`, `AttentionSplitModelTest`,
   `Qwen35SessionTest`). Sin `HELIOS_TEST_GEMMA4_HNF` se saltan cuatro más.
 - Las pruebas con pesos reales cargan un modelo en la GPU: para antes cualquier
@@ -66,6 +66,10 @@ ctest --test-dir build --output-on-failure -j 1
 - **La página es una herramienta de pruebas**: sirve para cargar, medir y testear.
   Sin rediseños ni pulido por iniciativa propia.
 - **El conversor es una herramienta aparte**: no se integra en la página.
+- **El servidor no lleva herramientas**: se quitaron las de búsqueda web
+  (2026-12-04), que iban escritas a mano solo para Gemma 4. Declarar y ejecutar
+  herramientas es cosa del cliente (Hexos). No volver a meterlas en
+  `helios_server` mientras el motor no interprete la plantilla del HNF.
 - **Descarga de modelos**: se hará (Hugging Face o servidor propio), pero no se
   implementa hasta que el usuario lo pida.
 - **Inkling 2**: se portará más adelante; no empezarlo ni proponerlo.
@@ -87,6 +91,14 @@ ctest --test-dir build --output-on-failure -j 1
 3. Partir los ficheros largos: `graph_builder.cpp`, `hnf_loader.cpp`,
    `inference_session.cpp`, `helios_server.cpp`.
 
-Sin resolver en Windows: la GPU del portátil alterna entre unos 105 W y 40 W y el
-mismo modelo da 83 o 53 tok/s; hasta saber qué lo causa, las velocidades medidas
-en Windows no son comparables entre sí.
+Velocidad en dos estados (medido el 2026-12-03 en la RTX 5070 Laptop, Windows):
+tras unos 30 s sin trabajo la GPU baja a P4 y la generación token a token no la
+saca de ahí (1130 MHz, 39 W, ~52 tok/s con el E4B). Un prefill denso de unos
+0,6 s (unos 2.000 tokens) la sube a P0 (2590 MHz, 112 W, ~80 tok/s) y se queda
+arriba mientras haya actividad. Con 0,3 s no basta. No es temperatura, límite de
+potencia ni el autoajuste de kernels. Al medir velocidad, anota el estado de la
+GPU (`nvidia-smi --query-gpu=pstate,clocks.gr,power.draw`) o despiértala antes
+con un prompt largo. El usuario lo ha visto también en una 4070 Ti y una
+2080 Ti (también en Linux), sin medir aún si es el mismo mecanismo. Arreglo
+propuesto y **aplazado por el usuario**: ráfaga densa al empezar un turno si la
+GPU está en estado bajo. No implementarlo hasta que lo pida.

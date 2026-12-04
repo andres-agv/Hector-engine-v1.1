@@ -39,7 +39,7 @@ safetensors; los convierte `helios_convert_v10`, que es otro proyecto.
 - **Contexto.** Automático según la VRAM libre al cargar, o fijo. KV por sesión,
   reutilización del prefijo entre turnos y decode con CUDA Graphs.
 - **Servidor.** API de OpenAI con y sin streaming, carga y cambio de modelo en
-  caliente, recorte de la conversación cuando no cabe, búsqueda web opcional.
+  caliente, recorte de la conversación cuando no cabe.
 - **Runtime NDJSON.** Texto por fragmentos, progreso de prefill, cancelación
   dirigida, métricas y varias sesiones sobre los mismos pesos.
 
@@ -131,7 +131,7 @@ porque son demostraciones o necesitan datos de referencia que no viven aquí.
 ```bash
 build/helios_model_probe --json /ruta/modelo.hnf
 build/helios_runtime --model /ruta/modelo.hnf --ctx 16384|auto [--ctx-max N] --temp 0
-build/helios_server [--model /ruta/modelo.hnf] [--models-dir carpeta] [--ctx auto|N] [--ctx-max 32768] --port 8080 [--web]
+build/helios_server [--model /ruta/modelo.hnf] [--models-dir carpeta] [--ctx auto|N] [--ctx-max 32768] --port 8080
 ```
 
 El resto de `tools/` son herramientas de volcado, calibración y medición.
@@ -171,16 +171,9 @@ resto y sigue; lo anuncia en `trimmed_messages`. Si aun así una respuesta se
 corta por falta de sitio, `context_full` va a `true`. La página avisa de las dos
 cosas y pinta el contador en naranja a partir del 85 %.
 
-**Búsqueda web.** Con `--web` (solo Gemma 4) el modelo puede buscar y leer
-páginas públicas: `web_search` y `web_read`, en
-[tools/web_tools.hpp](tools/web_tools.hpp). Se activan por petición con
-`"web_tools": true` (la casilla «Buscar en la web» de la página); el servidor
-ejecuta las llamadas y avisa de cada una en el campo `tool_event` del stream. La
-descarga la hace el ejecutable `curl` del sistema y la búsqueda sale a
-DuckDuckGo: con `--web` las consultas del modelo salen de la máquina. Solo
-http/https en los puertos 80 y 443, nunca hacia direcciones locales o privadas,
-con tamaño y tiempo acotados. El campo `tools` de OpenAI (herramientas que
-ejecuta el cliente) no está implementado.
+**Herramientas.** El servidor no declara ni ejecuta herramientas: ni propias ni
+el campo `tools` de OpenAI. Esa capa es del cliente, que puede formatear el
+prompt con la plantilla del modelo y enviarlo por `helios_runtime`.
 
 **La página.** El botón «Ajustes» abre un panel con los `.hnf` de la carpeta y
 el contexto, la temperatura y el máximo de tokens, el monitoreo (VRAM, RAM del

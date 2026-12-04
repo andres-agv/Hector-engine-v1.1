@@ -540,14 +540,6 @@ if(WIN32)
     target_link_libraries(helios_server PRIVATE ws2_32 shell32 advapi32)
 endif()
 
-# Herramientas web del servidor: lo que se comprueba sin red (URL, direcciones
-# privadas, HTML a texto, resultados del buscador).
-add_executable(test_web_tools tests/test_web_tools.cpp)
-if(WIN32)
-    target_link_libraries(test_web_tools PRIVATE ws2_32)
-endif()
-add_test(NAME web_tools COMMAND test_web_tools)
-
 # helios_server de extremo a extremo: arranca el ejecutable sin modelo y le habla
 # por HTTP (carga, contexto, turnos, streaming, recorte). Se salta si este equipo
 # no tiene el HNF; ocupa la GPU, así que no convive con otro servidor cargado.
