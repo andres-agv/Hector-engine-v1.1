@@ -12,8 +12,11 @@
 // Por eso se guardan copias en RAM. Rebobinar a una posición restaura la copia más cercana
 // por debajo, y quien llama vuelve a procesar lo que falte desde ahí. Hay dos clases:
 //
-//   - anclas: los puntos a los que una sesión vuelve de verdad, el principio de un turno y
-//     el final de su prompt. Se conservan las de los últimos turnos.
+//   - anclas: los puntos a los que una sesión vuelve de verdad: el principio de un turno,
+//     el final de su prompt, la marca de pensamiento con la que acaba el prompt (ahí se
+//     aparta el turno siguiente cuando la plantilla quita el razonamiento ya contestado)
+//     y, si la respuesta se corta por longitud, el puesto anterior a su último token (para
+//     seguirla volviendo un solo token). Se conservan las de los últimos turnos.
 //   - de paso: cada tanda de prefill y cada kEvery tokens generados. Acotan cuánto hay que
 //     volver a procesar si el turno siguiente se aparta a mitad de una respuesta. Solo se
 //     conservan las más recientes, y nunca desalojan a un ancla.

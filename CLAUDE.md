@@ -7,10 +7,8 @@ Motor de inferencia local C++/CUDA para modelos HNF. Responde siempre en españo
 - **Este** (`Hector-engine-v1.1`, cuenta de GitHub `andres-agv`) es la copia limpia,
   con historial nuevo. Aquí va el trabajo nuevo y la limpieza.
 - **El anterior** (`../Hector-engine`, cuenta `andresgv-beep`, rama `windows-qwen35`)
-  queda como referencia para validar en Linux. Esta copia partió de su commit
-  `138400d` con el mismo código de motor y el árbol ordenado.
-- Un arreglo hecho en uno no está en el otro. Si afecta a lo que se valida en
-  Linux, dilo y pregunta si se lleva también al anterior.
+  ya no se trabaja: esta copia partió de su commit `138400d`. Todo, también la
+  validación en Linux, se hace aquí, y no se le llevan arreglos.
 - La identidad de Git de este repositorio es local (`git config --local`). No
   toques la configuración global ni mezcles las dos cuentas.
 
@@ -103,6 +101,17 @@ ctest --test-dir build --output-on-failure -j 1
   comprobado con el E4B en `tests/test_runtime_cancellation.py` (un adjunto) y
   en `test_runtime_real` de Hex-core (varios). Sin probar con Qwen 3.5 ni con el
   Gemma 26B.
+- **Copias del estado lineal donde se aparta la plantilla** (2026-12-05): en la
+  familia Qwen3.5 rebobinar vuelve a la copia del estado más cercana por debajo.
+  La plantilla del 3.5/3.6 quita el razonamiento de los turnos ya contestados, así
+  que el turno siguiente se aparta en la marca `<think>` del anterior; sin copia
+  ahí, cada turno volvía al principio del anterior (con Hex-core y el 35B,
+  0 reaprovechados). Ahora hay ancla antes de esa marca (`thinking_anchor`) y
+  antes del último token de una respuesta cortada por longitud.
+  `Qwen35SessionTest` comprueba los puestos exactos. Partir el prefill en la
+  marca cambia el redondeo: en casi empates el texto a temperatura 0 puede
+  cambiar respecto a versiones anteriores (medido: «Cat, Dog» / «Dog, Cat»). Las
+  pruebas comparan texto solo entre caminos con las mismas tandas.
 - **Se mira la RAM antes de anclar** (2026-12-04): `Model::load` compara lo que
   va a RAM anclada con la disponible y se niega con «no hay RAM suficiente»
   (`src/host_ram.hpp`, `HELIOS_RAM_RESERVA_MB`). Nace de dos caídas del equipo
@@ -134,7 +143,10 @@ ctest --test-dir build --output-on-failure -j 1
 - **Lo que describe al modelo va en el HNF** (decidido el 2026-12-04): el motor lo
   lee y lo cuenta, no lo lleva escrito. Pendiente de aplicar: las marcas de turno
   (`<|turn>`/`<turn|>`, `<|im_start|>`/`<|im_end|>`), las de pensamiento
-  (`<think>`/`</think>` y el canal de Gemma) y el token final de reserva siguen
+  (`<think>`/`</think>` y el canal de Gemma), el bloque vacío
+  `<think>\n\n</think>\n\n` que el formato propio pone a Qwen sin presupuesto de
+  pensamiento (2026-12-05, como la plantilla con `enable_thinking=false`) y el token
+  final de reserva siguen
   escritos por familia en `src/inference_session.cpp` (`is_gemma4`). El arreglo es
   que el conversor las guarde en el manifiesto y el motor las lea de ahí, usando
   lo escrito hoy solo cuando el HNF no las traiga, para no reconvertir los

@@ -55,10 +55,13 @@ static void cancelled(const Reply& r) {
 // del turno. Cada caso cancela, repite el turno de antes y exige el mismo texto que la
 // primera vez, que es lo que delataría un estado mal restaurado.
 //
-// No es un add_test: necesita un HNF de la familia. Con HELIOS_REP=1 HELIOS_FREQ=0, para que
-// el texto dependa solo del modelo.
+// En CTest como Qwen35SessionTest, con el HNF de HELIOS_TEST_QWEN35_HNF; sin él se salta.
 static std::string chatml(const std::string& user) {
     return "<|im_start|>user\n" + user + "<|im_end|>\n<|im_start|>assistant\n";
+}
+// El final del prompt que pone la plantilla de Qwen 3.5 y 3.6 sin pensar.
+static std::string no_thinking(const std::string& user) {
+    return chatml(user) + "<think>\n\n</think>\n\n";
 }
 int main(int argc, char** argv) {
     if (argc != 2) { std::cerr << "Usage: test_qwen35_session model.hnf\n"; return 2; }
@@ -145,11 +148,80 @@ int main(int argc, char** argv) {
         stop = false;
         require(run(main, short_prompt, stop).text == baseline.text, "decode cancel/retry changed text");
 
+        // Reaprovechar el KV con la plantilla del modelo, que quita el pensamiento de los
+        // turnos ya contestados: el prompt siguiente coincide con el KV hasta la marca
+        // `<think>` del anterior y ahí se aparta. El estado de las capas lineales solo vuelve
+        // a puestos donde tiene copia, así que cada caso exige el puesto exacto al que se
+        // vuelve.
+        //
+        // El texto solo se compara entre caminos que hacen las mismas cuentas: partir el
+        // prefill en otras tandas cambia el redondeo, y con dos tokens casi empatados basta
+        // para cambiar la respuesta (medido: «Cat, Dog» en una tanda, «Dog, Cat» en dos).
+        const auto fresh = [&](const std::string& prompt, InferenceSession::GenConfig gen) {
+            main.reset(); stop = false;
+            return run(main, prompt, stop, gen);
+        };
+        const std::string colours = "Name three colours, separated by commas.";
+        // Lo que ocupa el prompt hasta la marca: el mismo prompt sin el final de la plantilla.
+        const uint32_t think_at = fresh(chatml(colours), config()).stats.prefill_tokens;
+
+        // El turno siguiente vuelve a la marca del anterior, no al principio.
+        const auto first = fresh(no_thinking(colours), config());
+        const auto next_prompt = chatml(colours) + first.text + "<|im_end|>\n" + no_thinking("And three animals?");
+        const auto next = run(main, next_prompt, stop);
+        require(next.stats.prefill_reused == think_at, "next turn reused " +
+                std::to_string(next.stats.prefill_reused) + " tokens instead of " + std::to_string(think_at));
+        require(!next.text.empty(), "next turn produced no text");
+
+        // Pensando, el prompt acaba en `<think>\n` y lo que sigue en el KV es razonamiento,
+        // que la plantilla tampoco reenvía: el historial lleva solo la respuesta.
+        auto thinking = config(); thinking.thinking_open = true; thinking.max_thinking_tokens = 64;
+        (void)fresh(chatml(colours) + "<think>\n", thinking);
+        const auto after_thinking = chatml(colours) + "Red, blue, green.<|im_end|>\n" +
+                                    chatml("And three animals?") + "<think>\n";
+        const auto thought = run(main, after_thinking, stop, thinking);
+        require(thought.stats.prefill_reused == think_at, "turn after thinking reused " +
+                std::to_string(thought.stats.prefill_reused) + " tokens instead of " + std::to_string(think_at));
+
+        // Regenerar: el mismo prompt otra vez vuelve a la copia de la marca y repite las
+        // mismas tandas desde ahí, así que el texto tiene que salir idéntico.
+        const auto again_first = fresh(no_thinking(colours), config());
+        const auto again = run(main, no_thinking(colours), stop);
+        require(again.stats.prefill_reused == think_at, "regenerating reused " +
+                std::to_string(again.stats.prefill_reused) + " tokens instead of " + std::to_string(think_at));
+        require(again.text == again_first.text, "regenerating from the thinking anchor changed the text");
+
+        // Seguir una respuesta cortada por longitud: el prompt trae todo lo dicho y el motor
+        // vuelve un solo token atrás, a la copia de antes del último. Cortar en 24 y seguir
+        // otros 24 tiene que dar lo mismo que pedir 48 de una vez.
+        auto cut = config(); cut.max_visible_tokens = 24;
+        auto whole = config(); whole.max_visible_tokens = 48;
+        const auto count_prompt = no_thinking("Count from 1 to 60, separated by commas.");
+        const auto at_once = fresh(count_prompt, whole);
+        const auto part = fresh(count_prompt, cut);
+        require(part.reason == InferenceSession::FinishReason::MaxTokens, "the count was not cut by length");
+        const auto continued = run(main, count_prompt + part.text, stop, cut);
+        require(continued.stats.prefill_tokens == 1 && continued.stats.prefill_reused == part.stats.cache_position - 1,
+                "continuing reprocessed " + std::to_string(continued.stats.prefill_tokens) + " tokens");
+        require(part.text + continued.text == at_once.text, "cutting and continuing differs from one longer answer");
+
+        // Cuando formatea el motor sin presupuesto de pensamiento, el prompt es el de la
+        // plantilla del modelo con `enable_thinking=false`: los mismos tokens y, con las
+        // mismas tandas, el mismo texto.
+        auto by_engine = config(); by_engine.preformatted = false; by_engine.reuse_prefix = false;
+        const auto formatted = fresh(colours, by_engine);
+        const auto templated = fresh(no_thinking(colours), config());
+        require(formatted.stats.prefill_tokens == templated.stats.prefill_tokens,
+                "engine format has " + std::to_string(formatted.stats.prefill_tokens) +
+                " tokens, the template " + std::to_string(templated.stats.prefill_tokens));
+        require(formatted.text == templated.text, "engine format answers differently from the template");
+
         // Contexto agotado en una sesión pequeña.
         auto limited = config(); limited.max_visible_tokens = 256;
         auto full = run(small, short_prompt, stop, limited);
         require(full.reason == InferenceSession::FinishReason::ContextFull, "context exhaustion was not distinguished from stop");
         std::cout << "PASS qwen35 session: before work, populated session, prefill rollback, next turn after a "
-                     "cancelled one, last chunk, final callback, decode retry and context exhaustion\n";
+                     "cancelled one, last chunk, final callback, decode retry, reuse with the model's template, engine format "
+                     "and context exhaustion\n";
     } catch (const std::exception& e) { std::cerr << "FAIL: " << e.what() << std::endl; return 1; }
 }

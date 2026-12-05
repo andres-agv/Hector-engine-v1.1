@@ -42,7 +42,10 @@ safetensors; los convierte `helios_convert_v10`, que es otro proyecto.
   reparte entre dos GPUs por capas enteras (`src/gemma4_split.*`); la segunda da
   memoria, no velocidad.
 - **Contexto.** Automático según la VRAM libre al cargar, o fijo. KV por sesión,
-  reutilización del prefijo entre turnos y decode con CUDA Graphs.
+  reutilización del prefijo entre turnos y decode con CUDA Graphs. En la familia
+  Qwen3.5 el estado de las capas lineales no se recorta: se vuelve a copias
+  guardadas en los puntos donde un cliente que usa la plantilla del modelo se
+  aparta del KV (ver `tools/RUNTIME_PROTOCOL.md`).
 - **Servidor.** API de OpenAI con y sin streaming, carga y cambio de modelo en
   caliente, recorte de la conversación cuando no cabe.
 - **Runtime NDJSON.** Texto por fragmentos, progreso de prefill, cancelación

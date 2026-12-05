@@ -76,6 +76,9 @@ Los estados de sesión informan su capacidad real, no siempre la global.
 ```
 
 Normalmente `messages` contiene mensajes nuevos y el motor aplica la plantilla.
+En la familia Qwen, con `max_thinking_tokens` a 0 el motor cierra el pensamiento en
+el prompt (`<think>\n\n</think>\n\n`), como la plantilla del modelo con
+`enable_thinking=false`; con presupuesto deja que el modelo lo abra.
 `generation.greedy_after_tokens` es una lista de tokens: en cuanto la generación emite
 uno, el resto del turno se muestrea a temperatura 0. Sirve para conversar con temperatura
 y que una llamada a herramienta salga exacta. Un token que el modelo no tiene es un error
@@ -87,6 +90,19 @@ es el prompt formateado. El cliente puede reenviar su prompt completo con
 `close_turn=false` evita añadir automáticamente el cierre. `stop_tokens` es una
 lista de tokens especiales existentes; un token desconocido se rechaza.
 Estas opciones permiten que Hexos aplique la plantilla oficial y su catálogo.
+
+Con capas de atención lineal (familia Qwen3.5) el estado recurrente no se puede
+recortar a cualquier puesto: el runtime vuelve a la copia más cercana por debajo
+de donde el prompt deja de coincidir y procesa de nuevo desde ahí, así que
+`prefill_reused` puede quedar por debajo de lo que coincide. Hay copia al
+principio de cada turno, al final de su prompt, justo antes de la marca de
+pensamiento con la que acaba el prompt (`<think>\n`, o `<think>\n\n</think>\n\n`
+sin pensar) y, en una respuesta cortada por `max_tokens`, antes de su último
+token. La plantilla del Qwen 3.5 y 3.6 quita el razonamiento de los turnos ya
+contestados, así que el turno siguiente se aparta justo en esa marca. Medido el
+2026-12-05 con el Qwen 3.6 35B y su plantilla: el turno siguiente reaprovecha
+hasta la marca del anterior (antes, nada) y seguir una respuesta cortada procesa
+un token (antes, todo el tramo).
 
 ## Eventos y campos
 

@@ -21,6 +21,7 @@
 #include "gemma4_split.hpp"
 #include "gemma4_validator.hpp"
 #include <algorithm>
+#include <cstdint>
 #include <iostream>
 #include <limits>
 #include "hnf_loader.hpp"
@@ -554,13 +555,42 @@ struct InferenceSession::Impl {
     // Codifica los mensajes NUEVOS como fragmento incremental: la historia ya
     // está en KV, así que la plantilla completa (con su BOS) solo vale para el
     // primer prefill de la sesión.
+    // `no_thinking`: el turno no tiene presupuesto para pensar.
     std::vector<int32_t> encode(const std::vector<ChatMessage>& messages,
-                                const char* marcador,
+                                const char* marcador, bool no_thinking,
                                 std::string* error_code, std::string* error);
 
+    // `anchor_at`: índice de `ids` delante del cual se deja un ancla del estado lineal
+    // (ver `thinking_anchor`); SIZE_MAX, ninguna.
     std::optional<int32_t> forward_batch(const std::vector<int32_t>& ids,
         cudaStream_t stream, const std::atomic<bool>& cancel,
-        uint32_t& processed, const PrefillProgressCallback& on_progress);
+        uint32_t& processed, const PrefillProgressCallback& on_progress,
+        size_t anchor_at = SIZE_MAX);
+
+    // Dónde empieza el pensamiento con el que acaba el prompt: el índice de la última
+    // marca de apertura de `ids` si detrás de ella solo hay espacios en blanco y, como
+    // mucho, la marca de cierre (`<think>\n` pensando, `<think>\n\n</think>\n\n` sin
+    // pensar). SIZE_MAX si no acaba así o si el modelo no tiene capas lineales.
+    //
+    // Las plantillas que quitan el razonamiento de los turnos ya contestados (Qwen 3.5 y
+    // 3.6) reescriben el turno siguiente justo ahí: el prompt nuevo coincide con el KV
+    // hasta esa marca y ya no después. Una caché se rebobina a cualquier puesto, pero el
+    // estado recurrente vuelve a su copia más cercana por debajo, y sin una copia en ese
+    // punto cada turno volvía al principio del anterior.
+    size_t thinking_anchor(const std::vector<int32_t>& ids) const {
+        if (!linear.active() || !think_open) return SIZE_MAX;
+        const auto it = std::find(ids.rbegin(), ids.rend(), *think_open);
+        if (it == ids.rend()) return SIZE_MAX;
+        const size_t at = static_cast<size_t>(ids.rend() - it) - 1;
+        constexpr size_t kMaxTail = 8;   // `<think>\n\n</think>\n\n` son 4 tokens
+        if (ids.size() - at - 1 > kMaxTail) return SIZE_MAX;
+        for (size_t i = at + 1; i < ids.size(); ++i) {
+            if (think_close && ids[i] == *think_close) continue;
+            const std::string piece = tokenizer->decode({ids[i]});
+            if (piece.empty() || piece.find_first_not_of(" \t\r\n") != std::string::npos) return SIZE_MAX;
+        }
+        return at;
+    }
     int32_t forward_one(int32_t token, cudaStream_t stream);
 
     SamplingConfig build_sampling(float temperature) const {
@@ -584,7 +614,7 @@ struct InferenceSession::Impl {
 
 std::vector<int32_t> InferenceSession::Impl::encode(
         const std::vector<ChatMessage>& messages,
-        const char* marcador,
+        const char* marcador, bool no_thinking,
         std::string* error_code, std::string* error) {
     // El adaptador busca su marcador dentro del turno ya formateado para
     // expandirlo a los soft tokens de la imagen. Sin él, el prefill visual
@@ -634,6 +664,11 @@ std::vector<int32_t> InferenceSession::Impl::encode(
     }
     ids.push_back(turn_start);
     push("assistant\n");
+    // Sin pensar, la plantilla de Qwen3 y Qwen3.5/3.6 (`enable_thinking=false`) cierra
+    // el pensamiento antes de que empiece la respuesta. Sin ese bloque el modelo lo abre
+    // él, el motor se lo cierra por presupuesto y la respuesta llega precedida de saltos
+    // de línea. Con presupuesto el prompt se queda como estaba y el modelo decide.
+    if (no_thinking && think_open && think_close) push("<think>\n\n</think>\n\n");
     return ids;
 }
 
@@ -713,9 +748,10 @@ int32_t InferenceSession::Impl::forward_one(int32_t token, cudaStream_t stream) 
 std::optional<int32_t> InferenceSession::Impl::forward_batch(
         const std::vector<int32_t>& ids, cudaStream_t stream,
         const std::atomic<bool>& cancel, uint32_t& processed,
-        const PrefillProgressCallback& on_progress) {
+        const PrefillProgressCallback& on_progress, size_t anchor_at) {
     int32_t next = 0;
     size_t done = 0;
+    if (anchor_at == 0) snapshot(true);
     const auto start = std::chrono::steady_clock::now();
     const auto report = [&]() {
         processed = static_cast<uint32_t>(done);
@@ -726,8 +762,13 @@ std::optional<int32_t> InferenceSession::Impl::forward_batch(
     while (done < ids.size()) {
         if (cancel.load(std::memory_order_relaxed)) return std::nullopt;
         size_t n = std::min(static_cast<size_t>(kPrefillChunk), ids.size() - done);
+        // La tanda se corta en el ancla para que el estado quede justo ahí.
+        if (done < anchor_at) n = std::min(n, anchor_at - done);
+        const bool to_anchor = done + n == anchor_at;
         if (n == 1) {
-            next = forward_one(ids[done], stream); done += 1; report(); continue;
+            next = forward_one(ids[done], stream); done += 1;
+            if (to_anchor) snapshot(true);
+            report(); continue;
         }
 
         auto* input_info = engine->tensors().get("input_tokens");
@@ -760,9 +801,15 @@ std::optional<int32_t> InferenceSession::Impl::forward_batch(
         if (!M.split) engine->execute(pcb);
         engine->sync();
         advance(static_cast<uint32_t>(n));
-        snapshot(false);
+        snapshot(to_anchor);
         if (kv_tracked) kv_tokens.insert(kv_tokens.end(), ids.begin() + done,
                                          ids.begin() + done + n);
+        if (to_anchor) {
+            // La tanda del ancla nunca es la última: su muestreo no serviría de nada.
+            done += n;
+            report();
+            continue;
+        }
         auto* logits = gb.get_logits(*engine);
         next = sampler.sample((const half*)logits->ptr, model_config.vocab_size(),
                               sample_config, stream);
@@ -1518,7 +1565,8 @@ bool InferenceSession::run_turn(const std::vector<ChatMessage>& messages,
     }
     std::vector<int32_t> ids = gen.preformatted
         ? s.tokenizer->encode(messages[0].content, false, false)
-        : s.encode(messages, attachments.empty() ? nullptr : marcadores.c_str(), error_code, error);
+        : s.encode(messages, attachments.empty() ? nullptr : marcadores.c_str(),
+                   gen.max_thinking_tokens <= 0, error_code, error);
     if (ids.empty()) {
         if (error_code->empty()) {
             *error_code = "empty_turn";
@@ -1652,6 +1700,8 @@ bool InferenceSession::run_turn(const std::vector<ChatMessage>& messages,
         auto t0 = clock::now();
         int32_t next = 0;
         bool prefill_cancelled = cancel_flag.load(std::memory_order_relaxed);
+        // Donde el turno siguiente se aparta de este si su plantilla quita el pensamiento.
+        const size_t think_at = s.thinking_anchor(ids);
         if (!prefill_cancelled && !attachments.empty()) {
             // Los adaptadores admiten un adjunto por llamada, así que el prompt se
             // recorre de marcador en marcador: el texto que hay antes de cada uno y
@@ -1757,8 +1807,11 @@ bool InferenceSession::run_turn(const std::vector<ChatMessage>& messages,
                 const std::vector<int32_t> after(ids.begin() + static_cast<long>(from), ids.end());
                 uint32_t after_tokens = 0;
                 if (!after.empty()) {
+                    // El texto tras el último adjunto: ahí está el final del prompt.
                     auto result = s.forward_batch(after, stream, cancel_flag,
-                                                  after_tokens, on_prefill_progress);
+                                                  after_tokens, on_prefill_progress,
+                                                  think_at != SIZE_MAX && think_at >= from
+                                                      ? think_at - from : SIZE_MAX);
                     prefill_cancelled = !result.has_value();
                     if (result) next = *result;
                 } else {
@@ -1771,7 +1824,7 @@ bool InferenceSession::run_turn(const std::vector<ChatMessage>& messages,
             }
         } else if (!prefill_cancelled) {
             auto result = s.forward_batch(ids, stream, cancel_flag,
-                                         stats->prefill_tokens, on_prefill_progress);
+                                         stats->prefill_tokens, on_prefill_progress, think_at);
             prefill_cancelled = !result.has_value();
             if (result) next = *result;
             // El final del prompt: a donde vuelve el turno siguiente si la respuesta que
@@ -1875,6 +1928,10 @@ bool InferenceSession::run_turn(const std::vector<ChatMessage>& messages,
                 static_cast<int>(visible_tokens) >= gen.max_visible_tokens;
             // Aunque se corte por presupuesto, el token DEBE entrar al KV:
             // si no, el usuario lo ve y la siguiente generación no.
+            // Quien siga esta respuesta reenvía el prompt con todo lo dicho, y el motor
+            // vuelve un token atrás para tener de qué muestrear: con capas lineales eso
+            // solo cuesta un token si hay copia del estado justo antes del último.
+            if (tope_visible || generated >= static_cast<uint32_t>(hard_cap)) s.snapshot(true);
             next = s.forward_one(next, stream);
             if (tope_visible) { *reason = FinishReason::MaxTokens; break; }
         }
