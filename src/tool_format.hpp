@@ -20,9 +20,10 @@ struct ToolFormat {
     // Las marcas que encierran la llamada. Son tokens del modelo.
     std::string call_open;
     std::string call_close;
-    // Las que encierran la respuesta de la herramienta, si son tokens del
-    // modelo; vacías si no. Un modelo que escribe `response_open` justo tras
-    // la llamada (Gemma 4) se corta con ella como token de parada.
+    // Las que encierran la respuesta de la herramienta, si la plantilla las
+    // escribe y son tokens del modelo; vacías si no. Un modelo que escribe
+    // `response_open` justo tras la llamada (Gemma 4) se corta con ella como
+    // token de parada.
     std::string response_open;
     std::string response_close;
 };

@@ -15,7 +15,7 @@ ToolFormat detect_tool_format(const std::string& chat_template,
         format.syntax = "gemma4";
         format.call_open = "<|tool_call>";
         format.call_close = "<tool_call|>";
-        if (tokens("<|tool_response>", "<tool_response|>")) {
+        if (mentions("<|tool_response>") && tokens("<|tool_response>", "<tool_response|>")) {
             format.response_open = "<|tool_response>";
             format.response_close = "<tool_response|>";
         }
@@ -32,7 +32,8 @@ ToolFormat detect_tool_format(const std::string& chat_template,
             return format;
         format.call_open = "<tool_call>";
         format.call_close = "</tool_call>";
-        if (tokens("<tool_response>", "</tool_response>")) {
+        // El Qwen4 tiene los tokens pero escribe los resultados como un turno `tool`.
+        if (mentions("<tool_response>") && tokens("<tool_response>", "</tool_response>")) {
             format.response_open = "<tool_response>";
             format.response_close = "</tool_response>";
         }

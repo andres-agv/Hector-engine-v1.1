@@ -57,6 +57,12 @@ int main() {
     f = detect(kQwenXml, {"<tool_call>", "</tool_call>"});
     require(f.syntax == "qwen_xml" && f.response_open.empty() && f.response_close.empty(),
             "response marks that are not tokens");
+    // Ni si son tokens que la plantilla no escribe: el Qwen4 los tiene en el vocabulario y
+    // pone los resultados en un turno `tool`.
+    f = detect("{%- if tools %}{{- '<tool_call>\\n<function=' + name + '>' }}{{- '</tool_call>' }}{%- endif %}"
+               "{{- '<|im_start|>tool\\n' + content }}", kQwenTokens);
+    require(f.syntax == "qwen_xml" && f.response_open.empty() && f.response_close.empty(),
+            "response tokens the template never writes");
 
     // Sin tokens de llamada, o sin una plantilla que reciba herramientas, nada.
     require(detect(kGemma4, {}).syntax.empty(), "gemma4 template without its tokens");
