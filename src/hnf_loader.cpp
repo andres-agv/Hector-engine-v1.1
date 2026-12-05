@@ -94,7 +94,7 @@ bool HnfLoader::open(const std::string& path) {
         load_tokenizer();
         return true;
     }
-    last_error_ = "no es un HNFv10: un HNFv9 se pasa con `hnf10 migrate` (helios_convert_v10)";
+    last_error_ = "no es un HNFv10: un HNFv9 se pasa con `hnf10 migrate` (Hector-convert-v10)";
     std::cerr << "HnfLoader: " << last_error_ << std::endl;
     close();
     return false;
@@ -788,7 +788,7 @@ bool HnfLoader::load(const std::string& path, Engine& engine) {
     std::ifstream f(path, std::ios::binary);
     if (!f.is_open()) { file_path_.clear(); return false; }
     if (!hnf10::is_hnf10(f)) {
-        last_error_ = "no es un HNFv10: un HNFv9 se pasa con `hnf10 migrate` (helios_convert_v10)";
+        last_error_ = "no es un HNFv10: un HNFv9 se pasa con `hnf10 migrate` (Hector-convert-v10)";
         file_path_.clear();
         return false;
     }
@@ -906,7 +906,7 @@ bool HnfLoader::load_metadata(const std::string& path) {
     std::ifstream f(path, std::ios::binary);
     if (!f.is_open()) { file_path_.clear(); return false; }
     if (!hnf10::is_hnf10(f)) {
-        last_error_ = "no es un HNFv10: un HNFv9 se pasa con `hnf10 migrate` (helios_convert_v10)";
+        last_error_ = "no es un HNFv10: un HNFv9 se pasa con `hnf10 migrate` (Hector-convert-v10)";
         file_path_.clear();
         return false;
     }

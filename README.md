@@ -24,7 +24,7 @@ build/helios_server --model /ruta/modelo.hnf
 ```
 
 Y abrir `http://localhost:8080`. Hace falta un `.hnf`: Héctor no lee GGUF ni
-safetensors; los convierte `helios_convert_v10`, que es otro proyecto.
+safetensors; los convierte [Hector-convert-v10](https://github.com/andres-agv/Hector-convert-v10), que es otro proyecto.
 
 ## Qué funciona
 
@@ -287,7 +287,7 @@ HQ62K. Las formas y bytes reales están en [dtype.cpp](src/dtype.cpp); el nombre
 no indica el tamaño completo del HNF ni todos sus metadatos. HQ62K está
 descartado desde el 2026-11-02 y solo se lee en HNF antiguos, como tabla de
 embeddings. Lo sustituye HQ8K, que es la parte densa del 26B MoE. HQ42K/HQ52K se
-usan en el 12B probado. Qué formatos valen: `helios_convert_v10/docs/HQS_FORMATOS.md`.
+usan en el 12B probado. Qué formatos valen: `docs/HQS_FORMATOS.md` del conversor.
 El conversor produce los pesos; Héctor los consume.
 
 El prefill cuantizado puede descuantizar a FP16 y usar cuBLAS; no todas las

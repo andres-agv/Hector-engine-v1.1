@@ -400,7 +400,7 @@ target_link_libraries(inspect_hnf PRIVATE helios-engine)
 add_executable(helios_model_probe tools/hnf/helios_model_probe.cpp)
 target_link_libraries(helios_model_probe PRIVATE helios-engine)
 
-# Lector HNFv10 con ficheros del escritor de Rust (helios_convert_v10, `hnf10 fixtures`).
+# Lector HNFv10 con ficheros del escritor de Rust (Hector-convert-v10, `hnf10 fixtures`).
 add_executable(test_hnf10 tests/test_hnf10.cpp)
 target_link_libraries(test_hnf10 PRIVATE helios-engine)
 

@@ -1,5 +1,5 @@
 // Escritor HNFv10 mínimo para las pruebas del motor: mismo formato que el escritor de Rust
-// (helios_convert_v10, src/file.rs y src/metadata.rs), para fabricar en la prueba ficheros con
+// (Hector-convert-v10, src/file.rs y src/metadata.rs), para fabricar en la prueba ficheros con
 // hints binarios hechos a medida. Solo cabecera A (secuencia 1, completa), sin procedencia ni
 // fórmulas de memoria.
 #pragma once

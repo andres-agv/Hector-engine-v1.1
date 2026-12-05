@@ -81,7 +81,7 @@ ctest --test-dir build --output-on-failure -j 1
   (tabla `STRINGS`).
 - **La página es una herramienta de pruebas**: sirve para cargar, medir y testear.
   Sin rediseños ni pulido por iniciativa propia.
-- **El conversor es una herramienta aparte**: no se integra en la página.
+- **El conversor es una herramienta aparte** (`../Hector-convert-v10`, en Rust): no se integra en la página.
 - **La plantilla sale del HNF**: `helios_runtime` anuncia `chat_template_bytes` en
   `ready` y devuelve la plantilla Jinja del HNF con la petición `chat_template`
   (2026-12-04). El motor no la interpreta. `ready` anuncia también `bos_token` y
@@ -142,7 +142,7 @@ ctest --test-dir build --output-on-failure -j 1
   `Model::load` (pruebas que usan `HnfLoader` a pelo) no tienen esta comprobación.
 - **Lo que describe al modelo va en el HNF** (decidido el 2026-12-04): el motor lo
   lee y lo cuenta, no lo lleva escrito. Aplicado a los modelos ChatML el 2026-12-05:
-  el conversor (rama `qwen4`) guarda las marcas del chat como propiedades `chat_*`
+  el conversor (Hector-convert-v10) guarda las marcas del chat como propiedades `chat_*`
   (turno, pensamiento, cómo empieza la respuesta con y sin presupuesto, y el `system`
   de esfuerzo del Qwen4; tabla en `docs/HNFV10.md` del conversor) tras comprobar que
   la plantilla las escribe, y `encode` las lee, con las de la familia Qwen3.5 si el
@@ -154,7 +154,8 @@ ctest --test-dir build --output-on-failure -j 1
   `encoding_qwen4.py`, QSA y banco contra el 3.6. Hecho el primero:
   - lo propio del modelo está en `src/graph_qwen4.cpp` y `kernels/hyper_conn.cu`;
     el estado de la PLE va en `LinearState`;
-  - el conversor está en la rama `qwen4` del worktree `../helios_convert_v10-qwen35`;
+  - el conversor es `../Hector-convert-v10` (andres-agv, historial nuevo desde el
+    2026-12-05; el viejo `helios_convert_v10` de andresgv-beep ya no se trabaja);
   - `tools/qwen4/qwen4_sintetico.py` y `qwen4_ref.py` usan transformers main en el
     entorno `~/.local/share/hector-ref` del equipo Linux.
   Comprobado contra la referencia capa a capa, en prefill y token a token, y con

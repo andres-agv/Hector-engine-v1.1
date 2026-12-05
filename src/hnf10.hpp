@@ -1,4 +1,4 @@
-// HNFv10: lector del contenedor (helios_convert_v10/docs/HNFV10.md).
+// HNFv10: lector del contenedor (Hector-convert-v10/docs/HNFV10.md).
 //
 // Comprueba siempre lo barato: CRC de las dos cabeceras, xxh3-128 de los metadatos, estado
 // «en curso», estructura (payloads y tensores dentro de su sitio, sin solapes) y el hash

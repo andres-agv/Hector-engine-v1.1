@@ -1,5 +1,5 @@
 // Lector HNFv10 (src/hnf10.cpp) con ficheros escritos por el escritor de Rust
-// (helios_convert_v10, `hnf10 fixtures`): mismo formato visto desde los dos lados.
+// (Hector-convert-v10, `hnf10 fixtures`): mismo formato visto desde los dos lados.
 // uso: test_hnf10 tests/data/hnf10
 #include "hnf10.hpp"
 
