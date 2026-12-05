@@ -989,9 +989,24 @@ std::shared_ptr<Model> Model::load(const Config& config, std::string* error) {
             const ExpertMemoryNeeds needs = expert_memory_needs(s.loader, slots, experts, top_k);
             const uint64_t available = host_ram_available();
             const uint64_t margin = host_ram_margin();
+            // En Windows, además, lo anclado no puede pasar de la memoria compartida que el
+            // sistema deja ver a la tarjeta. Con varias, la más pequeña.
+            uint64_t shared_budget = 0;
+            int devices = 0;
+            if (cudaGetDeviceCount(&devices) == cudaSuccess) {
+                for (int d = 0; d < devices; ++d) {
+                    cudaDeviceProp prop{};
+                    if (cudaGetDeviceProperties(&prop, d) != cudaSuccess) continue;
+                    const uint64_t b = platform::gpu_shared_budget_bytes(
+                        reinterpret_cast<const unsigned char*>(prop.luid));
+                    if (b && (!shared_budget || b < shared_budget)) shared_budget = b;
+                }
+            }
+            (void)cudaGetLastError();
+            const uint64_t pin_limit = host_pin_limit(shared_budget);
             if (slots && needs.full) {
                 const ExpertMemoryChoice choice = choose_expert_memory(
-                    needs, available, host_ram_total(), margin, expert_memory_request());
+                    needs, available, host_ram_total(), margin, expert_memory_request(), pin_limit);
                 if (!choice.ok) {
                     *error = choice.error;
                     return nullptr;
@@ -1001,7 +1016,14 @@ std::shared_ptr<Model> Model::load(const Config& config, std::string* error) {
                 std::cerr << "[modelo] expertos fuera de VRAM: " << expert_memory_name(choice.mode) << ", "
                           << (choice.pinned >> 20) << " MiB anclados (copia completa " << (needs.full >> 20)
                           << ", reserva " << (needs.reserve >> 20) << "; disponibles " << (available >> 20)
-                          << ", margen " << (margin >> 20) << ")" << std::endl;
+                          << ", margen " << (margin >> 20);
+                if (pin_limit) std::cerr << ", anclable " << (pin_limit >> 20);
+                std::cerr << ")" << std::endl;
+            } else if (pin_limit && needs.base > pin_limit) {
+                *error = "el sistema no deja anclar tanto: este modelo deja " + std::to_string(needs.base >> 20) +
+                         " MiB en RAM anclada y la tarjeta solo puede ver " + std::to_string(pin_limit >> 20) +
+                         " MiB de memoria compartida";
+                return nullptr;
             } else if (!host_ram_fits(needs.base)) {
                 *error = "no hay RAM suficiente: este modelo deja " + std::to_string(needs.base >> 20) +
                          " MiB en RAM anclada y hay " + std::to_string(available >> 20) +

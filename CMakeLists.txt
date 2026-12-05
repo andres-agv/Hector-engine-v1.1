@@ -238,6 +238,10 @@ target_link_libraries(helios-engine PUBLIC
     CUDA::cublas
     ${XXHASH_LIBRARY}
 )
+if(WIN32)
+    # platform.cpp: presupuesto de memoria compartida de la GPU (gpu_shared_budget_bytes).
+    target_link_libraries(helios-engine PUBLIC dxgi)
+endif()
 if(ZLIB_FOUND)
     target_link_libraries(helios-engine PUBLIC ZLIB::ZLIB)
 else()
