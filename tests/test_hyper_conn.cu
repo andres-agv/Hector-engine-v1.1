@@ -182,6 +182,20 @@ void ngrams() {
     std::vector<double> want(size_t(L) * 16 * row);
     for (size_t i = 0; i < want.size(); ++i) want[i] = table[size_t(kIds[i / (16 * row)][(i / row) % 16]) * row + i % row];
     close(dout.get(), want, "ple_lookup FP16");
+    // La misma tabla en la RAM del proceso, como cuando la GPU no puede leer el fichero
+    // mapeado: la CPU copia las filas y el resultado es idéntico.
+    PleStaging staging;
+    const auto same_from_host = [&](const void* host_table, size_t table_rows, PleTableFormat format, const int32_t* ids,
+                                    size_t count, int width, const std::vector<half>& gpu, const std::string& what) {
+        Device<half> host_out(count);
+        staging.lookup(host_table, table_rows, format, ids, host_out.p, count, width, nullptr);
+        const std::vector<half> got = host_out.get();
+        require(got.size() == gpu.size() && std::memcmp(got.data(), gpu.data(), got.size() * sizeof(half)) == 0,
+                what + ": la tabla leída por la CPU no da lo mismo que la de la GPU");
+    };
+    const std::vector<half> host_fp16 = dtable.get();
+    same_from_host(host_fp16.data(), 16800, PleTableFormat::FP16, dids.p, size_t(L) * 16 * row, row, dout.get(),
+                   "ple_lookup FP16");
 
     // Por bloques de 32, con bytes al azar: Q8_0 (d y 32 i8) e IQ4_NL (d y 16 bytes de nibbles).
     const float kValues[16] = {-127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113};
@@ -211,8 +225,33 @@ void ngrams() {
         launch_ple_lookup(dq.p, format, dids.p, dqout.p, size_t(L) * 16 * qrow, qrow, nullptr);
         std::vector<double> qwant(size_t(L) * 16 * qrow);
         for (size_t i = 0; i < qwant.size(); ++i) qwant[i] = values[size_t(kIds[i / (16 * qrow)][(i / qrow) % 16]) * qrow + i % qrow];
-        close(dqout.get(), qwant, format == PleTableFormat::Q8 ? "ple_lookup q8_b32" : "ple_lookup iq4nl_b32");
+        const std::string what = format == PleTableFormat::Q8 ? "ple_lookup q8_b32" : "ple_lookup iq4nl_b32";
+        close(dqout.get(), qwant, what);
+        same_from_host(raw.data(), rows, format, dids.p, size_t(L) * 16 * qrow, qrow, dqout.get(), what);
+        // Muchas filas al azar (un prefill largo): la copia va en varios hilos.
+        std::uniform_int_distribution<int32_t> pick(0, int32_t(rows) - 1);
+        std::vector<int32_t> many(6000);
+        for (auto& id : many) id = pick(rng);
+        Device<int32_t> dmany(many.size());
+        dmany.put(many);
+        Device<half> dmany_out(many.size() * qrow);
+        launch_ple_lookup(dq.p, format, dmany.p, dmany_out.p, many.size() * qrow, qrow, nullptr);
+        same_from_host(raw.data(), rows, format, dmany.p, many.size() * qrow, qrow, dmany_out.get(), what + " (6000 filas)");
     }
+    // Un id fuera de la tabla se para en la CPU en vez de leer fuera del mapeo.
+    Device<int32_t> bad(1);
+    bad.put({int32_t(16800)});
+    Device<half> bad_out(row);
+    bool refused = false;
+    try {
+        staging.lookup(host_fp16.data(), 16800, PleTableFormat::FP16, bad.p, bad_out.p, row, row, nullptr);
+    } catch (const std::runtime_error&) {
+        refused = true;
+    }
+    require(refused, "ple_lookup desde la CPU: un id fuera de la tabla no se detuvo");
+    require(staging.calls() == 5 && staging.rows() == size_t(L) * 16 * 3 + 12000,
+            "ple_lookup desde la CPU: cuentas " + std::to_string(staging.calls()) + " " + std::to_string(staging.rows()));
+    std::cout << "  ple_lookup desde la CPU: idéntico en FP16, q8_b32 e iq4nl_b32" << std::endl;
 }
 
 void ple_gate(std::mt19937& rng) {

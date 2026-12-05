@@ -70,17 +70,23 @@ void Engine::execute(const CommandBuffer& commands) {
 // La referencia MoE sincroniza y lee indices en la CPU: capturarla dejaria un
 // grafo con los expertos del primer token para siempre. Con la caché de expertos en
 // modo mapeo, el decode MoE también espera a la CPU en cada capa (expert_cache.hpp).
-static bool has_host_synchronized_op(const CommandBuffer& commands) {
+static bool has_host_synchronized_op(const CommandBuffer& commands, TensorRegistry& tensors) {
     const bool fetching = kernels::moe_fetch_any();
+    const OpTypeID ple_lookup = OpTypeRegistry::instance().get_id("ple_lookup");
     for (const auto& cmd : commands.commands()) {
         if (cmd.op == op::MOE_EXPERTS()) return true;
         if (fetching && cmd.op == op::MOE_EXPERTS_DECODE()) return true;
+        // La tabla de n-gramas leída por la CPU (kernels::PleStaging) espera a los ids.
+        if (cmd.op == ple_lookup && !cmd.inputs.empty()) {
+            const TensorInfo* table = tensors.get(cmd.inputs[0]);
+            if (table && table->host_only) return true;
+        }
     }
     return false;
 }
 
 void Engine::execute_graphed(const CommandBuffer& commands) {
-    if (has_host_synchronized_op(commands)) {
+    if (has_host_synchronized_op(commands, tensors_)) {
         execute(commands);
         return;
     }
@@ -168,7 +174,7 @@ void Engine::update_device_cache_pos(int32_t cache_pos, int32_t seq_len) {
 // ============================================================================
 
 void Engine::execute_graph_replay(const CommandBuffer& commands, uint32_t slot_index) {
-    if (has_host_synchronized_op(commands)) {
+    if (has_host_synchronized_op(commands, tensors_)) {
         execute(commands);
         return;
     }

@@ -33,6 +33,7 @@ struct TensorInfo {
     bool owns_memory = false;   // If true, registry releases allocation_ptr/ptr
     bool host_mapped = false;   // Owned allocation came from cudaHostAlloc
     bool file_mapped = false;   // Owned allocation came from mmap(MAP_PRIVATE)
+    bool host_only = false;     // ptr es de la CPU (un mapeo que la GPU no puede leer)
     void* allocation_ptr = nullptr; // Original host/device allocation handle
     size_t allocation_size = 0; // Full owned allocation/mapping when it differs
     

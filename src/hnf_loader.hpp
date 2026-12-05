@@ -718,12 +718,25 @@ public:
                detail::embedding_is_lookup_only(entry, tensors_);
     }
     // La tabla de n-gramas del Qwen4 (unos 160 millones de filas de 128 en el 35B): de cada
-    // token se leen 16 filas, así que nunca sube a la VRAM. Va mapeada del fichero si la GPU
-    // lee memoria paginable (las páginas se leen al consultarlas) y, si no, en RAM anclada.
+    // token se leen 16 filas, así que nunca sube a la VRAM. Va mapeada del fichero: si la GPU
+    // lee memoria paginable (Linux con HMM) la lee el kernel; si no (Windows), la CPU copia
+    // las filas de cada llamada a un búfer anclado pequeño (kernels::PleStaging). Con
+    // HELIOS_PLE_TABLA=anclada va entera a RAM anclada donde no hay HMM, como antes: sin
+    // esperas, pero anclar 11 GB no entra en el tope de memoria compartida de Windows con
+    // 32 GB. HELIOS_PLE_TABLA=cpu fuerza la copia por la CPU también con HMM (para probarla).
     static bool is_ngram_table(const TensorEntry& entry) {
         static constexpr char kSuffix[] = ".ple.ngram_table.weight";
         constexpr size_t n = sizeof(kSuffix) - 1;
         return entry.name.size() >= n && entry.name.compare(entry.name.size() - n, n, kSuffix) == 0;
+    }
+    enum class NgramTable { Auto, Pinned, Cpu };
+    static NgramTable ngram_table_mode() {
+        const char* value = getenv("HELIOS_PLE_TABLA");
+        if (!value) return NgramTable::Auto;
+        const std::string mode(value);
+        if (mode == "anclada") return NgramTable::Pinned;
+        if (mode == "cpu") return NgramTable::Cpu;
+        return NgramTable::Auto;
     }
     // Un tensor de expertos de un MoE que va con caché de expertos.
     bool is_cached_expert(const TensorEntry& entry) const {

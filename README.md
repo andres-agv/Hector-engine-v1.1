@@ -36,7 +36,8 @@ safetensors; los convierte [Hector-convert-v10](https://github.com/andres-agv/He
   comprobadas capa a capa contra transformers en un modelo sintético pequeño y en
   el 35B-A3B (`tools/qwen4/`). El 35B carga en dos GPUs de 11 y 12 GB y conversa;
   su tabla de n-gramas (160 millones de filas) se lee del HNF mapeado, en IQ4_NL o
-  Q8_0 por bloques de 32. Falta la atención dispersa (QSA), sin la que solo
+  Q8_0 por bloques de 32. En Windows, donde la GPU no lee ese mapeo, la CPU copia las
+  filas de cada token a un búfer pequeño en vez de anclar los 11 GB de la tabla. Falta la atención dispersa (QSA), sin la que solo
   coincide con la referencia hasta unos 2.000 tokens de contexto.
 - **Visión.** Gemma 4 con torre (E2B/E4B y 26B). Por `helios_runtime` un turno
   admite varias imágenes y las ya procesadas se reaprovechan del KV (comprobado

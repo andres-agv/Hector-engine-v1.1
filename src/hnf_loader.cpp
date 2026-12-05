@@ -1628,6 +1628,7 @@ bool HnfLoader::load_tensor(std::ifstream& f, const TensorEntry& entry,
     void* allocation_ptr = nullptr;
     size_t allocation_size = 0;
     bool file_mapped = false;
+    bool host_only = false;
     cudaError_t err = cudaSuccess;
 
     // Linux HMM permite que un kernel CUDA lea directamente un mmap pageable.
@@ -1642,7 +1643,7 @@ bool HnfLoader::load_tensor(std::ifstream& f, const TensorEntry& entry,
             cudaDeviceGetAttribute(&pageable, cudaDevAttrPageableMemoryAccess,
                                    device);
         }
-        if (pageable) {
+        if (pageable && !(map_table && ngram_table_mode() == NgramTable::Cpu)) {
             const platform::Mapping mapping = platform::map_file_readonly(
                 file_path_, entry.offset, static_cast<size_t>(entry.size));
             if (mapping) {
@@ -1654,6 +1655,22 @@ bool HnfLoader::load_tensor(std::ifstream& f, const TensorEntry& entry,
                 std::cout << "  [MMAP] " << entry.name << " ("
                           << entry.size / (1024 * 1024)
                           << " MB, paginas bajo demanda)" << std::endl;
+            }
+        }
+        if (!file_mapped && map_table && ngram_table_mode() != NgramTable::Pinned) {
+            // La GPU no lee el mapeo: la CPU copia las filas de cada llamada (PleStaging).
+            const platform::Mapping mapping = platform::map_file_readonly(
+                file_path_, entry.offset, static_cast<size_t>(entry.size));
+            if (mapping) {
+                platform::advise(mapping.base, mapping.size, platform::Advice::Random);
+                allocation_ptr = mapping.base;
+                allocation_size = mapping.size;
+                d_ptr = mapping.data;
+                file_mapped = true;
+                host_only = true;
+                std::cout << "  [MMAP] " << entry.name << " ("
+                          << entry.size / (1024 * 1024)
+                          << " MB, filas copiadas por la CPU)" << std::endl;
             }
         }
         if (!file_mapped) {
@@ -1754,6 +1771,7 @@ bool HnfLoader::load_tensor(std::ifstream& f, const TensorEntry& entry,
     info.owns_memory = true;
     info.host_mapped = to_host && !file_mapped;
     info.file_mapped = file_mapped;
+    info.host_only = host_only;
     info.allocation_ptr = allocation_ptr;
     info.allocation_size = allocation_size;
     

@@ -809,8 +809,33 @@ void launch_ple_ngram(const int32_t* tokens, float* hist, const int32_t* params,
 // out [count/row, row] <- las filas ids de `table` (puede estar en RAM o en un fichero
 // mapeado), en FP16 o por bloques de 32: Q8_0 (q8_b32) o IQ4_NL (iq4nl_b32).
 enum class PleTableFormat { FP16 = 0, Q8 = 1, IQ4NL = 2 };
+// Con `ids` nulo, la fila i/row de `table` (las filas ya vienen en orden).
 void launch_ple_lookup(const void* table, PleTableFormat format, const int32_t* ids, half* out, size_t count,
                        int row, cudaStream_t stream);
+// Bytes de una fila de `row` pesos en ese formato.
+size_t ple_row_bytes(PleTableFormat format, int row);
+// La tabla en un fichero mapeado que la GPU no puede leer (Windows: ni HMM ni anclarla
+// entera, que son 11 GB en el Qwen4 35B). Se esperan los ids, la CPU copia sus filas en
+// orden a un búfer anclado pequeño y el kernel las lee de ahí. Sincroniza el stream: no
+// cabe en un CUDA Graph.
+class PleStaging {
+public:
+    PleStaging() = default;
+    PleStaging(const PleStaging&) = delete;
+    PleStaging& operator=(const PleStaging&) = delete;
+    ~PleStaging();
+    void lookup(const void* table, size_t table_rows, PleTableFormat format, const int32_t* ids, half* out,
+                size_t count, int row, cudaStream_t stream);
+    size_t calls() const { return calls_; }
+    size_t rows() const { return rows_; }
+    double seconds() const { return seconds_; }
+private:
+    int32_t* ids_ = nullptr;
+    uint8_t* rows_buffer_ = nullptr;
+    size_t ids_capacity_ = 0, rows_capacity_ = 0;
+    size_t calls_ = 0, rows_ = 0;
+    double seconds_ = 0;
+};
 // out [rows, n, D] <- sigmoide(g) · v por corriente, con g = raíz con signo de (kn · qn) / √D.
 void launch_ple_gate(const half* kn, const half* qn, const half* v, half* out, size_t rows, int n, int D,
                      cudaStream_t stream);

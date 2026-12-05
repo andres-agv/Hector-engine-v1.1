@@ -24,11 +24,18 @@
 // de transformers (Qwen4MoeTextNGramEmbedding y Qwen4MoeTextPLELayer).
 
 #include "kernels.hpp"
+#include "../src/platform.hpp"
 #include <cuda_fp16.h>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
+#include <cstring>
 #include <stdexcept>
 #include <string>
+#include <thread>
+#include <type_traits>
+#include <vector>
 
 namespace helios {
 namespace kernels {
@@ -156,7 +163,7 @@ __global__ void ple_lookup_kernel(const void* __restrict__ table, const int32_t*
                                   half* __restrict__ out, size_t count, int row, int format) {
     const size_t i = size_t(blockIdx.x) * BLOCK + threadIdx.x;
     if (i >= count) return;
-    const size_t at = size_t(ids[i / row]) * row + i % row;
+    const size_t at = size_t(ids ? ids[i / row] : int32_t(i / row)) * row + i % row;
     if (format == 0) { out[i] = static_cast<const half*>(table)[at]; return; }
     const int j = int(at % 32);
     const uint8_t* block = static_cast<const uint8_t*>(table) + (at / 32) * (format == 1 ? 34 : 18);
@@ -236,6 +243,74 @@ void launch_ple_lookup(const void* table, PleTableFormat format, const int32_t* 
     }
     ple_lookup_kernel<<<grid(count), BLOCK, 0, stream>>>(table, ids, out, count, row, int(format));
     check("ple_lookup");
+}
+
+size_t ple_row_bytes(PleTableFormat format, int row) {
+    if (format == PleTableFormat::FP16) return size_t(row) * 2;
+    return size_t(row / 32) * (format == PleTableFormat::Q8 ? 34 : 18);
+}
+
+PleStaging::~PleStaging() {
+    if (ids_) cudaFreeHost(ids_);
+    if (rows_buffer_) cudaFreeHost(rows_buffer_);
+    if (calls_) {
+        std::fprintf(stderr, "[ple] tabla desde el fichero: %zu llamadas, %zu filas, %.1f ms\n", calls_, rows_,
+                     seconds_ * 1e3);
+    }
+}
+
+void PleStaging::lookup(const void* table, size_t table_rows, PleTableFormat format, const int32_t* ids, half* out,
+                        size_t count, int row, cudaStream_t stream) {
+    if (row <= 0 || count % row != 0) throw std::invalid_argument("ple_lookup: dimensiones inválidas");
+    const auto start = std::chrono::steady_clock::now();
+    const size_t n = count / row, bytes = ple_row_bytes(format, row);
+    const auto grow = [](auto*& buffer, size_t& capacity, size_t need) {
+        if (need <= capacity) return;
+        if (buffer) cudaFreeHost(buffer);
+        buffer = nullptr;
+        capacity = 0;
+        void* p = nullptr;
+        if (cudaHostAlloc(&p, need, cudaHostAllocMapped | cudaHostAllocPortable) != cudaSuccess) {
+            cudaGetLastError();
+            throw std::runtime_error("ple_lookup: no pude anclar el búfer de las filas");
+        }
+        buffer = static_cast<std::remove_reference_t<decltype(buffer)>>(p);
+        capacity = need;
+    };
+    grow(ids_, ids_capacity_, n * sizeof(int32_t));
+    grow(rows_buffer_, rows_capacity_, n * bytes);
+    // Esperar a los ids también espera a que el kernel anterior haya leído el búfer.
+    if (cudaMemcpyAsync(ids_, ids, n * sizeof(int32_t), cudaMemcpyDeviceToHost, stream) != cudaSuccess ||
+        cudaStreamSynchronize(stream) != cudaSuccess) {
+        throw std::runtime_error(std::string("ple_lookup: ") + cudaGetErrorString(cudaGetLastError()));
+    }
+    const uint8_t* from = static_cast<const uint8_t*>(table);
+    // Las filas que no están en la caché de disco, pedidas todas a la vez.
+    std::vector<platform::Range> ranges(n);
+    for (size_t k = 0; k < n; ++k) {
+        if (ids_[k] < 0 || size_t(ids_[k]) >= table_rows) throw std::runtime_error("ple_lookup: id fuera de la tabla");
+        ranges[k] = {from + size_t(ids_[k]) * bytes, bytes};
+    }
+    platform::prefetch(ranges);
+    const auto copy = [&](size_t first, size_t step) {
+        for (size_t k = first; k < n; k += step) std::memcpy(rows_buffer_ + k * bytes, ranges[k].address, bytes);
+    };
+    const size_t threads = n >= 4096 ? 4 : 1;
+    if (threads == 1) {
+        copy(0, 1);
+    } else {
+        std::vector<std::thread> pool;
+        for (size_t t = 0; t < threads; ++t) pool.emplace_back(copy, t, threads);
+        for (auto& t : pool) t.join();
+    }
+    void* device = nullptr;
+    if (cudaHostGetDevicePointer(&device, rows_buffer_, 0) != cudaSuccess) {
+        throw std::runtime_error("ple_lookup: el búfer de las filas no tiene puntero de GPU");
+    }
+    launch_ple_lookup(device, format, nullptr, out, count, row, stream);
+    ++calls_;
+    rows_ += n;
+    seconds_ += std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
 }
 
 void launch_ple_gate(const half* kn, const half* qn, const half* v, half* out, size_t rows, int n, int D,

@@ -11,6 +11,7 @@
 #include <stdexcept>
 #include <cmath>
 #include <limits>
+#include <memory>
 
 namespace helios {
 namespace kernels {
@@ -1478,7 +1479,9 @@ void register_qwen4_kernels(Engine& engine) {
                          static_cast<const int32_t*>(params->ptr), static_cast<int32_t*>(ids->ptr),
                          static_cast<int>(cmd.get<uint32_t>("seq_len", 1)), ctx.stream);
     });
-    engine.register_kernel(id("ple_lookup"), [](ExecContext& ctx, const Command&) {
+    // Una por motor: el búfer de las filas cuando la tabla está en un fichero que la GPU no lee.
+    auto staging = std::make_shared<PleStaging>();
+    engine.register_kernel(id("ple_lookup"), [staging](ExecContext& ctx, const Command&) {
         TensorInfo* table = ctx.in(0); TensorInfo* ids = ctx.in(1); TensorInfo* out = ctx.output;
         if (!table || !ids || !out || table->shape.size() != 2) throw std::runtime_error("PLE_LOOKUP: missing tensors");
         PleTableFormat format;
@@ -1486,6 +1489,11 @@ void register_qwen4_kernels(Engine& engine) {
         else if (table->dtype == dtype::Q8B32()) format = PleTableFormat::Q8;
         else if (table->dtype == dtype::IQ4NLB32()) format = PleTableFormat::IQ4NL;
         else throw std::runtime_error("PLE_LOOKUP: the table must be fp16, q8_b32 or iq4nl_b32");
+        if (table->host_only) {
+            staging->lookup(table->ptr, table->shape[0], format, static_cast<const int32_t*>(ids->ptr), as_fp16(out),
+                            out->numel(), static_cast<int>(table->shape[1]), ctx.stream);
+            return;
+        }
         launch_ple_lookup(table->ptr, format, static_cast<const int32_t*>(ids->ptr), as_fp16(out), out->numel(),
                           static_cast<int>(table->shape[1]), ctx.stream);
     });

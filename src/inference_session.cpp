@@ -908,8 +908,10 @@ static ExpertMemoryNeeds expert_memory_needs(const HnfLoader& loader, uint32_t s
                 uint64_t& ring = tensor.name.find("gate_up") != std::string::npos ? ring_gate_up : ring_down;
                 ring = std::max<uint64_t>(ring, tensor.size / experts * (experts - slots));
             }
-        } else if (!(HnfLoader::is_ngram_table(tensor) ? needs.can_map : embed_mapped)) {
-            // La tabla de n-gramas se mapea siempre que se pueda; las de embeddings, con HELIOS_EMBED_MMAP.
+        } else if (!(HnfLoader::is_ngram_table(tensor) ? needs.can_map || HnfLoader::ngram_table_mode() != HnfLoader::NgramTable::Pinned
+                                                       : embed_mapped)) {
+            // La tabla de n-gramas va mapeada salvo con HELIOS_PLE_TABLA=anclada; las de embeddings,
+            // con HELIOS_EMBED_MMAP.
             base += tensor.size;
             base_largest = std::max<uint64_t>(base_largest, tensor.size);
         }

@@ -197,8 +197,12 @@ ctest --test-dir build --output-on-failure -j 1
   HNF en `../helios_convert_v10/output/qwen4-35b-a3b-sh8-iq4nl-vision.v10.hnf`
   (`--escalones todo=hq8k,head=hq44,experts=hq44,ple=iq4nl --vision`, 34,7 GB, 33 min).
   - La tabla de n-gramas se llama `ple.ngram_table`, va en `iq4nl_b32` o `q8_b32`
-    (formatos de bloques de 32, como los GGUF) y el cargador la mapea del fichero
-    si la GPU lee memoria paginable; si no, a RAM anclada.
+    (formatos de bloques de 32, como los GGUF) y el cargador la mapea del fichero.
+    Si la GPU lee memoria paginable (Linux con HMM), la lee el kernel. Si no (Windows),
+    `kernels::PleStaging` espera a los ids, copia sus filas con la CPU a un búfer anclado
+    pequeño y el kernel lee de ahí (2026-12-05). Ese paso sincroniza, así que el decode va
+    sin CUDA Graph (`has_host_synchronized_op`). `HELIOS_PLE_TABLA=anclada` la ancla entera
+    como antes; `=cpu` fuerza la copia por la CPU también con HMM, para compararla.
   - La referencia del grande es `tools/qwen4/qwen4_ref_grande.py` (una capa cada vez,
     filas de la tabla sueltas). `qwen35_dump` lo carga con
     `HELIOS_EXPERTOS_GESTIONADOS=1`; con `QWEN35_FORZAR=<volcado>` da el error de
