@@ -88,6 +88,38 @@ int main(int argc, char** argv) {
         require(!c.ok && c.error.find("paginable") != std::string::npos, "fichero forzado sin mapa: debía negarse");
         c = choose(qwen35b, 26 * GiB, -2);
         require(!c.ok && c.error.find("HELIOS_EXPERTOS_RAM") != std::string::npos, "valor desconocido sin error");
+        // El tope de Windows para lo anclado (memoria compartida de la GPU). Números del
+        // Qwen 3.6 35B en la RTX 5070 Laptop de 8 GB y 31,6 GiB (2026-12-05): la RAM daba
+        // para la reserva, pero cudaHostAlloc falló a los 14.394 MiB con 15.414 de
+        // presupuesto.
+        {
+            const uint64_t MiB = 1ull << 20;
+            ExpertMemoryNeeds laptop;
+            laptop.base = 1030 * MiB;
+            laptop.full = 18544 * MiB;
+            laptop.reserve = 14955 * MiB;
+            const uint64_t avail = 19007 * MiB, total = 32358 * MiB, margin = 2048 * MiB;
+            const uint64_t limit = host_pin_limit(15414 * MiB);
+            require(limit == (15414 - 256) * MiB, "el tope anclable no descuenta el margen");
+            c = choose_expert_memory(laptop, avail, total, margin, -1);
+            require(c.ok && c.mode == ExpertMemory::Reserva, "sin tope, la reserva cabía en la RAM");
+            c = choose_expert_memory(laptop, avail, total, margin, -1, limit);
+            require(!c.ok && c.error.find("memoria compartida") != std::string::npos,
+                    "con el tope de Windows debía negarse hablando de él: " + c.error);
+            c = choose_expert_memory(laptop, avail, total, margin, int(ExpertMemory::Reserva), limit);
+            require(!c.ok && c.error.find("memoria compartida") != std::string::npos,
+                    "reserva forzada por encima del tope: debía negarse hablando de él");
+            // Por debajo del tope no cambia nada, y la completa no se elige si no entra en él
+            // aunque la RAM sobre.
+            c = choose_expert_memory(laptop, 64000 * MiB, 64000 * MiB, margin, -1, 16000 * MiB);
+            require(c.ok && c.mode == ExpertMemory::Reserva, "la completa no entraba en el tope: tocaba la reserva");
+            c = choose_expert_memory(laptop, 64000 * MiB, 64000 * MiB, margin, -1);
+            require(c.ok && c.mode == ExpertMemory::Completa, "sin tope y con RAM de sobra, la completa");
+            require(host_pin_limit(0) == 0, "sin presupuesto conocido no hay tope");
+            platform::set_env("HELIOS_ANCLABLE_MB", "4096");
+            require(host_pin_limit(0) == 4096 * MiB, "no se respeta HELIOS_ANCLABLE_MB");
+            platform::unset_env("HELIOS_ANCLABLE_MB");
+        }
         // Las variables de entorno.
         platform::set_env("HELIOS_EXPERTOS_RAM", "reserva");
         require(expert_memory_request() == int(ExpertMemory::Reserva), "HELIOS_EXPERTOS_RAM=reserva no se lee");

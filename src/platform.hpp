@@ -57,6 +57,15 @@ uint64_t available_ram_bytes();
 // RAM física total del equipo (MemTotal en Linux). 0 si no se puede saber.
 uint64_t total_ram_bytes();
 
+// Memoria del sistema que la tarjeta con este LUID (`cudaDeviceProp::luid`, 8 bytes)
+// puede ver todavía, según el sistema. En Windows la RAM anclada con cudaHostAlloc
+// cuenta como «memoria compartida de GPU», que WDDM limita (en un equipo de 31,6 GiB,
+// 15.414 MiB de presupuesto para el proceso, sobre un tope de la mitad de la RAM):
+// pasado ese punto cudaHostAlloc falla aunque haya RAM libre. Devuelve el presupuesto
+// de DXGI (segmento no local) menos lo que el proceso ya usa. 0 si no hay tal límite
+// (Linux) o no se puede saber.
+uint64_t gpu_shared_budget_bytes(const unsigned char luid[8]);
+
 // Directorio personal ($HOME; en Windows %USERPROFILE%). Vacío si no hay.
 std::string home_dir();
 

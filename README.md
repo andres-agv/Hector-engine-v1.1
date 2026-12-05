@@ -224,6 +224,10 @@ Python; su lanzador está en `hexos-core/runtime/run-helios-native`.
   2048 por defecto). La RAM anclada no se puede paginar: pedir más de la que hay
   no da un error, deja el equipo sin memoria. Si no cabe, la carga falla con
   «no hay RAM suficiente» y dice cuánta hace falta.
+- En Windows, además, la RAM anclada cuenta como memoria compartida de la GPU,
+  que el sistema limita a la mitad de la RAM. El motor lee ese límite antes de
+  cargar y, si los expertos no entran, lo dice («el sistema no deja anclar
+  tanto»). `HELIOS_ANCLABLE_MB` lo sustituye para las pruebas.
 - **Un MoE que no cabe en VRAM** (caché de expertos) deja en RAM los expertos que
   no están en la tarjeta, y el motor elige dónde según la RAM que hay:
 

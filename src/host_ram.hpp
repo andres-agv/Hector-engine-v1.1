@@ -50,6 +50,19 @@ inline bool host_ram_fits(uint64_t bytes) {
     return available > margin && bytes <= available - margin;
 }
 
+// Lo que se puede anclar como mucho aunque haya RAM: en Windows, la memoria compartida
+// que el sistema deja ver a la tarjeta (platform::gpu_shared_budget_bytes), menos un
+// margen para lo que anclan después el contexto de CUDA, cuBLAS y los búferes de paso.
+// 0 es sin límite. HELIOS_ANCLABLE_MB lo sustituye (para las pruebas, también en Linux).
+constexpr uint64_t kPinBudgetMargin = 256ull << 20;
+
+inline uint64_t host_pin_limit(uint64_t shared_budget) {
+    const char* fake = std::getenv("HELIOS_ANCLABLE_MB");
+    if (fake && *fake) return uint64_t(std::strtoull(fake, nullptr, 10)) << 20;
+    if (shared_budget == 0) return 0;
+    return shared_budget > kPinBudgetMargin ? shared_budget - kPinBudgetMargin : 1;
+}
+
 inline uint64_t host_ram_total() {
     const char* fake = std::getenv("HELIOS_RAM_TOTAL_MB");
     if (fake && *fake) return uint64_t(std::strtoull(fake, nullptr, 10)) << 20;
@@ -77,6 +90,11 @@ inline uint64_t host_ram_total() {
 // además una quinta parte de la RAM del equipo (al menos 4 GiB), porque esa RAM ya no
 // vuelve mientras el modelo esté cargado y el resto del sistema sigue necesitando la suya.
 // Si no, la reserva; si tampoco cabe, el fichero; si nada cabe, no se carga.
+//
+// En Windows hay además un tope para lo anclado que no depende de la RAM libre (ver
+// host_pin_limit): el 2026-12-05 el Qwen 3.6 35B en una RTX 5070 Laptop de 8 GB con
+// 31,6 GiB pasaba la cuenta de RAM y luego cudaHostAlloc fallaba a los 14.394 MiB de
+// reserva, con 15.414 de presupuesto. Lo que no entra en ese tope no se elige.
 
 enum class ExpertMemory { Completa, Reserva, Fichero };
 
@@ -123,11 +141,14 @@ inline int expert_memory_request() {
 // La regla, sin tocar el sistema: `available`, `total` y `margin` en bytes; `total` 0 si
 // no se sabe (entonces la holgura es solo el mínimo de 4 GiB). `forced` como lo devuelve
 // expert_memory_request().
+// `pin_limit` es lo que el sistema deja anclar como mucho (host_pin_limit); 0 sin límite.
 inline ExpertMemoryChoice choose_expert_memory(const ExpertMemoryNeeds& needs, uint64_t available,
-                                               uint64_t total, uint64_t margin, int forced) {
+                                               uint64_t total, uint64_t margin, int forced,
+                                               uint64_t pin_limit = 0) {
     ExpertMemoryChoice out;
     const uint64_t usable = available > margin ? available - margin : 0;
-    const auto fits = [&](uint64_t bytes) { return bytes <= usable; };
+    const auto pinnable = [&](uint64_t bytes) { return pin_limit == 0 || bytes <= pin_limit; };
+    const auto fits = [&](uint64_t bytes) { return bytes <= usable && pinnable(bytes); };
     const uint64_t comfort = std::max<uint64_t>(4ull << 30, total / 5);
     const uint64_t complete = needs.base + needs.full;
     const uint64_t reserve = needs.base + needs.reserve;
@@ -156,16 +177,32 @@ inline ExpertMemoryChoice choose_expert_memory(const ExpertMemoryNeeds& needs, u
         const uint64_t pinned = mode == ExpertMemory::Completa ? complete
                               : mode == ExpertMemory::Reserva ? reserve : needs.base;
         if (fits(pinned)) return take(mode, pinned);
+        if (pinned <= usable && !pinnable(pinned)) {
+            out.error = std::string("el sistema no deja anclar los expertos en ") + expert_memory_name(mode) +
+                        ": hacen falta " + mib(pinned) + " y la tarjeta solo puede ver " + mib(pin_limit) +
+                        " de memoria compartida (en Windows, como mucho la mitad de la RAM)";
+            return out;
+        }
         out.error = std::string("no hay RAM suficiente para los expertos en ") + expert_memory_name(mode) +
                     ": hacen falta " + mib(pinned) + " anclados y hay " + mib(available) +
                     " disponibles (se dejan " + mib(margin) + " para el sistema)";
         return out;
     }
-    if (complete <= usable && usable - complete >= comfort) return take(ExpertMemory::Completa, complete);
+    if (complete <= usable && usable - complete >= comfort && pinnable(complete)) {
+        return take(ExpertMemory::Completa, complete);
+    }
     if (needs.can_reserve && fits(reserve)) return take(ExpertMemory::Reserva, reserve);
     if (needs.can_map && fits(needs.base)) return take(ExpertMemory::Fichero, needs.base);
+    const uint64_t smallest = needs.can_reserve ? reserve : complete;
+    if (smallest <= usable && !pinnable(smallest)) {
+        out.error = "el sistema no deja anclar tanto: los expertos que no caben en VRAM necesitan " +
+                    mib(smallest) + " anclados y la tarjeta solo puede ver " + mib(pin_limit) +
+                    " de memoria compartida (en Windows, como mucho la mitad de la RAM, aunque haya " +
+                    mib(available) + " libres); con más VRAM libre irían menos expertos a RAM";
+        return out;
+    }
     out.error = "no hay RAM suficiente: los expertos que no caben en VRAM necesitan " +
-                mib(needs.can_reserve ? reserve : complete) + " anclados";
+                mib(smallest) + " anclados";
     if (!needs.can_map) out.error += " (en este sistema no se pueden leer del fichero mapeado)";
     out.error += " y hay " + mib(available) + " disponibles (se dejan " + mib(margin) +
                  " para el sistema); con más VRAM libre irían menos expertos a RAM";

@@ -140,6 +140,18 @@ ctest --test-dir build --output-on-failure -j 1
   con el usuario: no perseguirlo ahora; si vuelve a saltar sin otra carga a la
   vez, entonces sí. Las cargas que no pasan por
   `Model::load` (pruebas que usan `HnfLoader` a pelo) no tienen esta comprobación.
+- **En Windows lo anclado tiene un tope propio** (2026-12-05, rama
+  `engine/moe-memoria-windows`): la RAM de `cudaHostAlloc` cuenta como memoria
+  compartida de la GPU, que WDDM limita a la mitad de la RAM. El Qwen 3.6 35B en
+  la 5070 Laptop (8 GB, 31,6 GiB) pasaba la cuenta de RAM y fallaba al anclar la
+  reserva a los 14.394 MiB, con 15.414 de presupuesto de DXGI. Ahora
+  `Model::load` lee ese presupuesto (`platform::gpu_shared_budget_bytes`, por
+  LUID de la tarjeta) y `choose_expert_memory` no elige un modo que no entre
+  (`host_pin_limit`, 256 MiB de margen; `HELIOS_ANCLABLE_MB` lo simula). El 35B
+  se niega en 2 s diciendo por qué. Puede explicar también el fallo suelto del
+  26B de arriba (otra carga a la vez se come el mismo presupuesto). Que el 35B
+  cargue aquí pide no anclar los expertos de RAM: diseño en
+  `informes/DISENO_MOE_MEMORIA_2026-12-05.md` (no se publica).
 - **Lo que describe al modelo va en el HNF** (decidido el 2026-12-04): el motor lo
   lee y lo cuenta, no lo lleva escrito. Pendiente de aplicar: las marcas de turno
   (`<|turn>`/`<turn|>`, `<|im_start|>`/`<|im_end|>`), las de pensamiento

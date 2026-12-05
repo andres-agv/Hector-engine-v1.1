@@ -19,6 +19,8 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include <dxgi1_4.h>
+#include <cstring>
 #include <fcntl.h>
 #include <io.h>
 #else
@@ -146,6 +148,31 @@ uint64_t total_ram_bytes() {
     MEMORYSTATUSEX status;
     status.dwLength = sizeof(status);
     return GlobalMemoryStatusEx(&status) ? uint64_t(status.ullTotalPhys) : 0;
+}
+
+uint64_t gpu_shared_budget_bytes(const unsigned char luid[8]) {
+    IDXGIFactory4* factory = nullptr;
+    if (FAILED(CreateDXGIFactory1(__uuidof(IDXGIFactory4), reinterpret_cast<void**>(&factory)))) return 0;
+    uint64_t budget = 0;
+    IDXGIAdapter1* adapter = nullptr;
+    for (UINT i = 0; factory->EnumAdapters1(i, &adapter) != DXGI_ERROR_NOT_FOUND; ++i) {
+        DXGI_ADAPTER_DESC1 desc;
+        const bool same = SUCCEEDED(adapter->GetDesc1(&desc)) &&
+                          std::memcmp(&desc.AdapterLuid, luid, sizeof(desc.AdapterLuid)) == 0;
+        IDXGIAdapter3* adapter3 = nullptr;
+        if (same && SUCCEEDED(adapter->QueryInterface(__uuidof(IDXGIAdapter3), reinterpret_cast<void**>(&adapter3)))) {
+            DXGI_QUERY_VIDEO_MEMORY_INFO info{};
+            if (SUCCEEDED(adapter3->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL, &info)) &&
+                info.Budget > info.CurrentUsage) {
+                budget = info.Budget - info.CurrentUsage;
+            }
+            adapter3->Release();
+        }
+        adapter->Release();
+        if (same) break;
+    }
+    factory->Release();
+    return budget;
 }
 
 std::string home_dir() {
@@ -294,6 +321,9 @@ static uint64_t meminfo_bytes(const char* format) {
 uint64_t available_ram_bytes() { return meminfo_bytes("MemAvailable: %llu kB"); }
 
 uint64_t total_ram_bytes() { return meminfo_bytes("MemTotal: %llu kB"); }
+
+// En Linux la RAM anclada no tiene un tope aparte del de la RAM: lo mira host_ram.hpp.
+uint64_t gpu_shared_budget_bytes(const unsigned char*) { return 0; }
 
 std::string home_dir() {
     const char* value = std::getenv("HOME");
