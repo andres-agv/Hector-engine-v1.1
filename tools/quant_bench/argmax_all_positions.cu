@@ -1,7 +1,10 @@
-// argmax en cada posicion con la ruta generica del grafo (Qwen3 y demas).
+// argmax en cada posicion con la ruta generica del grafo (Qwen3 y demas). Con capas de
+// atencion lineal (familia Qwen3.5, Qwen4) reserva tambien su estado, como una sesion, y si
+// el modelo trae torre visual escribe la posicion de cada token en sus tres ejes.
 #include "src/hnf_loader.hpp"
 #include "src/graph_builder.hpp"
 #include "src/kv_cache.hpp"
+#include "src/linear_state.hpp"
 #include "kernels/kernels.hpp"
 #include <cuda_runtime.h>
 #include <cstdio>
@@ -22,6 +25,8 @@ int main(int argc, char** argv) {
     GraphBuilder b;
     const auto arch=b.detect_architecture(engine,"text",config);
     b.allocate_scratch(engine,config,arch,1,1);
+    LinearState linear;
+    if(arch.has_linear()) linear.allocate(engine,"_kv",arch);
     KVCacheConfig kc;
     kc.num_layers=config.num_hidden_layers(); kc.num_kv_heads=config.num_key_value_heads();
     kc.head_dim=config.head_dim(); kc.max_batch_size=1; kc.max_seq_len=S+8;
@@ -40,6 +45,11 @@ int main(int argc, char** argv) {
     std::vector<int32_t> am(S); std::vector<half> h(V);
     for(uint32_t p=0;p<S;p++){
         cudaMemcpy(tk,&toks[p],4,cudaMemcpyHostToDevice);
+        engine.update_device_cache_pos((int32_t)p,1);
+        if(arch.rope_axes3){
+            const int32_t row[3]={(int32_t)p,(int32_t)p,(int32_t)p};
+            cudaMemcpy(engine.tensors().get("_s.rope3")->ptr,row,sizeof(row),cudaMemcpyHostToDevice);
+        }
         engine.execute(b.build_forward_cached(engine,config,arch,"t",1,1,"_kv",p,kc.max_seq_len));
         engine.sync();
         auto* lg=b.get_logits(engine);
