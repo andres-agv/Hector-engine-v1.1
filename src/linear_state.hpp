@@ -55,10 +55,15 @@ public:
         end = std::min(end, arch.num_layers);
         const size_t state = size_t(arch.lin_value_heads) * arch.lin_key_dim * arch.lin_value_dim;
         const size_t conv = size_t(arch.lin_channels()) * (arch.lin_kernel - 1);
+        // Qwen4: la capa con PLE lleva además la convolución dilatada de la PLE y los tokens
+        // anteriores para los n-gramas. Rebobinan con el resto.
+        const size_t ple_conv = size_t(arch.hc_count) * arch.hc_width * arch.ple_conv_len();
+        const size_t ple_history = arch.ple_ngram ? arch.ple_ngram - 1 : 0;
+        const bool ple_here = arch.has_ple() && uint32_t(arch.ple_layer) >= first && uint32_t(arch.ple_layer) < end;
         size_t layers = 0;
         for (uint32_t l = first; l < end; ++l) layers += arch.is_linear(l) ? 1 : 0;
         if (layers == 0) return;
-        bytes_ = layers * (state + conv) * sizeof(float);
+        bytes_ = (layers * (state + conv) + (ple_here ? ple_conv + ple_history : 0)) * sizeof(float);
         if (cudaMalloc(&data_, bytes_) != cudaSuccess) {
             data_ = nullptr;
             throw std::runtime_error("no pude reservar el estado de las capas lineales");
@@ -80,6 +85,10 @@ public:
             add(GraphBuilder::linear_state_name(prefix, l),
                 {arch.lin_value_heads, arch.lin_key_dim, arch.lin_value_dim}, state);
             add(GraphBuilder::linear_conv_name(prefix, l), {arch.lin_channels(), arch.lin_kernel - 1}, conv);
+            if (ple_here && int32_t(l) == arch.ple_layer) {
+                add(GraphBuilder::ple_conv_name(prefix, l), {arch.hc_count * arch.hc_width, arch.ple_conv_len()}, ple_conv);
+                add(GraphBuilder::ple_history_name(prefix, l), {arch.ple_ngram - 1}, ple_history);
+            }
         }
         reset();
     }

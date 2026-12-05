@@ -159,6 +159,9 @@ namespace dtype {
 
     inline DTypeID HQ44K() { return DTypeRegistry::instance().get_id("hq44k_g16"); }
     inline DTypeID HQ8K() { return DTypeRegistry::instance().get_id("hq8k"); }
+    // Bloques de 32 para tablas que se leen fila a fila (la de n-gramas del Qwen4): Q8_0 e IQ4_NL.
+    inline DTypeID Q8B32() { return DTypeRegistry::instance().get_id("q8_b32"); }
+    inline DTypeID IQ4NLB32() { return DTypeRegistry::instance().get_id("iq4nl_b32"); }
     inline DTypeID FP32() { return DTypeRegistry::instance().get_id("fp32"); }
     inline DTypeID FP16() { return DTypeRegistry::instance().get_id("fp16"); }
     inline DTypeID BF16() { return DTypeRegistry::instance().get_id("bf16"); }

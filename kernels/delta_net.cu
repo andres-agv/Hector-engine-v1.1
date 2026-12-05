@@ -37,39 +37,44 @@ namespace {
 constexpr int DELTA_MAX_DIM = 256;       // dk y dv caben en un bloque
 constexpr int CONV_BLOCK = 256;
 constexpr int CONV_MAX_KERNEL = 8;
+constexpr int CONV_MAX_STATE = 32;       // (K-1)·dilatación muestras recordadas por canal
 
 __device__ __forceinline__ float silu_f(float x) { return x / (1.0f + expf(-x)); }
+__device__ __forceinline__ float sigmoid_f(float x) { return 1.0f / (1.0f + expf(-x)); }
 
-// in(τ) es la entrada del token τ de esta llamada, o una muestra recordada si τ < 0.
+// in(τ) es la entrada del token τ de esta llamada, o una muestra recordada si τ < 0. Con
+// dilatación D la muestra j del núcleo es la de D·(K-1-j) tokens antes, y se recuerdan
+// M = D·(K-1) muestras por canal (la convolución de la PLE del Qwen4: K 4, D 3).
 __global__ void causal_conv_silu_kernel(
     const half* __restrict__ x, const half* __restrict__ weight, const float* __restrict__ state,
-    half* __restrict__ out, int L, int C, int K
+    half* __restrict__ out, int L, int C, int K, int D
 ) {
     const size_t i = size_t(blockIdx.x) * blockDim.x + threadIdx.x;
     if (i >= size_t(L) * C) return;
     const int t = int(i / C), c = int(i % C);
+    const int M = D * (K - 1);
     float sum = 0.0f;
     for (int j = 0; j < K; ++j) {
-        const int tau = t - (K - 1) + j;
-        const float sample = tau >= 0 ? __half2float(x[size_t(tau) * C + c]) : state[size_t(c) * (K - 1) + (K - 1) + tau];
+        const int tau = t - D * (K - 1 - j);
+        const float sample = tau >= 0 ? __half2float(x[size_t(tau) * C + c]) : state[size_t(c) * M + M + tau];
         sum += __half2float(weight[size_t(c) * K + j]) * sample;
     }
     out[i] = __float2half(silu_f(sum));
 }
 
-// Las K-1 últimas entradas de cada canal, la más antigua primero. Un hilo por canal: lee lo
+// Las M últimas entradas de cada canal, la más antigua primero. Un hilo por canal: lee lo
 // que necesita del estado viejo antes de pisarlo.
 __global__ void causal_conv_state_kernel(
-    const half* __restrict__ x, float* __restrict__ state, int L, int C, int K
+    const half* __restrict__ x, float* __restrict__ state, int L, int C, int M
 ) {
     const int c = blockIdx.x * blockDim.x + threadIdx.x;
     if (c >= C) return;
-    float kept[CONV_MAX_KERNEL];
-    for (int j = 0; j < K - 1; ++j) {
-        const int tau = L - (K - 1) + j;
-        kept[j] = tau >= 0 ? __half2float(x[size_t(tau) * C + c]) : state[size_t(c) * (K - 1) + (K - 1) + tau];
+    float kept[CONV_MAX_STATE];
+    for (int j = 0; j < M; ++j) {
+        const int tau = L - M + j;
+        kept[j] = tau >= 0 ? __half2float(x[size_t(tau) * C + c]) : state[size_t(c) * M + M + tau];
     }
-    for (int j = 0; j < K - 1; ++j) state[size_t(c) * (K - 1) + j] = kept[j];
+    for (int j = 0; j < M; ++j) state[size_t(c) * M + j] = kept[j];
 }
 
 // Un bloque por cabeza de valor, dv hilos. El hilo j lleva la columna j de S.
@@ -78,7 +83,7 @@ __global__ void gated_delta_rule_kernel(
     const half* __restrict__ a, const half* __restrict__ b,
     const half* __restrict__ a_log, const half* __restrict__ dt_bias, const half* __restrict__ norm_w,
     float* __restrict__ state, half* __restrict__ out,
-    int L, int nk, int nv, int dk, int dv, float eps
+    int L, int nk, int nv, int dk, int dv, float eps, bool gate_sigmoid
 ) {
     const int h = blockIdx.x;
     const int j = threadIdx.x;
@@ -142,7 +147,9 @@ __global__ void gated_delta_rule_kernel(
         __syncthreads();
         if (j < dv) {
             const float gate = __half2float(z[size_t(t) * value_dim + h * dv + j]);
-            out[size_t(t) * value_dim + h * dv + j] = __float2half(o * scalars[0] * weight * silu_f(gate));
+            // La puerta de la norma de salida: SiLU en el Qwen3.5, sigmoide en el Qwen4.
+            const float g = gate_sigmoid ? sigmoid_f(gate) : silu_f(gate);
+            out[size_t(t) * value_dim + h * dv + j] = __float2half(o * scalars[0] * weight * g);
         }
         __syncthreads();
     }
@@ -172,27 +179,31 @@ void check(cudaError_t error, const char* where) {
 } // namespace
 
 void launch_causal_conv_silu(const half* x, const half* weight, float* state, half* out,
-                             int L, int C, int K, cudaStream_t stream) {
-    if (L <= 0 || C <= 0 || K < 2 || K > CONV_MAX_KERNEL) throw std::invalid_argument("causal_conv_silu: dimensiones inválidas");
+                             int L, int C, int K, cudaStream_t stream, int dilation) {
+    if (L <= 0 || C <= 0 || K < 2 || K > CONV_MAX_KERNEL || dilation < 1 || dilation * (K - 1) > CONV_MAX_STATE) {
+        throw std::invalid_argument("causal_conv_silu: dimensiones inválidas");
+    }
     if (x == out) throw std::invalid_argument("causal_conv_silu: la salida no puede ser la entrada");
     const size_t total = size_t(L) * C;
     causal_conv_silu_kernel<<<unsigned((total + CONV_BLOCK - 1) / CONV_BLOCK), CONV_BLOCK, 0, stream>>>(
-        x, weight, state, out, L, C, K);
+        x, weight, state, out, L, C, K, dilation);
     check(cudaGetLastError(), "causal_conv_silu");
-    causal_conv_state_kernel<<<(C + CONV_BLOCK - 1) / CONV_BLOCK, CONV_BLOCK, 0, stream>>>(x, state, L, C, K);
+    causal_conv_state_kernel<<<(C + CONV_BLOCK - 1) / CONV_BLOCK, CONV_BLOCK, 0, stream>>>(
+        x, state, L, C, dilation * (K - 1));
     check(cudaGetLastError(), "causal_conv_state");
 }
 
 void launch_gated_delta_rule(const half* mixed, const half* z, const half* a, const half* b,
                              const half* a_log, const half* dt_bias, const half* norm_w,
                              float* state, half* out,
-                             int L, int nk, int nv, int dk, int dv, float eps, cudaStream_t stream) {
+                             int L, int nk, int nv, int dk, int dv, float eps, cudaStream_t stream,
+                             bool gate_sigmoid) {
     if (L <= 0 || nk <= 0 || nv <= 0 || nv % nk != 0 || dk <= 0 || dv <= 0 ||
         dk > DELTA_MAX_DIM || dv > DELTA_MAX_DIM) {
         throw std::invalid_argument("gated_delta_rule: dimensiones inválidas");
     }
     gated_delta_rule_kernel<<<nv, dv, 0, stream>>>(mixed, z, a, b, a_log, dt_bias, norm_w, state, out,
-                                                  L, nk, nv, dk, dv, eps);
+                                                  L, nk, nv, dk, dv, eps, gate_sigmoid);
     check(cudaGetLastError(), "gated_delta_rule");
 }
 

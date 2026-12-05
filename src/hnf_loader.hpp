@@ -712,9 +712,18 @@ public:
         // Con caché de expertos, los expertos de un MoE quedan fuera de la VRAM y allí solo
         // está la caché (expert_cache.hpp). Lo decide la colocación del modelo.
         if (is_cached_expert(entry)) return true;
+        if (is_ngram_table(entry)) return true;
         return embed_offload_requested() &&
                entry.name.find("token_embedding") != std::string::npos &&
                detail::embedding_is_lookup_only(entry, tensors_);
+    }
+    // La tabla de n-gramas del Qwen4 (unos 160 millones de filas de 128 en el 35B): de cada
+    // token se leen 16 filas, así que nunca sube a la VRAM. Va mapeada del fichero si la GPU
+    // lee memoria paginable (las páginas se leen al consultarlas) y, si no, en RAM anclada.
+    static bool is_ngram_table(const TensorEntry& entry) {
+        static constexpr char kSuffix[] = ".ple.ngram_table.weight";
+        constexpr size_t n = sizeof(kSuffix) - 1;
+        return entry.name.size() >= n && entry.name.compare(entry.name.size() - n, n, kSuffix) == 0;
     }
     // Un tensor de expertos de un MoE que va con caché de expertos.
     bool is_cached_expert(const TensorEntry& entry) const {

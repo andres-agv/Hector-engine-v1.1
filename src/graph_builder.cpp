@@ -214,8 +214,17 @@ ArchDescriptor GraphBuilder::detect_architecture(
     // QK-norm (Qwen3): RMSNorm por-head sobre Q y K antes de RoPE
     arch.use_qk_norm = engine.tensors().exists(LA + "attn.q_norm.weight");
     
+    // Qwen4: hyper-connections, sin normas de capa. Lo que las sustituye se lee aquí.
+    arch.hc_count = (uint32_t)config.get<int64_t>("hc_count", 0);
+    arch.lin_gate_sigmoid = config.get<std::string>("linear_output_gate", "silu") == "sigmoid";
+    if (arch.has_hc()) detect_qwen4(engine, prefix, config, arch);
+
     // Norm names
-    if (engine.tensors().exists(L0 + "ln_attn_in.weight")) {
+    if (arch.has_hc()) {
+        // Las normas de cada bloque van dentro de sus mezcladores (hc_attn, hc_mlp).
+        arch.pre_attn_norm = "hc_attn.norm";
+        arch.post_attn_norm = "hc_mlp.norm";
+    } else if (engine.tensors().exists(L0 + "ln_attn_in.weight")) {
         arch.pre_attn_norm = "ln_attn_in";
         arch.post_attn_norm = engine.tensors().exists(L0 + "ln_attn_post.weight")
             ? "ln_attn_post" : "ln_attn_out";
@@ -448,6 +457,8 @@ void GraphBuilder::allocate_scratch(
             throw std::runtime_error("GraphBuilder: no pude inicializar la escala del MoE");
         }
     }
+
+    if (arch.has_hc()) allocate_qwen4_scratch(engine, arch, B, L);
 
     // MLP
     alloc("gate",     {B, L, I});
@@ -1396,21 +1407,18 @@ CommandBuffer GraphBuilder::build_forward(
     cb.reserve(arch.num_layers * 20 + 10);
     
     // 1. Embedding
+    input_tokens_ = input_tokens;
     cb.add_embedding(S("hidden"), input_tokens, WG(arch, arch.embedding_name));
     
     // 2. Transformer layers
     for (uint32_t i = 0; i < arch.num_layers; i++) {
-        if (arch.is_linear(i)) {
-            build_linear_block(cb, config, arch, i, seq_len, cache);
-        } else {
-            build_attention_block(cb, config, arch, i, batch_size, seq_len,
-                                position_offset, cache);
-        }
-        build_mlp_block(cb, config, arch, i, batch_size, seq_len);
+        build_layer(cb, config, arch, i, batch_size, seq_len, position_offset, cache);
     }
     
-    // 3. Final norm
-    if (arch.norm_has_bias && !arch.final_norm_bias.empty()) {
+    // 3. Final norm (en el Qwen4, el último mezclador de las corrientes)
+    if (arch.has_hc()) {
+        build_hc_mixer(cb, config, arch, WG(arch, "hc_out."), false, seq_len);
+    } else if (arch.norm_has_bias && !arch.final_norm_bias.empty()) {
         cb.add_layernorm(S("normed"), S("hidden"), 
                          WG(arch, arch.final_norm_name),
                          WG(arch, arch.final_norm_bias),
@@ -1572,8 +1580,11 @@ void GraphBuilder::build_attention_block(
         // used by the QKV projections. Fusion is clean!
         
     } else {
-        // UNFUSED: separate rmsnorm + matmul
-        if (arch.norm_has_bias) {
+        // UNFUSED: separate rmsnorm + matmul. Con hyper-connections `normed` ya es la
+        // entrada del bloque: la ha dejado su mezclador.
+        if (arch.has_hc()) {
+            // Nada: `normed` ya es la mezcla de las corrientes.
+        } else if (arch.norm_has_bias) {
             std::string norm_b = W(arch, layer_idx, arch.pre_attn_norm + ".bias");
             cb.add_layernorm(S("normed"), S("hidden"), norm_w, norm_b, config.rms_norm_eps());
         } else {
@@ -1801,7 +1812,7 @@ void GraphBuilder::build_linear_block(
         throw std::runtime_error("GraphBuilder: una capa de atención lineal necesita el estado de una sesión");
     }
     const float eps = config.rms_norm_eps();
-    cb.add_rmsnorm(S("normed"), S("hidden"), W(arch, layer_idx, arch.pre_attn_norm + ".weight"), eps);
+    if (!arch.has_hc()) cb.add_rmsnorm(S("normed"), S("hidden"), W(arch, layer_idx, arch.pre_attn_norm + ".weight"), eps);
     const auto project = [&](const char* dst, const char* weight) {
         cb.add_matmul(S(dst), S("normed"), W(arch, layer_idx, weight));
         cb.commands().back().set("seq_len", seq_len);
@@ -1825,6 +1836,7 @@ void GraphBuilder::build_linear_block(
     rule.set("key_head_dim", arch.lin_key_dim);
     rule.set("value_head_dim", arch.lin_value_dim);
     rule.set("eps", eps);
+    rule.set("gate_sigmoid", arch.lin_gate_sigmoid ? 1u : 0u);
 
     cb.add_matmul(S("attn_proj"), S("lin_out"), W(arch, layer_idx, "lin.out.weight"));
     cb.commands().back().set("seq_len", seq_len);
@@ -1845,7 +1857,9 @@ void GraphBuilder::build_mlp_block(
     // 1. Post-attention / Pre-MLP norm
     std::string norm_w = W(arch, layer_idx, arch.post_attn_norm + ".weight");
     
-    if (arch.norm_has_bias) {
+    if (arch.has_hc()) {
+        // Con hyper-connections el residual ya está sumado y `normed` es la mezcla de la MLP.
+    } else if (arch.norm_has_bias) {
         std::string norm_b = W(arch, layer_idx, arch.post_attn_norm + ".bias");
         cb.add_layernorm(S("normed"), S("residual"), norm_w, norm_b, config.rms_norm_eps());
     } else {
@@ -1927,9 +1941,43 @@ void GraphBuilder::build_mlp_block(
             .in({S("normed"), W(arch, layer_idx, "moe.shared_gate.weight"), S("moe_out")});
     }
 
-    // 3. Residual
-    cb.add_add(S("hidden"), S("residual"), S("mlp_out"));
+    // 3. Residual (con hyper-connections lo inyecta build_layer)
+    if (!arch.has_hc()) cb.add_add(S("hidden"), S("residual"), S("mlp_out"));
 }
+
+// ============================================================================
+// UNA CAPA (las piezas del Qwen4 están en graph_qwen4.cpp)
+// ============================================================================
+
+void GraphBuilder::build_layer(CommandBuffer& cb, const ModelConfig& config, const ArchDescriptor& arch,
+                               uint32_t layer_idx, uint32_t batch_size, uint32_t seq_len, uint32_t position_offset,
+                               const KVCacheParams* cache) {
+    if (arch.has_hc()) {
+        const auto& ops = OpTypeRegistry::instance();
+        if (layer_idx == 0) {
+            // El embedding (o lo que haya dejado en `hidden` la visión) entra en todas las corrientes.
+            auto& expand = cb.add_op(ops.get_id("hc_expand"), S("hc"));
+            expand.in({S("hidden")});
+            expand.set("streams", arch.hc_count);
+            expand.set("width", arch.hc_width);
+        }
+        if (int32_t(layer_idx) == arch.ple_layer) build_ple(cb, config, arch, layer_idx, batch_size, seq_len, cache);
+        build_hc_mixer(cb, config, arch, W(arch, layer_idx, "hc_attn."), true, seq_len);
+    }
+    if (arch.is_linear(layer_idx)) {
+        build_linear_block(cb, config, arch, layer_idx, seq_len, cache);
+    } else {
+        build_attention_block(cb, config, arch, layer_idx, batch_size, seq_len, position_offset, cache);
+    }
+    if (arch.has_hc()) {
+        build_hc_inject(cb, arch, S("attn_proj"));
+        build_hc_mixer(cb, config, arch, W(arch, layer_idx, "hc_mlp."), true, seq_len);
+    }
+    build_mlp_block(cb, config, arch, layer_idx, batch_size, seq_len);
+    if (arch.has_hc()) build_hc_inject(cb, arch, S("mlp_out"));
+}
+
+
 
 // ============================================================================
 // OUTPUT ACCESS

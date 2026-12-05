@@ -752,22 +752,57 @@ void launch_top_k(
 );
 
 // Gated DeltaNet (Qwen3.5): convolución causal con memoria y regla delta con estado.
-// `x` y `out` son [L, C]; `weight`, [C, K]; `state`, [C, K-1] en FP32 con la muestra más
-// antigua primero, y se actualiza. `out` no puede ser `x`.
+// `x` y `out` son [L, C]; `weight`, [C, K]; `state`, [C, dilation·(K-1)] en FP32 con la
+// muestra más antigua primero, y se actualiza. `out` no puede ser `x`. Con `dilation` D, la
+// muestra j del núcleo es la de D·(K-1-j) tokens antes (la PLE del Qwen4).
 void launch_causal_conv_silu(const half* x, const half* weight, float* state, half* out,
-                             int L, int C, int K, cudaStream_t stream);
+                             int L, int C, int K, cudaStream_t stream, int dilation = 1);
 // `mixed` es [L, 2·nk·dk + nv·dv] (consulta, clave y valor ya convolucionados); `z`,
 // [L, nv·dv]; `a` y `b`, [L, nv]. `state` es [nv, dk, dv] en FP32 y se actualiza. Los tokens se
 // recorren en orden, así que L de golpe da lo mismo que de uno en uno.
 void launch_gated_delta_rule(const half* mixed, const half* z, const half* a, const half* b,
                              const half* a_log, const half* dt_bias, const half* norm_w,
                              float* state, half* out,
-                             int L, int nk, int nv, int dk, int dv, float eps, cudaStream_t stream);
+                             int L, int nk, int nv, int dk, int dv, float eps, cudaStream_t stream,
+                             bool gate_sigmoid = false);   // la puerta de salida: SiLU o sigmoide (Qwen4)
 // Atención con puerta (Qwen3.5): `doubled` es [rows, heads, 2·head_dim]; la primera mitad de
 // cada cabeza es la consulta y la segunda la puerta. Y x <- x · sigmoide(gate).
 void launch_split_query_gate(const half* doubled, half* query, half* gate,
                              int rows, int num_heads, int head_dim, cudaStream_t stream);
 void launch_sigmoid_mul(half* x, const half* gate, size_t count, cudaStream_t stream);
+
+// Qwen4 MoE (kernels/hyper_conn.cu): hyper-connections de n corrientes de D y la PLE de n-gramas.
+// Norma RMS por grupos de `group` canales con un peso por canal de toda la fila (groups·group).
+void launch_hc_rmsnorm(const half* x, const half* w, half* out, size_t rows, int group, int groups, float eps,
+                       cudaStream_t stream);
+// out [rows, n, D] <- x [rows, D] repetida en las n corrientes.
+void launch_hc_expand(const half* x, half* out, size_t rows, int n, int D, cudaStream_t stream);
+// En su sitio: mode 0, x <- silu(x·scale); mode 1, x <- 2·sigmoide(x·scale).
+void launch_hc_act(half* x, size_t count, float scale, int mode, cudaStream_t stream);
+// out [rows, D] <- media sobre las n corrientes de sigmoide(u) ⊙ hn, con u y hn [rows, n, D].
+void launch_hc_mix(const half* hn, const half* u, half* out, size_t rows, int n, int D, cudaStream_t stream);
+// H [rows, n, D] += w [rows, n] ⊗ y [rows, D].
+void launch_hc_inject(half* H, const half* w, const half* y, size_t rows, int n, int D, cudaStream_t stream);
+
+// Los enteros de la PLE, en un tensor INT32 en la GPU: ngram, cabezas por orden, eos, el token
+// de imagen, los ngram multiplicadores de 64 bits (parte baja y alta), y por cabeza
+// ((ngram-1)·cabezas por orden) su tamaño y después su desplazamiento en la tabla.
+struct PleParams {
+    static constexpr int kMaxNgram = 4;
+    static size_t count(int ngram, int heads) { return 4 + 2 * size_t(ngram) + 2 * size_t(heads); }
+};
+// ids [L, heads] de las filas de la tabla para los L tokens; `hist` [ngram-1] en FP32 lleva la
+// historia entre llamadas (id + 1, 0 si no hay) y se actualiza. Un eos la vacía.
+void launch_ple_ngram(const int32_t* tokens, float* hist, const int32_t* params, int32_t* ids, int L,
+                      cudaStream_t stream);
+// out [count/row, row] <- las filas ids de `table` (puede estar en RAM o en un fichero
+// mapeado), en FP16 o por bloques de 32: Q8_0 (q8_b32) o IQ4_NL (iq4nl_b32).
+enum class PleTableFormat { FP16 = 0, Q8 = 1, IQ4NL = 2 };
+void launch_ple_lookup(const void* table, PleTableFormat format, const int32_t* ids, half* out, size_t count,
+                       int row, cudaStream_t stream);
+// out [rows, n, D] <- sigmoide(g) · v por corriente, con g = raíz con signo de (kn · qn) / √D.
+void launch_ple_gate(const half* kn, const half* qn, const half* v, half* out, size_t rows, int n, int D,
+                     cudaStream_t stream);
 
 } // namespace kernels
 } // namespace helios

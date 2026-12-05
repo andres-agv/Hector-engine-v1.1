@@ -30,7 +30,7 @@ cmake --build build
 ctest --test-dir build --output-on-failure -j 1
 ```
 
-- Resultado esperado en este equipo: 49 pruebas, 46 pasan y 3 se saltan por falta
+- Resultado esperado en este equipo: 50 pruebas, 47 pasan y 3 se saltan por falta
   de modelo (`Gemma4VisionRunner26BTest`, `AttentionSplitModelTest`,
   `Qwen35SessionTest`). Sin `HELIOS_TEST_GEMMA4_HNF` se saltan seis más.
 - Las pruebas con pesos reales cargan un modelo en la GPU: para antes cualquier
@@ -62,7 +62,7 @@ ctest --test-dir build --output-on-failure -j 1
 - `tools/helios_server.*`: servidor HTTP local y su página. `tools/helios_runtime.cpp`:
   servicio NDJSON que usa Hexos.
 - El resto de `tools/` va en subcarpetas: `hnf/` (inspección y refinado),
-  `gemma4/`, `qwen35/` (volcados y referencias en Python), `bench/` y
+  `gemma4/`, `qwen35/`, `qwen4/` (volcados y referencias en Python), `bench/` y
   `quant_bench/`. En la raíz de `tools/` solo queda lo que sirve modelos.
 - `tests/`: todas las pruebas. `tests/sesiones_test.cpp` (aislamiento entre
   sesiones) está en CTest como `SessionIsolationTest`, con el Gemma 4 pequeño.
@@ -141,17 +141,57 @@ ctest --test-dir build --output-on-failure -j 1
   vez, entonces sí. Las cargas que no pasan por
   `Model::load` (pruebas que usan `HnfLoader` a pelo) no tienen esta comprobación.
 - **Lo que describe al modelo va en el HNF** (decidido el 2026-12-04): el motor lo
-  lee y lo cuenta, no lo lleva escrito. Pendiente de aplicar: las marcas de turno
-  (`<|turn>`/`<turn|>`, `<|im_start|>`/`<|im_end|>`), las de pensamiento
-  (`<think>`/`</think>` y el canal de Gemma), el bloque vacío
-  `<think>\n\n</think>\n\n` que el formato propio pone a Qwen sin presupuesto de
-  pensamiento (2026-12-05, como la plantilla con `enable_thinking=false`) y el token
-  final de reserva siguen
-  escritos por familia en `src/inference_session.cpp` (`is_gemma4`). El arreglo es
-  que el conversor las guarde en el manifiesto y el motor las lea de ahí, usando
-  lo escrito hoy solo cuando el HNF no las traiga, para no reconvertir los
-  modelos ya hechos. Toca el formato del HNF y el conversor, que nunca se ha
-  compilado en Windows.
+  lee y lo cuenta, no lo lleva escrito. Aplicado a los modelos ChatML el 2026-12-05:
+  el conversor (rama `qwen4`) guarda las marcas del chat como propiedades `chat_*`
+  (turno, pensamiento, cómo empieza la respuesta con y sin presupuesto, y el `system`
+  de esfuerzo del Qwen4; tabla en `docs/HNFV10.md` del conversor) tras comprobar que
+  la plantilla las escribe, y `encode` las lee, con las de la familia Qwen3.5 si el
+  HNF no las trae (el 3.6 y los demás ya convertidos siguen igual). Pendiente: Gemma
+  (`<|turn>`/`<turn|>`, el canal, su formateador propio) y el token final de reserva,
+  que siguen escritos con `is_gemma4`. El conversor nunca se ha compilado en Windows.
+- **Qwen4 MoE, en curso** (empezado el 2026-12-05). El plan va en cinco pasos:
+  sintético, conversión del grande con la tabla mapeada, plantilla contra
+  `encoding_qwen4.py`, QSA y banco contra el 3.6. Hecho el primero:
+  - lo propio del modelo está en `src/graph_qwen4.cpp` y `kernels/hyper_conn.cu`;
+    el estado de la PLE va en `LinearState`;
+  - el conversor está en la rama `qwen4` del worktree `../helios_convert_v10-qwen35`;
+  - `tools/qwen4/qwen4_sintetico.py` y `qwen4_ref.py` usan transformers main en el
+    entorno `~/.local/share/hector-ref` del equipo Linux.
+  Comprobado contra la referencia capa a capa, en prefill y token a token, y con
+  turnos y rebobinado por `helios_runtime`.
+  Paso 2 hecho (2026-12-05): el checkpoint está en `Nuevo vol/Qwen4-35B-A3B` y el
+  HNF en `../helios_convert_v10/output/qwen4-35b-a3b-sh8-iq4nl-vision.v10.hnf`
+  (`--escalones todo=hq8k,head=hq44,experts=hq44,ple=iq4nl --vision`, 34,7 GB, 33 min).
+  - La tabla de n-gramas se llama `ple.ngram_table`, va en `iq4nl_b32` o `q8_b32`
+    (formatos de bloques de 32, como los GGUF) y el cargador la mapea del fichero
+    si la GPU lee memoria paginable; si no, a RAM anclada.
+  - La referencia del grande es `tools/qwen4/qwen4_ref_grande.py` (una capa cada vez,
+    filas de la tabla sueltas). `qwen35_dump` lo carga con
+    `HELIOS_EXPERTOS_GESTIONADOS=1`; con `QWEN35_FORZAR=<volcado>` da el error de
+    cada capa con la entrada de la referencia.
+  - Medido con 12 tokens: la parte nueva (atención, DeltaNet, mezcladores, PLE) se
+    aparta 0,04-0,12 % por capa con los pesos densos en FP16; la capa entera, 0,5-3 %
+    (los expertos en hq44), como el 3.6. Pero el Qwen4 acumula más: 13 % en los
+    logits frente al 6 % del 3.6 con los mismos escalones, y no baja con lo denso en
+    FP16. Es sensibilidad a los expertos de 4 bits, no un fallo; la tabla en iq4nl
+    pone un 6 % propio en la capa 1. Se mide en el paso 5.
+  - El tokenizer y la plantilla Jinja vienen en `tokenizer-compat/` (la referencia es
+    `encoding_qwen4.py`); el conversor los toma de ahí. La plantilla abre el turno del
+    asistente con `<think>` y, sin razonar, `</think>` pegado, sin saltos de línea.
+  Paso 3 (plantilla): `tools/qwen4/qwen4_plantilla.py` compara la plantilla Jinja del HNF
+  con `encoding_qwen4.py`. Mismos tokens en 11 de 13 casos (niveles de esfuerzo,
+  razonamiento conservado o quitado, herramientas con resultados reordenados), con el
+  tokenizer de Hugging Face y con el del HNF. Los otros dos: marcas especiales escritas
+  por el usuario, que la referencia tokeniza como datos y un prompt preformateado como
+  tokens (pasa igual con el 3.6). El formato propio del motor (`encode`, sin
+  `preformatted`) aún escribe el del 3.6 y no sirve para el Qwen4: le falta el sistema
+  «Reasoning effort is set to …» y pone `<think>\n\n</think>\n\n` en vez de
+  `<think></think>`. Hex-core tiene que pasar `reasoning_effort` (off, low, high,
+  xhigh) a la plantilla del Qwen4 en vez de `enable_thinking`.
+  Visión y modelo repartido en dos GPUs: el reparto funciona (35B en 2080 Ti + 4070 Ti,
+  214 de 256 expertos por capa en VRAM); la visión está escrita pero sin probar.
+  Las proyecciones de los mezcladores van sin fusionar (siete operaciones por
+  mezclador); fusionarlas es trabajo de velocidad pendiente, no de corrección.
 - **El servidor no lleva herramientas**: se quitaron las de búsqueda web
   (2026-12-04), que iban escritas a mano solo para Gemma 4. Declarar y ejecutar
   herramientas es cosa del cliente (Hexos). No volver a meterlas en

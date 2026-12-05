@@ -31,6 +31,13 @@ safetensors; los convierte `helios_convert_v10`, que es otro proyecto.
 - **Modelos.** Gemma 4 E2B/E4B, 12B unified y 26B MoE; Qwen3 y la familia
   Qwen3.5. Cada arquitectura tiene su ruta: no se admite un transformer
   cualquiera por reconocer los nombres de sus tensores.
+- **Qwen4 MoE, en curso.** Están las hyper-connections, la PLE de n-gramas y la
+  puerta sigmoide de la DeltaNet (`src/graph_qwen4.cpp`, `kernels/hyper_conn.cu`),
+  comprobadas capa a capa contra transformers en un modelo sintético pequeño y en
+  el 35B-A3B (`tools/qwen4/`). El 35B carga en dos GPUs de 11 y 12 GB y conversa;
+  su tabla de n-gramas (160 millones de filas) se lee del HNF mapeado, en IQ4_NL o
+  Q8_0 por bloques de 32. Falta la atención dispersa (QSA), sin la que solo
+  coincide con la referencia hasta unos 2.000 tokens de contexto.
 - **Visión.** Gemma 4 con torre (E2B/E4B y 26B). Por `helios_runtime` un turno
   admite varias imágenes y las ya procesadas se reaprovechan del KV (comprobado
   con el E4B); `helios_server` admite una por turno. La torre
@@ -305,7 +312,8 @@ rutas mantienen cada operación fusionada.
 ## Estructura del repositorio
 
 - `src/`: el motor. `inference_session.*` es la ruta única de generación;
-  `graph_builder.*` y `gemma4_kv_cache.hpp`, grafos y caché por arquitectura;
+  `graph_builder.*` y `gemma4_kv_cache.hpp`, grafos y caché por arquitectura
+  (lo propio del Qwen4 en `graph_qwen4.cpp`);
   `hnf_loader.*` y `htf_tokenizer.*`, pesos, metadatos y tokenizer;
   `model_capabilities.*` y `multimodal_adapter.*`, capacidades y visión.
 - `kernels/`: operaciones CUDA, atención y multiplicaciones cuantizadas.
@@ -317,6 +325,8 @@ rutas mantienen cada operación fusionada.
   - `tools/gemma4/`: volcados, calibración y referencias en Python de Gemma 4 y
     de su variante MoE.
   - `tools/qwen35/`: volcados capa a capa de Qwen 3.5 y sus referencias en Python.
+    `qwen35_dump` vale también para el Qwen4.
+  - `tools/qwen4/`: el Qwen4 sintético y su referencia, con transformers.
   - `tools/bench/`: bancos de velocidad de los kernels GEMV.
   - `tools/quant_bench/`: banco de fidelidad de la cuantización, con su README.
 - `tests/`: todas las pruebas.

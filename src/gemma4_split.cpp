@@ -151,7 +151,8 @@ static uint64_t vision_vram_bytes(const HnfLoader& loader) {
     return std::min(whole, loader.block_working_bytes(BLOCK_VISION) + windows * largest);
 }
 
-Gemma4Placement gemma4_placement(const HnfLoader& loader, uint32_t max_seq, uint32_t prefill_tokens) {
+Gemma4Placement gemma4_placement(const HnfLoader& loader, uint32_t max_seq, uint32_t prefill_tokens,
+                                 uint32_t scratch_tokens) {
     int devices = 0;
     if (cudaGetDeviceCount(&devices) != cudaSuccess) devices = 0;
     Gemma4Placement single;
@@ -195,8 +196,17 @@ Gemma4Placement gemma4_placement(const HnfLoader& loader, uint32_t max_seq, uint
             (2 * key_heads * key_dim + value_heads * value_dim) * (kernel ? kernel - 1 : 0));
         const uint64_t experts = uint64_t(config.get<int64_t>("moe_experts", 0));
         const uint64_t top_k = uint64_t(config.get<int64_t>("moe_top_k", 0));
-        const uint64_t primary_free = usable_vram(0);
-        const uint64_t secondary_free = devices >= 2 ? usable_vram(1) : 0;
+        // Qwen4: la memoria de trabajo de las corrientes de las hyper-connections y de la PLE
+        // (GraphBuilder::allocate_qwen4_scratch), que cada motor reserva para su tanda más
+        // grande y que la reserva fija no cubre: 3 búferes de corrientes, y 3 más con PLE.
+        const uint64_t streams = uint64_t(config.get<int64_t>("hc_count", 0));
+        const uint64_t hc_scratch = streams > 1
+            ? sizeof(uint16_t) * scratch_tokens * streams * config.hidden_size() *
+              (3 + (config.get<int64_t>("ple_layer", -1) >= 0 ? 3 : 0))
+            : 0;
+        const auto less = [](uint64_t free, uint64_t used) { return free > used ? free - used : 0; };
+        const uint64_t primary_free = less(usable_vram(0), hc_scratch);
+        const uint64_t secondary_free = devices >= 2 ? less(usable_vram(1), hc_scratch) : 0;
         check(cudaSetDevice(0), "elegir GPU");
         // El plan con `slots` huecos de caché de expertos por capa; con todos (o sin MoE), sin
         // caché: los expertos enteros en VRAM.

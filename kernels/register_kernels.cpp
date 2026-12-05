@@ -1362,9 +1362,12 @@ void register_qwen35_kernels(Engine& engine) {
         }
         const int C = static_cast<int>(weight->shape[0]), K = static_cast<int>(weight->shape[1]);
         const int L = static_cast<int>(cmd.get<uint32_t>("seq_len", 1));
-        if (state->numel() != size_t(C) * (K - 1)) throw std::runtime_error("CAUSAL_CONV_SILU: state must be [C, K-1]");
+        const int D = static_cast<int>(cmd.get<uint32_t>("dilation", 1));
+        if (state->numel() != size_t(C) * D * (K - 1)) {
+            throw std::runtime_error("CAUSAL_CONV_SILU: state must be [C, dilation*(K-1)]");
+        }
         launch_causal_conv_silu(as_fp16_const(x), as_fp16_const(weight), static_cast<float*>(state->ptr),
-                                as_fp16(out), L, C, K, ctx.stream);
+                                as_fp16(out), L, C, K, ctx.stream, D);
     });
 
     engine.register_kernel(id("gated_delta_rule"), [](ExecContext& ctx, const Command& cmd) {
@@ -1384,7 +1387,8 @@ void register_qwen35_kernels(Engine& engine) {
         launch_gated_delta_rule(as_fp16_const(in[0]), as_fp16_const(in[1]), as_fp16_const(in[2]), as_fp16_const(in[3]),
                                 as_fp16_const(in[4]), as_fp16_const(in[5]), as_fp16_const(in[6]),
                                 static_cast<float*>(state->ptr), as_fp16(out),
-                                L, nk, nv, dk, dv, cmd.get<float>("eps", 1e-6f), ctx.stream);
+                                L, nk, nv, dk, dv, cmd.get<float>("eps", 1e-6f), ctx.stream,
+                                cmd.get<uint32_t>("gate_sigmoid", 0) != 0);
     });
 
     engine.register_kernel(id("split_query_gate"), [](ExecContext& ctx, const Command& cmd) {
@@ -1424,6 +1428,76 @@ void register_qwen35_kernels(Engine& engine) {
     });
 }
 
+// Qwen4 MoE: hyper-connections y PLE de n-gramas (kernels/hyper_conn.cu). `streams` es el
+// número de corrientes y `width` el ancho del modelo; las filas salen del tamaño activo.
+void register_qwen4_kernels(Engine& engine) {
+    const auto id = [](const char* name) { return OpTypeRegistry::instance().get_id(name); };
+    const auto rows_of = [](const TensorInfo* t, size_t width, const char* what) {
+        if (width == 0 || t->numel() % width != 0) throw std::runtime_error(std::string(what) + ": incompatible shapes");
+        return t->numel() / width;
+    };
+    engine.register_kernel(id("hc_rmsnorm"), [rows_of](ExecContext& ctx, const Command& cmd) {
+        TensorInfo* x = ctx.in(0); TensorInfo* w = ctx.in(1); TensorInfo* out = ctx.output;
+        if (!x || !w || !out) throw std::runtime_error("HC_RMSNORM: missing tensors");
+        const int group = static_cast<int>(cmd.get<uint32_t>("group", 0));
+        if (group <= 0 || w->numel() % group != 0) throw std::runtime_error("HC_RMSNORM: bad group");
+        launch_hc_rmsnorm(as_fp16_const(x), as_fp16_const(w), as_fp16(out), rows_of(x, w->numel(), "HC_RMSNORM"),
+                          group, static_cast<int>(w->numel() / group), cmd.get<float>("eps", 1e-6f), ctx.stream);
+    });
+    engine.register_kernel(id("hc_expand"), [rows_of](ExecContext& ctx, const Command& cmd) {
+        TensorInfo* x = ctx.in(0); TensorInfo* out = ctx.output;
+        if (!x || !out) throw std::runtime_error("HC_EXPAND: missing tensors");
+        const int n = static_cast<int>(cmd.get<uint32_t>("streams", 0)), D = static_cast<int>(cmd.get<uint32_t>("width", 0));
+        launch_hc_expand(as_fp16_const(x), as_fp16(out), rows_of(x, D, "HC_EXPAND"), n, D, ctx.stream);
+    });
+    engine.register_kernel(id("hc_act"), [](ExecContext& ctx, const Command& cmd) {
+        TensorInfo* x = ctx.in(0);
+        if (!x) throw std::runtime_error("HC_ACT: missing tensor");
+        launch_hc_act(as_fp16(x), x->numel(), cmd.get<float>("scale", 1.0f),
+                      static_cast<int>(cmd.get<uint32_t>("mode", 0)), ctx.stream);
+    });
+    engine.register_kernel(id("hc_mix"), [rows_of](ExecContext& ctx, const Command& cmd) {
+        TensorInfo* hn = ctx.in(0); TensorInfo* u = ctx.in(1); TensorInfo* out = ctx.output;
+        if (!hn || !u || !out) throw std::runtime_error("HC_MIX: missing tensors");
+        const int n = static_cast<int>(cmd.get<uint32_t>("streams", 0)), D = static_cast<int>(cmd.get<uint32_t>("width", 0));
+        launch_hc_mix(as_fp16_const(hn), as_fp16_const(u), as_fp16(out), rows_of(hn, size_t(n) * D, "HC_MIX"), n, D, ctx.stream);
+    });
+    engine.register_kernel(id("hc_inject"), [rows_of](ExecContext& ctx, const Command& cmd) {
+        TensorInfo* w = ctx.in(0); TensorInfo* y = ctx.in(1); TensorInfo* H = ctx.output;
+        if (!w || !y || !H) throw std::runtime_error("HC_INJECT: missing tensors");
+        const int n = static_cast<int>(cmd.get<uint32_t>("streams", 0)), D = static_cast<int>(cmd.get<uint32_t>("width", 0));
+        launch_hc_inject(as_fp16(H), as_fp16_const(w), as_fp16_const(y), rows_of(y, D, "HC_INJECT"), n, D, ctx.stream);
+    });
+    engine.register_kernel(id("ple_ngram"), [](ExecContext& ctx, const Command& cmd) {
+        TensorInfo* tokens = ctx.in(0); TensorInfo* hist = ctx.in(1); TensorInfo* params = ctx.in(2);
+        TensorInfo* ids = ctx.output;
+        if (!tokens || !hist || !params || !ids || hist->dtype != dtype::FP32() || params->dtype != dtype::INT32()) {
+            throw std::runtime_error("PLE_NGRAM: needs INT32 tokens and params and an FP32 history");
+        }
+        launch_ple_ngram(static_cast<const int32_t*>(tokens->ptr), static_cast<float*>(hist->ptr),
+                         static_cast<const int32_t*>(params->ptr), static_cast<int32_t*>(ids->ptr),
+                         static_cast<int>(cmd.get<uint32_t>("seq_len", 1)), ctx.stream);
+    });
+    engine.register_kernel(id("ple_lookup"), [](ExecContext& ctx, const Command&) {
+        TensorInfo* table = ctx.in(0); TensorInfo* ids = ctx.in(1); TensorInfo* out = ctx.output;
+        if (!table || !ids || !out || table->shape.size() != 2) throw std::runtime_error("PLE_LOOKUP: missing tensors");
+        PleTableFormat format;
+        if (table->dtype == dtype::FP16()) format = PleTableFormat::FP16;
+        else if (table->dtype == dtype::Q8B32()) format = PleTableFormat::Q8;
+        else if (table->dtype == dtype::IQ4NLB32()) format = PleTableFormat::IQ4NL;
+        else throw std::runtime_error("PLE_LOOKUP: the table must be fp16, q8_b32 or iq4nl_b32");
+        launch_ple_lookup(table->ptr, format, static_cast<const int32_t*>(ids->ptr), as_fp16(out), out->numel(),
+                          static_cast<int>(table->shape[1]), ctx.stream);
+    });
+    engine.register_kernel(id("ple_gate"), [rows_of](ExecContext& ctx, const Command& cmd) {
+        TensorInfo* kn = ctx.in(0); TensorInfo* qn = ctx.in(1); TensorInfo* v = ctx.in(2); TensorInfo* out = ctx.output;
+        if (!kn || !qn || !v || !out) throw std::runtime_error("PLE_GATE: missing tensors");
+        const int n = static_cast<int>(cmd.get<uint32_t>("streams", 0)), D = static_cast<int>(cmd.get<uint32_t>("width", 0));
+        launch_ple_gate(as_fp16_const(kn), as_fp16_const(qn), as_fp16_const(v), as_fp16(out),
+                        rows_of(v, D, "PLE_GATE"), n, D, ctx.stream);
+    });
+}
+
 void register_all_kernels(Engine& engine) {
     register_elementwise_kernels(engine);
     register_activation_kernels(engine);
@@ -1432,6 +1506,7 @@ void register_all_kernels(Engine& engine) {
     register_memory_kernels(engine);
     register_attention_kernels(engine);
     register_qwen35_kernels(engine);
+    register_qwen4_kernels(engine);
 }
 
 } // namespace kernels

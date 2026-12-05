@@ -38,8 +38,9 @@ del HNF, o `null` si su plantilla no sabe ofrecérselas (2026-12-05):
 `gemma4` (`call:nombre{clave:<|"|>texto<|"|>,n:3}`), `json`
 (`{"name": "nombre", "arguments": {…}}`, Qwen 2.5 y 3) o `qwen_xml`
 (`<function=nombre><parameter=clave>valor</parameter></function>`, Qwen 3.5 y
-Qwen3-Coder). Las marcas de `call` son tokens del modelo; `response` es `null` si
-las suyas no lo son. Las herramientas se declaran con el campo `tools` de la propia
+Qwen3-Coder y Qwen4). Las marcas de `call` son tokens del modelo; `response` es `null`
+si las suyas no lo son o la plantilla no las escribe (el Qwen4 pone los resultados en
+un turno `tool`). Las herramientas se declaran con el campo `tools` de la propia
 plantilla, el prompt se envía preformateado y, si el modelo escribe la marca de
 apertura de la respuesta justo tras la llamada (Gemma 4), el cliente la pone en
 `stop_tokens` para cortar ahí. El motor no ejecuta herramientas ni cambia por
@@ -75,10 +76,15 @@ Los estados de sesión informan su capacidad real, no siempre la global.
 {"type":"turn","request_id":"r1","session":"0","messages":[{"role":"user","content":"Hola"}],"generation":{"temperature":0,"max_visible_tokens":128,"max_thinking_tokens":0,"prefill_progress":true}}
 ```
 
-Normalmente `messages` contiene mensajes nuevos y el motor aplica la plantilla.
-En la familia Qwen, con `max_thinking_tokens` a 0 el motor cierra el pensamiento en
-el prompt (`<think>\n\n</think>\n\n`), como la plantilla del modelo con
-`enable_thinking=false`; con presupuesto deja que el modelo lo abra.
+Normalmente `messages` contiene mensajes nuevos y el motor aplica su formato, con las
+marcas que trae el HNF (propiedades `chat_*`; sin ellas, las de la familia Qwen3.5).
+En la familia Qwen, con `max_thinking_tokens` a 0 el motor cierra el pensamiento en el
+prompt como la plantilla del modelo sin razonar (`<think>\n\n</think>\n\n` en el 3.5/3.6,
+`<think></think>` en el Qwen4); con presupuesto, el 3.5/3.6 convertido antes de esas
+marcas deja que el modelo lo abra, y el Qwen4 lo deja abierto y el turno empieza
+pensando. El Qwen4 empieza además la conversación con un `system` que dice cuánto razonar
+(«Reasoning effort is set to off.» sin presupuesto, «… high.» con él), como su codificador
+de referencia.
 `generation.greedy_after_tokens` es una lista de tokens: en cuanto la generación emite
 uno, el resto del turno se muestrea a temperatura 0. Sirve para conversar con temperatura
 y que una llamada a herramienta salga exacta. Un token que el modelo no tiene es un error

@@ -4,6 +4,7 @@
 
 #include "optype.hpp"
 #include <stdexcept>
+#include <utility>
 
 namespace helios {
 
@@ -150,6 +151,20 @@ void OpTypeRegistry::register_builtins() {
     info = OpTypeInfo{}; info.name = "sigmoid_mul"; info.category = "attention";
     info.min_inputs = 2; info.max_inputs = 2;
     register_op(info);
+    // Qwen4 MoE: hyper-connections y PLE de n-gramas (kernels/hyper_conn.cu).
+    for (const auto& [name, inputs] : std::initializer_list<std::pair<const char*, int>>{
+            {"hc_rmsnorm", 2},      // entrada, peso de toda la fila
+            {"hc_expand", 1},
+            {"hc_act", 1},          // en su sitio
+            {"hc_mix", 2},          // Hn, u
+            {"hc_inject", 2},       // la salida es H; pesos por corriente, salida del bloque
+            {"ple_ngram", 3},       // tokens, historia (se escribe), enteros de la PLE
+            {"ple_lookup", 2},      // tabla, ids
+            {"ple_gate", 3}}) {     // clave normalizada, consulta normalizada, valor
+        info = OpTypeInfo{}; info.name = name; info.category = "qwen4";
+        info.min_inputs = inputs; info.max_inputs = inputs;
+        register_op(info);
+    }
     // MoE de Qwen: entrada del enrutador sin escalar, y la suma del experto compartido.
     info = OpTypeInfo{}; info.name = "moe_widen"; info.category = "moe";
     info.min_inputs = 1; info.max_inputs = 1;

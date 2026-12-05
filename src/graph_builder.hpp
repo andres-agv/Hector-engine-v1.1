@@ -157,6 +157,25 @@ struct ArchDescriptor {
     // Huecos por capa de la caché de expertos (expert_cache.hpp); 0 si no se usa.
     uint32_t moe_cache_slots = 0;
     uint32_t lin_channels() const { return 2 * lin_key_heads * lin_key_dim + lin_value_heads * lin_value_dim; }
+    // La puerta de la norma de salida de la DeltaNet: SiLU (Qwen3.5) o sigmoide (Qwen4).
+    bool lin_gate_sigmoid = false;
+
+    // Qwen4 MoE: hyper-connections. El residual son hc_count corrientes de hc_width (el ancho
+    // del modelo) y cada bloque lee una mezcla de ellas (hc_attn.*, hc_mlp.*); no hay normas de
+    // capa ni norma final, que hace el último mezclador (hc_out.*). hc_lowrank es el rango de
+    // la proyección que decide la mezcla.
+    uint32_t hc_count = 0, hc_width = 0, hc_lowrank = 0;
+    bool has_hc() const { return hc_count > 1; }
+    // La PLE de n-gramas, en una sola capa lineal: el hash de los ngram-1 tokens anteriores da
+    // ple_heads filas de ple_row de la tabla `ple.token_embedding`, que juntas son ple_dim.
+    // ple_params son los enteros del hash, como los lee el kernel (kernels::PleParams).
+    int32_t ple_layer = -1;
+    uint32_t ple_ngram = 0, ple_heads = 0, ple_row = 0, ple_kernel = 0;
+    std::vector<int32_t> ple_params;
+    bool has_ple() const { return ple_layer >= 0; }
+    uint32_t ple_dim() const { return ple_heads * ple_row; }
+    // Muestras que recuerda la convolución de la PLE: (núcleo - 1) · dilatación, que es ngram.
+    uint32_t ple_conv_len() const { return (ple_kernel - 1) * ple_ngram; }
 };
 
 // ============================================================================
@@ -396,15 +415,14 @@ public:
     // cabeza. Encadenadas dan lo mismo que build_forward.
     CommandBuffer build_embedding_only(const ArchDescriptor& arch, const std::string& input_tokens) {
         CommandBuffer cb;
+        input_tokens_ = input_tokens;
         cb.add_embedding(S("hidden"), input_tokens, WG(arch, arch.embedding_name));
         return cb;
     }
     CommandBuffer build_layer_only(const ModelConfig& config, const ArchDescriptor& arch, uint32_t layer,
                                    uint32_t batch_size, uint32_t seq_len, const KVCacheParams& cache) {
         CommandBuffer cb;
-        if (arch.is_linear(layer)) build_linear_block(cb, config, arch, layer, seq_len, &cache);
-        else build_attention_block(cb, config, arch, layer, batch_size, seq_len, cache.cache_position, &cache);
-        build_mlp_block(cb, config, arch, layer, batch_size, seq_len);
+        build_layer(cb, config, arch, layer, batch_size, seq_len, cache.cache_position, &cache);
         return cb;
     }
     // Lo mismo por tramos y con caché, para repartir un modelo entre dos GPUs: la entrada
@@ -421,15 +439,14 @@ public:
         set_active_scratch_shape(engine, batch_size, seq_len);
         CommandBuffer cb;
         for (uint32_t layer = first; layer < end; ++layer) {
-            if (arch.is_linear(layer)) build_linear_block(cb, config, arch, layer, seq_len, &cache);
-            else build_attention_block(cb, config, arch, layer, batch_size, seq_len, cache.cache_position, &cache);
-            build_mlp_block(cb, config, arch, layer, batch_size, seq_len);
+            build_layer(cb, config, arch, layer, batch_size, seq_len, cache.cache_position, &cache);
         }
         return cb;
     }
     CommandBuffer build_head_only(const ModelConfig& config, const ArchDescriptor& arch, uint32_t seq_len) {
         CommandBuffer cb;
-        cb.add_rmsnorm(S("normed"), S("hidden"), WG(arch, arch.final_norm_name), config.rms_norm_eps());
+        if (arch.has_hc()) build_hc_mixer(cb, config, arch, WG(arch, "hc_out."), false, seq_len);
+        else cb.add_rmsnorm(S("normed"), S("hidden"), WG(arch, arch.final_norm_name), config.rms_norm_eps());
         cb.add_matmul(S("logits"), S("normed"), WG(arch, arch.lm_head_name.empty() ? arch.embedding_name : arch.lm_head_name));
         cb.commands().back().set("seq_len", (uint32_t)1);
         if (seq_len > 1) cb.commands().back().set("row_offset", seq_len - 1);
@@ -444,6 +461,9 @@ public:
     }
     static std::string linear_state_name(const std::string& kv_prefix, uint32_t layer);
     static std::string linear_conv_name(const std::string& kv_prefix, uint32_t layer);
+    // Qwen4: el estado de la PLE de su capa, la convolución y la historia de los n-gramas.
+    static std::string ple_conv_name(const std::string& kv_prefix, uint32_t layer);
+    static std::string ple_history_name(const std::string& kv_prefix, uint32_t layer);
 
     // ========================================================================
     // BACKWARD COMPAT WRAPPER
@@ -536,6 +556,25 @@ private:
         uint32_t seq_len
     );
 
+    // Una capa entera: su bloque (atención o lineal) y la MLP, con el residual sumado. Con
+    // hyper-connections (Qwen4) añade los mezcladores, las inyecciones y la PLE de su capa.
+    void build_layer(CommandBuffer& cb, const ModelConfig& config, const ArchDescriptor& arch, uint32_t layer_idx,
+                     uint32_t batch_size, uint32_t seq_len, uint32_t position_offset, const KVCacheParams* cache);
+    // Qwen4: un mezclador de las corrientes de `hc` con los pesos `base` + norm, down, up (e
+    // inject). Deja la entrada del bloque en `normed` y, con `inject`, el peso de cada
+    // corriente en `hc_inj`.
+    void build_hc_mixer(CommandBuffer& cb, const ModelConfig& config, const ArchDescriptor& arch,
+                        const std::string& base, bool inject, uint32_t seq_len);
+    // Qwen4: suma a cada corriente de `hc` la salida `block` del bloque por su peso.
+    void build_hc_inject(CommandBuffer& cb, const ArchDescriptor& arch, const std::string& block);
+    // Qwen4: la PLE de n-gramas de su capa, sumada a `hc` antes del primer mezclador.
+    void build_ple(CommandBuffer& cb, const ModelConfig& config, const ArchDescriptor& arch, uint32_t layer_idx,
+                   uint32_t batch_size, uint32_t seq_len, const KVCacheParams* cache);
+    // Qwen4 (graph_qwen4.cpp): lo que leen detect_architecture y allocate_scratch.
+    static void detect_qwen4(const Engine& engine, const std::string& prefix, const ModelConfig& config,
+                             ArchDescriptor& arch);
+    void allocate_qwen4_scratch(Engine& engine, const ArchDescriptor& arch, uint32_t batch, uint32_t seq);
+
     void append_gemma4_moe_branch(
         CommandBuffer& cb,
         const ModelConfig& config,
@@ -609,6 +648,8 @@ private:
     std::vector<char> g4_fused_qkv_, g4_fused_gate_up_;
     uint32_t alloc_batch_ = 0;
     uint32_t alloc_seq_ = 0;
+    // Los ids del paso, para la PLE del Qwen4 (que los vuelve a leer en su capa).
+    std::string input_tokens_ = "input_tokens";
     std::vector<std::string> scratch_names_;
     std::vector<std::string> scratch_view_names_;
     

@@ -277,7 +277,7 @@ int main(int argc, char** argv) {
 
         int devices = 0;
         check(cudaGetDeviceCount(&devices), "contar GPUs");
-        const Gemma4Placement placement = gemma4_placement(meta, max_seq, PREFILL_CHUNK);
+        const Gemma4Placement placement = gemma4_placement(meta, max_seq, PREFILL_CHUNK, PREFILL_CHUNK);
         if (forced_boundary < 0 && placement.fit != Gemma4Fit::Split) {
             throw std::runtime_error("esta herramienta necesita capas en dos GPUs");
         }

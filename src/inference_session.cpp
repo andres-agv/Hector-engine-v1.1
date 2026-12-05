@@ -167,6 +167,17 @@ struct Model::Impl {
     bool is_gemma4 = false;
     int32_t turn_start = 0, turn_end = 0, eos_id = 0;
     std::optional<int32_t> think_open, think_close;
+    // El formato propio de los modelos ChatML (los que no son Gemma), el que usa `encode`
+    // cuando la conversación no llega formateada con la plantilla. Las marcas vienen del HNF
+    // (propiedades chat_*, que escribe el conversor); si el fichero no las trae, las de la
+    // familia Qwen3.5, que eran las que el motor llevaba escritas.
+    struct ChatMarks {
+        std::string turn_open = "<|im_start|>", turn_close = "<|im_end|>";
+        std::string think_open = "<think>", think_close = "</think>";
+        std::string assistant_thinking;                                  // tras «assistant\n», con presupuesto
+        std::string assistant_no_thinking = "<think>\n\n</think>\n\n";     // y sin él
+        std::string system_thinking, system_no_thinking;                 // un `system` al empezar (Qwen4)
+    } chat;
     uint32_t max_seq_len = 4096;
     float base_temperature = 0.7f;
 
@@ -257,6 +268,16 @@ public:
                 };
                 const size_t bytes = size_t(n) * width * sizeof(half);
                 const half* source = vectors_ + size_t(done) * width;
+                if (M_.arch.has_ple()) {
+                    // Qwen4: la PLE de n-gramas lee los ids del paso. Por cada vector de la
+                    // imagen va el token de imagen, como en la referencia.
+                    TensorInfo& ids = engine.tensors().at("input_tokens");
+                    ids.shape = {1, n};
+                    const std::vector<int32_t> image(n, M_.arch.ple_params[3]);
+                    if (cudaMemcpy(ids.ptr, image.data(), n * sizeof(int32_t), cudaMemcpyHostToDevice) != cudaSuccess) {
+                        return fail("no pude dejar los ids de la imagen");
+                    }
+                }
                 if (M_.split) {
                     M_.secondary_engine->activate();
                     put(*M_.secondary_engine);
@@ -656,19 +677,27 @@ std::vector<int32_t> InferenceSession::Impl::encode(
         auto seg = tokenizer->encode(s, false, false);
         ids.insert(ids.end(), seg.begin(), seg.end());
     };
-    for (const auto& m : messages_ref) {
+    const auto turn = [&](const std::string& role, const std::string& content) {
         ids.push_back(turn_start);
-        push(m.role + "\n" + m.content);
+        push(role + "\n" + content);
         ids.push_back(turn_end);
         push("\n");
-    }
+    };
+    // El Qwen4 empieza toda conversación con un `system` que dice cuánto razonar, antes de
+    // cualquier otro: es lo que hace su codificador de referencia. Va en el primer turno de
+    // la sesión; los siguientes llegan con la historia ya en el KV.
+    const auto& chat = M.chat;
+    const std::string& effort = no_thinking ? chat.system_no_thinking : chat.system_thinking;
+    if (position() == 0 && !effort.empty()) turn("system", effort);
+    for (const auto& m : messages_ref) turn(m.role, m.content);
     ids.push_back(turn_start);
     push("assistant\n");
-    // Sin pensar, la plantilla de Qwen3 y Qwen3.5/3.6 (`enable_thinking=false`) cierra
-    // el pensamiento antes de que empiece la respuesta. Sin ese bloque el modelo lo abre
-    // él, el motor se lo cierra por presupuesto y la respuesta llega precedida de saltos
-    // de línea. Con presupuesto el prompt se queda como estaba y el modelo decide.
-    if (no_thinking && think_open && think_close) push("<think>\n\n</think>\n\n");
+    // Lo que la plantilla pone al empezar la respuesta. Sin pensar, cierra el pensamiento
+    // (Qwen3.5/3.6: `<think>\n\n</think>\n\n`, Qwen4: `<think></think>`): sin ese bloque
+    // el modelo lo abre él, el motor se lo cierra por presupuesto y la respuesta llega
+    // precedida de saltos de línea. Con presupuesto, la del Qwen4 lo deja abierto.
+    const std::string& start = no_thinking ? chat.assistant_no_thinking : chat.assistant_thinking;
+    if (think_open && think_close && !start.empty()) push(start);
     return ids;
 }
 
@@ -872,7 +901,8 @@ static ExpertMemoryNeeds expert_memory_needs(const HnfLoader& loader, uint32_t s
             needs.full += tensor.size;
             full_largest = std::max<uint64_t>(full_largest, tensor.size);
             if (experts) needs.reserve += tensor.size / experts * (experts - (slots - 1));
-        } else if (!embed_mapped) {
+        } else if (!(HnfLoader::is_ngram_table(tensor) ? needs.can_map : embed_mapped)) {
+            // La tabla de n-gramas se mapea siempre que se pueda; las de embeddings, con HELIOS_EMBED_MMAP.
             base += tensor.size;
             base_largest = std::max<uint64_t>(base_largest, tensor.size);
         }
@@ -915,7 +945,8 @@ std::shared_ptr<Model> Model::load(const Config& config, std::string* error) {
         bool auto_window = config.auto_max_seq_len;
         if (auto_window) {
             const uint32_t limit = s.loader.config().get<uint32_t>("max_position_embeddings", 0);
-            const Gemma4Placement roomy = gemma4_placement(s.loader, kVentanaMinima, kPrefillChunk);
+            const Gemma4Placement roomy = gemma4_placement(s.loader, kVentanaMinima, kPrefillChunk,
+                                                           max_prefill_tanda(s.loader, s.is_gemma4));
             if (roomy.fit == Gemma4Fit::Single && roomy.expert_cache_slots == 0 && !roomy.vision_dropped) {
                 plan_seq = kVentanaMinima;
             } else {
@@ -928,7 +959,7 @@ std::shared_ptr<Model> Model::load(const Config& config, std::string* error) {
                           << plan_seq << " tokens" << std::endl;
             }
         }
-        s.placement = gemma4_placement(s.loader, plan_seq, kPrefillChunk);
+        s.placement = gemma4_placement(s.loader, plan_seq, kPrefillChunk, max_prefill_tanda(s.loader, s.is_gemma4));
         if (s.placement.fit == Gemma4Fit::NoFit) {
             *error = "el modelo no cabe en las GPUs disponibles con un contexto de " +
                      std::to_string(plan_seq) + " tokens";
@@ -1043,9 +1074,22 @@ std::shared_ptr<Model> Model::load(const Config& config, std::string* error) {
             return nullptr;
         }
         s.is_gemma4 = s.loader.has_gemma4_config();
+        if (!s.is_gemma4) {
+            const auto mark = [&](const char* key, std::string& value) {
+                value = s.model_config.get<std::string>(key, value);
+            };
+            mark("chat_turn_open", s.chat.turn_open);
+            mark("chat_turn_close", s.chat.turn_close);
+            mark("chat_think_open", s.chat.think_open);
+            mark("chat_think_close", s.chat.think_close);
+            mark("chat_assistant_thinking", s.chat.assistant_thinking);
+            mark("chat_assistant_no_thinking", s.chat.assistant_no_thinking);
+            mark("chat_system_thinking", s.chat.system_thinking);
+            mark("chat_system_no_thinking", s.chat.system_no_thinking);
+        }
 
-        auto ts = s.tokenizer->token_to_id(s.is_gemma4 ? "<|turn>" : "<|im_start|>");
-        auto te = s.tokenizer->token_to_id(s.is_gemma4 ? "<turn|>" : "<|im_end|>");
+        auto ts = s.tokenizer->token_to_id(s.is_gemma4 ? "<|turn>" : s.chat.turn_open);
+        auto te = s.tokenizer->token_to_id(s.is_gemma4 ? "<turn|>" : s.chat.turn_close);
         if (!ts || !te) {
             *error = "el modelo no trae tokens de turno canonicos";
             return nullptr;
@@ -1054,8 +1098,8 @@ std::shared_ptr<Model> Model::load(const Config& config, std::string* error) {
         s.turn_end = *te;
         s.eos_id = s.tokenizer->eos_token_id().value_or(s.is_gemma4 ? 1 : 151645);
         if (!s.is_gemma4) {
-            s.think_open = s.tokenizer->token_to_id("<think>");
-            s.think_close = s.tokenizer->token_to_id("</think>");
+            s.think_open = s.tokenizer->token_to_id(s.chat.think_open);
+            s.think_close = s.tokenizer->token_to_id(s.chat.think_close);
         }
         s.max_seq_len = plan_seq;
         s.base_temperature = config.temperature;
@@ -1128,7 +1172,9 @@ std::shared_ptr<Model> Model::load(const Config& config, std::string* error) {
                 s.secondary_engine->activate();
                 s.secondary_gb.allocate_scratch(*s.secondary_engine, s.model_config, s.arch, 1, scratch_tokens);
                 s.engine->activate();
-                s.split = std::make_unique<Gemma4SplitForward>(*s.engine, *s.secondary_engine, "_s.hidden");
+                // Con hyper-connections (Qwen4) lo que pasa de una GPU a otra son las corrientes.
+                s.split = std::make_unique<Gemma4SplitForward>(*s.engine, *s.secondary_engine,
+                                                               s.arch.has_hc() ? "_s.hc" : "_s.hidden");
             }
         }
 
@@ -1276,8 +1322,8 @@ std::shared_ptr<Model> Model::load(const Config& config, std::string* error) {
         if (const auto id = s.tokenizer->eos_token_id()) s.info.eos_token = s.tokenizer->id_to_token(*id);
         // Se anuncia lo que hay en el tokenizer: sin la marca que cierra, no razona.
         {
-            const char* open = s.is_gemma4 ? "<|channel>" : "<think>";
-            const char* close = s.is_gemma4 ? "<channel|>" : "</think>";
+            const std::string open = s.is_gemma4 ? "<|channel>" : s.chat.think_open;
+            const std::string close = s.is_gemma4 ? "<channel|>" : s.chat.think_close;
             if (s.tokenizer->token_to_id(close)) {
                 s.info.thinking_close = close;
                 if (s.tokenizer->token_to_id(open)) s.info.thinking_open = open;
@@ -1675,7 +1721,15 @@ bool InferenceSession::run_turn(const std::vector<ChatMessage>& messages,
     cudaStream_t stream = s.M.engine_config.stream;
     std::string visible, pending;
     uint32_t visible_tokens = 0, thinking = 0, generated = 0;
-    bool in_think = false, think_cut = false;
+    // Con el formato propio, el prompt puede dejar abierto el pensamiento (con presupuesto,
+    // `<think>` en el Qwen4 y `<think>\n` en un Qwen3.5 convertido con sus marcas): el
+    // modelo ya no escribe la marca y el turno empieza pensando.
+    const std::string& start = gen.max_thinking_tokens <= 0 ? s.M.chat.assistant_no_thinking
+                                                            : s.M.chat.assistant_thinking;
+    bool in_think = !gen.preformatted && !s.is_gemma4 && s.think_open && s.think_close &&
+                    start.find(s.M.chat.think_open) != std::string::npos &&
+                    start.find(s.M.chat.think_close) == std::string::npos;
+    bool think_cut = false;
     // Pensamiento que venía abierto en el prompt: visible, pero con presupuesto.
     bool inline_think = gen.thinking_open && s.think_close.has_value();
     *reason = FinishReason::Eos;
@@ -1946,11 +2000,15 @@ bool InferenceSession::run_turn(const std::vector<ChatMessage>& messages,
         }
 
         // CERRAR EL TURNO, igual que el oráculo: el terminal muestreado aún no
-        // está en KV. Gemma 4 necesita <turn|> siempre; ChatML solo cuando el
-        // runtime corta. Sin esto la continuidad se rompe en el turno 2 aunque
-        // el primero parezca perfecto.
+        // está en KV. Sin esto la continuidad se rompe en el turno 2 aunque el
+        // primero parezca perfecto. También cuando el modelo termina por sí mismo:
+        // la plantilla escribe la respuesta anterior acabada en «<|im_end|>\n» (o
+        // «<turn|>\n»), y sin ese cierre el turno siguiente del formato propio
+        // empezaba con dos tokens menos que la plantilla (Qwen4 contra
+        // encoding_qwen4.py, 2026-12-05). Quien reenvía su prompt (close_turn=false)
+        // pone él el cierre.
         const bool forzado = (*reason != FinishReason::Eos) || think_cut;
-        if (gen.close_turn && ((s.is_gemma4 && natural_stop) || forzado)) {
+        if (gen.close_turn && (natural_stop || forzado)) {
             if (s.position() + 2 < s.kv_config.max_seq_len) {
                 (void)s.forward_one(s.turn_end, stream);
                 for (int32_t t : s.tokenizer->encode("\n", false, false)) {

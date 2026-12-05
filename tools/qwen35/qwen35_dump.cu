@@ -8,7 +8,20 @@
 // atención de cada capa, la salida de cada capa, la norma final y los logits. Comparando los
 // dos volcados se ve en qué capa empieza a apartarse el motor, si se aparta.
 //
+// Vale también para el Qwen4 MoE, contra tools/qwen4/qwen4_ref.py: entonces la salida de cada
+// capa son sus corrientes (hc_count × el ancho), «final» es el último mezclador y se vuelca
+// además lo que la PLE suma en su capa («pleNN»).
+//
 //     qwen35_dump <modelo.hnf> <carpeta de salida> <id> [<id> ...]
+//
+// Con QWEN35_PREFILL=k pasa los k primeros ids de una vez, como el prefill de una sesión, y
+// los demás de uno en uno, y solo vuelca los logits de cada paso a prefill_logits.npy (el
+// primero es el del token k-1): se comparan con las filas k-1… de los logits de la referencia.
+//
+// Con QWEN35_FORZAR=<volcado de la referencia> cada capa recibe como entrada la salida de la
+// anterior según la referencia (emb y capaNN), con su estado empezado de cero, y vuelca sus
+// capaNN y attnNN. Comparado con la referencia da el error de cada capa por sí sola, sin el
+// arrastrado de las anteriores: separa un fallo de una capa de un error que el modelo amplifica.
 //
 // No pasa por InferenceSession: reserva él mismo la caché de las capas de atención y el
 // estado de las lineales.
@@ -17,6 +30,7 @@
 #include "graph_builder.hpp"
 #include "hnf_loader.hpp"
 #include "kernels.hpp"
+#include "linear_state.hpp"
 
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
@@ -53,6 +67,25 @@ void write_npy(const std::filesystem::path& path, const std::vector<float>& data
     f.write(header.data(), header.size());
     f.write(reinterpret_cast<const char*>(data.data()), data.size() * sizeof(float));
     if (!f) throw std::runtime_error("no pude escribir " + path.string());
+}
+
+// Un .npy de float32 en orden C con forma [filas, columnas], como los de las referencias.
+std::vector<float> read_npy(const std::filesystem::path& path, size_t& rows, size_t& cols) {
+    std::ifstream f(path, std::ios::binary);
+    char magic[10];
+    if (!f.read(magic, 10) || std::memcmp(magic, "\x93NUMPY", 6) != 0) throw std::runtime_error("no es un .npy: " + path.string());
+    const size_t header_len = uint8_t(magic[8]) | (size_t(uint8_t(magic[9])) << 8);
+    std::string header(header_len, ' ');
+    f.read(header.data(), header_len);
+    if (header.find("'<f4'") == std::string::npos || header.find("False") == std::string::npos) {
+        throw std::runtime_error("se espera float32 en orden C: " + path.string());
+    }
+    const size_t open = header.find('(');
+    rows = std::stoul(header.substr(open + 1));
+    cols = std::stoul(header.substr(header.find(',', open) + 1));
+    std::vector<float> data(rows * cols);
+    if (!f.read(reinterpret_cast<char*>(data.data()), data.size() * sizeof(float))) throw std::runtime_error("corto: " + path.string());
+    return data;
 }
 
 // Las primeras `count` posiciones de un tensor FP16 del motor, como float.
@@ -94,7 +127,10 @@ int main(int argc, char** argv) {
         GraphBuilder gb;
         const ArchDescriptor arch = gb.detect_architecture(engine, "text", config);
         if (!arch.has_linear()) throw std::runtime_error("este HNF no trae capas de atención lineal: no es de la familia Qwen3.5");
-        gb.allocate_scratch(engine, config, arch, 1, 1);
+        const char* prefill_env = std::getenv("QWEN35_PREFILL");
+        const uint32_t prefill = prefill_env ? static_cast<uint32_t>(std::atoi(prefill_env)) : 0;
+        if (prefill && (prefill < 2 || prefill > ids.size())) throw std::runtime_error("QWEN35_PREFILL fuera de rango");
+        gb.allocate_scratch(engine, config, arch, 1, std::max<uint32_t>(prefill, 1));
 
         // Caché solo para las capas de atención; estado para las lineales. Todo a cero.
         const std::string prefix = "_dump";
@@ -109,19 +145,20 @@ int main(int argc, char** argv) {
             need(cudaMemset(t->ptr, 0, t->size_bytes), "poner a cero");
         };
         uint32_t attention_layers = 0;
+        std::vector<std::string> caches;
+        // El estado de las capas lineales (y el de la PLE, en el Qwen4), como en una sesión.
+        LinearState linear;
+        linear.allocate(engine, prefix, arch);
         for (uint32_t l = 0; l < arch.num_layers; ++l) {
-            if (arch.is_linear(l)) {
-                zeroed(GraphBuilder::linear_state_name(prefix, l),
-                       {arch.lin_value_heads, arch.lin_key_dim, arch.lin_value_dim}, dtype::FP32());
-                zeroed(GraphBuilder::linear_conv_name(prefix, l), {arch.lin_channels(), arch.lin_kernel - 1}, dtype::FP32());
-            } else {
-                const std::string base = prefix + ".layer" + std::to_string(l);
-                zeroed(base + ".k", {1, max_seq, KVH, HD}, dtype::FP16());
-                zeroed(base + ".v", {1, max_seq, KVH, HD}, dtype::FP16());
-                ++attention_layers;
-            }
+            if (arch.is_linear(l)) continue;
+            const std::string base = prefix + ".layer" + std::to_string(l);
+            zeroed(base + ".k", {1, max_seq, KVH, HD}, dtype::FP16());
+            zeroed(base + ".v", {1, max_seq, KVH, HD}, dtype::FP16());
+            caches.push_back(base + ".k");
+            caches.push_back(base + ".v");
+            ++attention_layers;
         }
-        engine.tensors().allocate_and_register("input_tokens", {1, 1}, dtype::INT32());
+        engine.tensors().allocate_and_register("input_tokens", {1, std::max<uint32_t>(prefill, 1)}, dtype::INT32());
         std::cerr << arch.num_layers << " capas (" << attention_layers << " de atención, "
                   << arch.num_layers - attention_layers << " lineales), tipos " << arch.layer_types << std::endl;
 
@@ -194,6 +231,65 @@ int main(int argc, char** argv) {
         }
 
         const size_t D = config.hidden_size(), V = config.vocab_size();
+        // Con hyper-connections la salida de una capa son las corrientes, no `hidden`.
+        const std::string layer_out = arch.has_hc() ? "_s.hc" : "_s.hidden";
+        const size_t layer_width = arch.has_hc() ? size_t(arch.hc_count) * D : D;
+        if (const char* forced = std::getenv("QWEN35_FORZAR")) {
+            std::map<std::string, std::vector<float>> out;
+            char key[32];
+            for (uint32_t l = 0; l < arch.num_layers; ++l) {
+                // Cada capa empieza de cero: su estado y su caché solo ven las entradas forzadas.
+                linear.reset();
+                for (const std::string& name : caches) {
+                    TensorInfo* t = engine.tensors().get(name);
+                    need(cudaMemset(t->ptr, 0, t->size_bytes), "poner a cero");
+                }
+                std::snprintf(key, sizeof(key), "capa%02u", l - 1);
+                size_t rows = 0, cols = 0;
+                const std::vector<float> inputs = read_npy(std::filesystem::path(forced) / (l == 0 ? std::string("emb.npy")
+                                                                                              : std::string(key) + ".npy"),
+                                                           rows, cols);
+                const std::string target = l == 0 ? "_s.hidden" : layer_out;
+                if (rows != ids.size() || cols != (l == 0 ? D : layer_width)) throw std::runtime_error("el volcado forzado no cuadra");
+                for (size_t t = 0; t < ids.size(); ++t) {
+                    need(cudaMemcpy(engine.tensors().get("input_tokens")->ptr, &ids[t], sizeof(int32_t), cudaMemcpyHostToDevice), "token");
+                    engine.update_device_cache_pos(uint32_t(t), 1);
+                    place(uint32_t(t));
+                    std::vector<half> row(cols);
+                    for (size_t c = 0; c < cols; ++c) row[c] = __float2half(inputs[t * cols + c]);
+                    need(cudaMemcpy(engine.tensors().get(target)->ptr, row.data(), cols * sizeof(half), cudaMemcpyHostToDevice), "entrada");
+                    CommandBuffer layer = gb.build_layer_only(config, arch, l, 1, 1, KVCacheParams{prefix, uint32_t(t), max_seq});
+                    engine.execute(layer);
+                    engine.sync();
+                    std::snprintf(key, sizeof(key), "attn%02u", l);
+                    grab(engine, "_s.attn_proj", D, out[key]);
+                    std::snprintf(key, sizeof(key), "capa%02u", l);
+                    grab(engine, layer_out, layer_width, out[key]);
+                }
+            }
+            for (const auto& [name, values] : out) write_npy(out_dir / (name + ".npy"), values, ids.size(), values.size() / ids.size());
+            std::cerr << "capas forzadas con " << forced << " en " << out_dir << std::endl;
+            return 0;
+        }
+        if (prefill) {
+            std::vector<float> rows;
+            TensorInfo* input = engine.tensors().get("input_tokens");
+            for (uint32_t at = 0; at < ids.size();) {
+                const uint32_t n = at == 0 ? prefill : 1;
+                input->shape = {1, n};
+                need(cudaMemcpy(input->ptr, ids.data() + at, n * sizeof(int32_t), cudaMemcpyHostToDevice), "tokens");
+                engine.update_device_cache_pos(int32_t(at), int32_t(n));
+                CommandBuffer cb = gb.build_forward_cached(engine, config, arch, "input_tokens", 1, n, prefix, at, max_seq);
+                engine.execute(cb);
+                engine.sync();
+                grab(engine, "_s.logits", V, rows);
+                at += n;
+            }
+            const size_t steps = rows.size() / V;
+            write_npy(out_dir / "prefill_logits.npy", rows, steps, V);
+            std::cerr << "prefill de " << prefill << " y " << steps - 1 << " pasos sueltos en " << out_dir << std::endl;
+            return 0;
+        }
         std::map<std::string, std::vector<float>> dumps;
         char name[32];
         for (size_t t = 0; t < ids.size(); ++t) {
@@ -222,8 +318,12 @@ int main(int argc, char** argv) {
                     std::snprintf(name, sizeof(name), "ruta%02u", l);
                     for (int32_t e : chosen) dumps[name].push_back(float(e));
                 }
+                if (int32_t(l) == arch.ple_layer) {
+                    std::snprintf(name, sizeof(name), "ple%02u", l);
+                    grab(engine, "_s.ple_out", layer_width, dumps[name]);
+                }
                 std::snprintf(name, sizeof(name), "capa%02u", l);
-                grab(engine, "_s.hidden", D, dumps[name]);
+                grab(engine, layer_out, layer_width, dumps[name]);
             }
             CommandBuffer head = gb.build_head_only(config, arch, 1);
             engine.execute(head);

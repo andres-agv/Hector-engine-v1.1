@@ -1,0 +1,210 @@
+// src/graph_qwen4.cpp
+// ============================================================================
+// QWEN4 MOE: HYPER-CONNECTIONS Y PLE DE N-GRAMAS EN EL GRAFO
+// ============================================================================
+//
+// El Qwen4 es el Qwen3.6 (DeltaNet y atención con puerta, MoE con experto compartido) con dos
+// piezas que cambian el flujo de todas las capas:
+//
+//   - Hyper-connections: el residual son hc_count corrientes del ancho del modelo. Antes de
+//     cada bloque, un mezclador lee las corrientes y deja la entrada del bloque en `normed`,
+//     ya normalizada (sustituye a la norma de entrada); después, la salida del bloque entra
+//     en cada corriente con su peso. El último mezclador hace de norma final.
+//   - PLE de n-gramas, en una capa lineal: un embedding de bigramas y trigramas del token,
+//     de una tabla que vive fuera de la VRAM, que se suma a las corrientes por una puerta y
+//     una convolución dilatada con memoria.
+//
+// Los kernels están en kernels/hyper_conn.cu. La capa que usa todo esto es
+// GraphBuilder::build_layer; la referencia, modeling_qwen4_moe.py de transformers.
+
+#include "graph_builder.hpp"
+#include "../kernels/kernels.hpp"
+
+#include <cuda_runtime.h>
+
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+namespace helios {
+
+namespace {
+
+std::vector<int64_t> integer_list(const ModelConfig& config, const std::string& key) {
+    std::vector<int64_t> values;
+    const std::string text = config.get<std::string>(key, "");
+    size_t at = 0;
+    while (at < text.size()) {
+        size_t end = text.find(',', at);
+        if (end == std::string::npos) end = text.size();
+        values.push_back(std::stoll(text.substr(at, end - at)));
+        at = end + 1;
+    }
+    return values;
+}
+
+} // namespace
+
+// Lo que traen las propiedades del HNF y las formas de los tensores.
+void GraphBuilder::detect_qwen4(const Engine& engine, const std::string& prefix, const ModelConfig& config,
+                                ArchDescriptor& arch) {
+    const auto shape = [&](const std::string& name) -> const std::vector<uint32_t>& {
+        const TensorInfo* t = engine.tensors().get(prefix + "." + name);
+        if (!t) throw std::runtime_error("falta " + prefix + "." + name);
+        return t->shape;
+    };
+    arch.hc_width = config.hidden_size();
+    arch.hc_lowrank = shape("layer0.hc_attn.down.weight")[0];
+    if (shape("layer0.hc_attn.up.weight")[0] != arch.hc_count * arch.hc_width ||
+        shape("layer0.hc_attn.inject.weight")[0] != arch.hc_count) {
+        throw std::runtime_error("las hyper-connections no cuadran con hc_count");
+    }
+    arch.ple_layer = (int32_t)config.get<int64_t>("ple_layer", -1);
+    if (!arch.has_ple()) return;
+    if (!arch.is_linear(uint32_t(arch.ple_layer))) throw std::runtime_error("la PLE solo va en una capa lineal");
+    arch.ple_ngram = (uint32_t)config.get<int64_t>("ple_ngram_size", 0);
+    const uint32_t per = (uint32_t)config.get<int64_t>("ple_heads_per_ngram", 0);
+    arch.ple_heads = (arch.ple_ngram - 1) * per;
+    arch.ple_kernel = (uint32_t)config.get<int64_t>("ple_conv_kernel", 0);
+    const std::vector<int64_t> mult = integer_list(config, "ple_layer_multipliers");
+    const std::vector<int64_t> sizes = integer_list(config, "ple_head_vocab_sizes");
+    const std::vector<int64_t> offsets = integer_list(config, "ple_head_offsets");
+    const auto& table = shape("layer" + std::to_string(arch.ple_layer) + ".ple.ngram_table.weight");
+    if (arch.ple_ngram < 2 || arch.ple_ngram > 4 || per == 0 || arch.ple_kernel < 2 || table.size() != 2 ||
+        mult.size() != arch.ple_ngram || sizes.size() != arch.ple_heads || offsets.size() != arch.ple_heads) {
+        throw std::runtime_error("la configuración de la PLE no es válida");
+    }
+    arch.ple_row = table[1];
+    if (shape("layer" + std::to_string(arch.ple_layer) + ".ple.key.weight")[1] != arch.ple_dim()) {
+        throw std::runtime_error("la tabla de la PLE no cuadra con su proyección");
+    }
+    arch.ple_params = {int32_t(arch.ple_ngram), int32_t(per),
+                       int32_t(config.get<int64_t>("ple_eos_token_id", 0)),
+                       int32_t(config.get<int64_t>("ple_image_token_id", 0))};
+    for (int64_t m : mult) {
+        arch.ple_params.push_back(int32_t(uint32_t(uint64_t(m))));
+        arch.ple_params.push_back(int32_t(uint32_t(uint64_t(m) >> 32)));
+    }
+    for (int64_t s : sizes) arch.ple_params.push_back(int32_t(s));
+    for (size_t h = 0; h < offsets.size(); ++h) {
+        if (sizes[h] <= 0 || offsets[h] < 0 || offsets[h] + sizes[h] > int64_t(table[0])) {
+            throw std::runtime_error("las cabezas de la PLE se salen de su tabla");
+        }
+        arch.ple_params.push_back(int32_t(offsets[h]));
+    }
+}
+
+void GraphBuilder::allocate_qwen4_scratch(Engine& engine, const ArchDescriptor& arch, uint32_t B, uint32_t L) {
+    const auto alloc = [&](const std::string& name, std::vector<uint32_t> shape, DTypeID type) {
+        engine.tensors().allocate_and_register(S(name), shape, type);
+        scratch_names_.push_back(S(name));
+    };
+    const DTypeID half_type = arch.compute_dtype ? arch.compute_dtype : dtype::FP16();
+    const uint32_t D = arch.hc_width, N = arch.hc_count;
+    alloc("hc",        {B, L, N * D}, half_type);
+    alloc("hc_normed", {B, L, N * D}, half_type);
+    alloc("hc_low",    {B, L, arch.hc_lowrank}, half_type);
+    alloc("hc_up",     {B, L, N * D}, half_type);
+    alloc("hc_inj",    {B, L, N}, half_type);
+    if (!arch.has_ple()) return;
+    alloc("ple_ids",   {B, L, arch.ple_heads}, dtype::INT32());
+    alloc("ple_emb",   {B, L, arch.ple_dim()}, half_type);
+    alloc("ple_value", {B, L, D}, half_type);
+    // Tres búferes anchos: la clave (que se normaliza en su sitio y, tras la puerta, guarda
+    // la entrada de la convolución), el valor por corriente y la salida.
+    for (const char* name : {"ple_key", "ple_gv", "ple_out"}) alloc(name, {B, L, N * D}, half_type);
+    const uint32_t count = uint32_t(arch.ple_params.size());
+    alloc("ple_params", {count}, dtype::INT32());
+    if (cudaMemcpy(engine.tensors().get(S("ple_params"))->ptr, arch.ple_params.data(), count * sizeof(int32_t),
+                   cudaMemcpyHostToDevice) != cudaSuccess) {
+        throw std::runtime_error("GraphBuilder: no pude subir los enteros de la PLE");
+    }
+}
+
+void GraphBuilder::build_hc_mixer(CommandBuffer& cb, const ModelConfig& config, const ArchDescriptor& arch,
+                                  const std::string& base, bool inject, uint32_t seq_len) {
+    const auto& ops = OpTypeRegistry::instance();
+    const float inv_n = 1.0f / float(arch.hc_count);
+    auto& norm = cb.add_op(ops.get_id("hc_rmsnorm"), S("hc_normed"));
+    norm.in({S("hc"), base + "norm.weight"});
+    norm.set("group", arch.hc_width);
+    norm.set("eps", config.rms_norm_eps());
+    // m = sigmoide(up(silu(down(Hn) / n))); la sigmoide va dentro de hc_mix.
+    cb.add_matmul(S("hc_low"), S("hc_normed"), base + "down.weight");
+    cb.commands().back().set("seq_len", seq_len);
+    auto& low = cb.add_op(ops.get_id("hc_act"), S("hc_low"));
+    low.in({S("hc_low")});
+    low.set("scale", inv_n);
+    low.set("mode", 0u);
+    cb.add_matmul(S("hc_up"), S("hc_low"), base + "up.weight");
+    cb.commands().back().set("seq_len", seq_len);
+    auto& mix = cb.add_op(ops.get_id("hc_mix"), S("normed"));
+    mix.in({S("hc_normed"), S("hc_up")});
+    mix.set("streams", arch.hc_count);
+    mix.set("width", arch.hc_width);
+    if (!inject) return;
+    // w = 2 · sigmoide(inject(Hn) / n)
+    cb.add_matmul(S("hc_inj"), S("hc_normed"), base + "inject.weight");
+    cb.commands().back().set("seq_len", seq_len);
+    auto& weights = cb.add_op(ops.get_id("hc_act"), S("hc_inj"));
+    weights.in({S("hc_inj")});
+    weights.set("scale", inv_n);
+    weights.set("mode", 1u);
+}
+
+void GraphBuilder::build_hc_inject(CommandBuffer& cb, const ArchDescriptor& arch, const std::string& block) {
+    auto& inject = cb.add_op(OpTypeRegistry::instance().get_id("hc_inject"), S("hc"));
+    inject.in({S("hc_inj"), block});
+    inject.set("streams", arch.hc_count);
+    inject.set("width", arch.hc_width);
+}
+
+std::string GraphBuilder::ple_conv_name(const std::string& kv_prefix, uint32_t layer) {
+    return kv_prefix + ".layer" + std::to_string(layer) + ".ple_conv";
+}
+std::string GraphBuilder::ple_history_name(const std::string& kv_prefix, uint32_t layer) {
+    return kv_prefix + ".layer" + std::to_string(layer) + ".ple_hist";
+}
+
+void GraphBuilder::build_ple(CommandBuffer& cb, const ModelConfig& config, const ArchDescriptor& arch,
+                             uint32_t layer_idx, uint32_t batch_size, uint32_t seq_len, const KVCacheParams* cache) {
+    if (!cache) throw std::runtime_error("GraphBuilder: la PLE necesita el estado de una sesión");
+    if (batch_size != 1) throw std::runtime_error("GraphBuilder: la PLE va de una en una conversación");
+    if (input_tokens_.empty()) throw std::runtime_error("GraphBuilder: la PLE necesita los ids del paso");
+    const auto& ops = OpTypeRegistry::instance();
+    const float eps = config.rms_norm_eps();
+    const auto norm = [&](const char* dst, const std::string& src, const char* weight) {
+        auto& c = cb.add_op(ops.get_id("hc_rmsnorm"), S(dst));
+        c.in({src, W(arch, layer_idx, weight)});
+        c.set("group", arch.hc_width);
+        c.set("eps", eps);
+    };
+    const auto project = [&](const char* dst, const char* weight) {
+        cb.add_matmul(S(dst), S("ple_emb"), W(arch, layer_idx, weight));
+        cb.commands().back().set("seq_len", seq_len);
+    };
+    // Las filas de los n-gramas de cada token, y su embedding.
+    auto& ids = cb.add_op(ops.get_id("ple_ngram"), S("ple_ids"));
+    ids.in({input_tokens_, ple_history_name(cache->kv_prefix, layer_idx), S("ple_params")});
+    ids.set("seq_len", seq_len);
+    cb.add_op(ops.get_id("ple_lookup"), S("ple_emb")).in({W(arch, layer_idx, "ple.ngram_table.weight"), S("ple_ids")});
+    // Una clave por corriente contra la corriente misma decide cuánto valor entra en ella.
+    project("ple_key", "ple.key.weight");
+    norm("ple_key", S("ple_key"), "ple.norm_key.weight");      // hc_rmsnorm admite hacerse en su sitio
+    norm("hc_normed", S("hc"), "ple.norm_query.weight");
+    project("ple_value", "ple.value.weight");
+    auto& gate = cb.add_op(ops.get_id("ple_gate"), S("ple_gv"));
+    gate.in({S("ple_key"), S("hc_normed"), S("ple_value")});
+    gate.set("streams", arch.hc_count);
+    gate.set("width", arch.hc_width);
+    // Y una convolución dilatada, canal a canal, con lo de los tokens anteriores.
+    norm("ple_key", S("ple_gv"), "ple.norm_conv.weight");      // la clave ya no hace falta
+    auto& conv = cb.add_op(ops.get_id("causal_conv_silu"), S("ple_out"));
+    conv.in({S("ple_key"), W(arch, layer_idx, "ple.conv.weight"), ple_conv_name(cache->kv_prefix, layer_idx)});
+    conv.set("seq_len", seq_len);
+    conv.set("dilation", arch.ple_ngram);
+    cb.add_add(S("ple_out"), S("ple_out"), S("ple_gv"));
+    cb.add_add(S("hc"), S("hc"), S("ple_out"));
+}
+
+} // namespace helios

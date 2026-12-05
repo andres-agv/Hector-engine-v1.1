@@ -1510,6 +1510,8 @@ DTypeID HnfLoader::dtype_from_string(const std::string& s) const {
     if (dtype::hqs_v3(candidate)) return candidate;
     if (s == "hq44k_g16") return dtype::HQ44K();
     if (s == "hq8k") return dtype::HQ8K();
+    if (s == "q8_b32") return dtype::Q8B32();
+    if (s == "iq4nl_b32") return dtype::IQ4NLB32();
     if (s == "int8") return dtype::INT8();
     if (s == "int32") return dtype::INT32();
     return DTYPE_INVALID;
@@ -1550,6 +1552,11 @@ bool HnfLoader::load_tensor(std::ifstream& f, const TensorEntry& entry,
     if ((helios::dtype::hqs_v3(dtype) || dtype == helios::dtype::HQ44K() || dtype == helios::dtype::HQ8K()) &&
         ((entry.shape.size() != 2 && !packed_experts) || entry.shape.back() % 256 != 0)) {
         std::cerr << "HnfLoader: x.3 requires a matrix with complete row blocks: " << entry.name << std::endl;
+        return false;
+    }
+    if ((dtype == helios::dtype::Q8B32() || dtype == helios::dtype::IQ4NLB32()) &&
+        (entry.shape.size() != 2 || entry.shape.back() % 32 != 0)) {
+        std::cerr << "HnfLoader: a block-32 table needs rows of a multiple of 32: " << entry.name << std::endl;
         return false;
     }
     const size_t expected_size = dtype_size(dtype, numel);
@@ -1626,7 +1633,8 @@ bool HnfLoader::load_tensor(std::ifstream& f, const TensorEntry& entry,
     // El puntero es estable (compatible con CUDA Graph), pero solo se vuelven
     // residentes las paginas de las filas realmente consultadas.
     const bool map_expert = cached_expert && expert_memory_ == ExpertMemory::Fichero;
-    if (to_host && (mmap_requested || map_expert) && !file_path_.empty()) {
+    const bool map_table = is_ngram_table(entry);
+    if (to_host && (mmap_requested || map_expert || map_table) && !file_path_.empty()) {
         int device = 0;
         int pageable = 0;
         if (cudaGetDevice(&device) == cudaSuccess) {

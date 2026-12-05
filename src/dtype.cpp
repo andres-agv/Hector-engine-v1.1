@@ -4,6 +4,7 @@
 
 #include "dtype.hpp"
 #include <stdexcept>
+#include <tuple>
 
 namespace helios {
 
@@ -170,6 +171,21 @@ void DTypeRegistry::register_builtins() {
     info.is_signed = true;
     info.calc_size = [](size_t n) -> size_t { return ((n + 255) / 256) * 272; };
     register_dtype(info);
+    // Por bloques de 32, para tablas que se leen fila a fila (kernels/hyper_conn.cu):
+    // q8_b32 es Q8_0 (d FP16 y 32 códigos i8) e iq4nl_b32, IQ4_NL (d FP16 y 32 nibbles).
+    for (const auto& [name, bits, bytes] : {std::tuple<const char*, size_t, size_t>{"q8_b32", 8, 34},
+                                            std::tuple<const char*, size_t, size_t>{"iq4nl_b32", 4, 18}}) {
+        info = DTypeInfo{};
+        info.name = name;
+        info.element_bits = bits;
+        info.block_elements = 32;
+        info.block_bytes = bytes;
+        info.is_quantized = true;
+        info.is_signed = true;
+        const size_t block_bytes = bytes;
+        info.calc_size = [block_bytes](size_t n) -> size_t { return ((n + 31) / 32) * block_bytes; };
+        register_dtype(info);
+    }
 }
 
 DTypeID DTypeRegistry::register_dtype(const DTypeInfo& info) {
