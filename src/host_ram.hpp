@@ -74,7 +74,7 @@ inline uint64_t host_ram_total() {
 // ============================================================================
 //
 // Un MoE con caché de expertos (expert_cache.hpp) lee de RAM los que no están en VRAM.
-// Esos pueden estar en tres sitios, y cada uno gasta una RAM distinta:
+// Esos pueden estar en cuatro sitios, y cada uno gasta una RAM distinta:
 //
 //   Completa  La copia entera de los expertos, anclada. Cada fallo de caché es una sola
 //             copia por PCIe: la más rápida (medido en Linux, 4070 Ti: el 26B a 55-69
@@ -82,6 +82,11 @@ inline uint64_t host_ram_total() {
 //             contra 44-56). Es la que más RAM ancla.
 //   Reserva   Solo los que no están en VRAM, anclados y leídos directamente del fichero:
 //             la copia entera no llega a existir. Cada fallo sube uno y baja otro.
+//   Mapeo     Los expertos se quedan en el fichero mapeado, que es caché de disco y se
+//             suelta si hace falta. En cada capa, antes de calcular los expertos, la CPU
+//             copia los que faltan a un anillo anclado del tamaño de una capa, y la tarjeta
+//             los lee de ahí. Solo ancla el anillo (unos 375 MiB en el Qwen 3.6 35B con 8
+//             GB de VRAM), pero cada capa espera a la CPU y el decode va sin CUDA Graph.
 //   Fichero   Solo Linux: los expertos se quedan en el fichero mapeado y la tarjeta los
 //             lee por páginas. No ancla nada (la caché de disco se puede soltar), pero es
 //             la más lenta.
@@ -89,20 +94,23 @@ inline uint64_t host_ram_total() {
 // La completa solo se elige con holgura: lo que deja libre tiene que cubrir el margen y
 // además una quinta parte de la RAM del equipo (al menos 4 GiB), porque esa RAM ya no
 // vuelve mientras el modelo esté cargado y el resto del sistema sigue necesitando la suya.
-// Si no, la reserva; si tampoco cabe, el fichero; si nada cabe, no se carga.
+// Si no, la reserva; si tampoco cabe, el fichero (Linux); luego el mapeo; si nada cabe,
+// no se carga. El fichero va antes que el mapeo porque es lo que se ha medido en Linux;
+// en Windows no existe, así que allí el mapeo es lo que queda cuando la reserva no entra.
 //
 // En Windows hay además un tope para lo anclado que no depende de la RAM libre (ver
 // host_pin_limit): el 2026-12-05 el Qwen 3.6 35B en una RTX 5070 Laptop de 8 GB con
 // 31,6 GiB pasaba la cuenta de RAM y luego cudaHostAlloc fallaba a los 14.394 MiB de
 // reserva, con 15.414 de presupuesto. Lo que no entra en ese tope no se elige.
 
-enum class ExpertMemory { Completa, Reserva, Fichero };
+enum class ExpertMemory { Completa, Reserva, Fichero, Mapeo };
 
 inline const char* expert_memory_name(ExpertMemory mode) {
     switch (mode) {
         case ExpertMemory::Completa: return "copia completa anclada";
         case ExpertMemory::Reserva: return "reserva anclada leída del fichero";
         case ExpertMemory::Fichero: return "fichero mapeado";
+        case ExpertMemory::Mapeo: return "fichero mapeado con anillo anclado";
     }
     return "?";
 }
@@ -111,8 +119,10 @@ struct ExpertMemoryNeeds {
     uint64_t base = 0;      // lo que se ancla en cualquier caso (tablas de embeddings...)
     uint64_t full = 0;      // la copia completa de los expertos, más su búfer de paso
     uint64_t reserve = 0;   // la reserva con los huecos elegidos, más su búfer de paso
+    uint64_t ring = 0;      // el anillo de una capa (los que no están en VRAM), más su búfer de paso
     bool can_reserve = true;  // hay más huecos que top-k: la reserva necesita uno libre
     bool can_map = false;     // la tarjeta lee memoria paginable (Linux con HMM)
+    bool can_ring = false;    // hay fichero del que leer y menos huecos que expertos
 };
 
 struct ExpertMemoryChoice {
@@ -122,7 +132,7 @@ struct ExpertMemoryChoice {
     std::string error;      // si !ok, por qué
 };
 
-// HELIOS_EXPERTOS_RAM=completa|reserva|fichero fuerza el modo (si cabe).
+// HELIOS_EXPERTOS_RAM=completa|reserva|fichero|mapeo fuerza el modo (si cabe).
 // HELIOS_EXPERTOS_RESERVA=0, de antes, equivale a pedir la completa.
 inline int expert_memory_request() {
     const char* forced = std::getenv("HELIOS_EXPERTOS_RAM");
@@ -131,6 +141,7 @@ inline int expert_memory_request() {
         if (value == "completa") return int(ExpertMemory::Completa);
         if (value == "reserva") return int(ExpertMemory::Reserva);
         if (value == "fichero") return int(ExpertMemory::Fichero);
+        if (value == "mapeo") return int(ExpertMemory::Mapeo);
         return -2;  // valor desconocido: se dice al cargar
     }
     const char* off = std::getenv("HELIOS_EXPERTOS_RESERVA");
@@ -152,6 +163,7 @@ inline ExpertMemoryChoice choose_expert_memory(const ExpertMemoryNeeds& needs, u
     const uint64_t comfort = std::max<uint64_t>(4ull << 30, total / 5);
     const uint64_t complete = needs.base + needs.full;
     const uint64_t reserve = needs.base + needs.reserve;
+    const uint64_t ring = needs.base + needs.ring;
     const auto mib = [](uint64_t bytes) { return std::to_string(bytes >> 20) + " MiB"; };
     const auto take = [&](ExpertMemory mode, uint64_t pinned) {
         out.ok = true;
@@ -160,7 +172,7 @@ inline ExpertMemoryChoice choose_expert_memory(const ExpertMemoryNeeds& needs, u
         return out;
     };
     if (forced == -2) {
-        out.error = "HELIOS_EXPERTOS_RAM solo admite completa, reserva o fichero";
+        out.error = "HELIOS_EXPERTOS_RAM solo admite completa, reserva, fichero o mapeo";
         return out;
     }
     if (forced >= 0) {
@@ -174,8 +186,13 @@ inline ExpertMemoryChoice choose_expert_memory(const ExpertMemoryNeeds& needs, u
                         "(solo el driver de Linux lo ofrece)";
             return out;
         }
+        if (mode == ExpertMemory::Mapeo && !needs.can_ring) {
+            out.error = "HELIOS_EXPERTOS_RAM=mapeo necesita el fichero del modelo y menos huecos de caché que expertos";
+            return out;
+        }
         const uint64_t pinned = mode == ExpertMemory::Completa ? complete
-                              : mode == ExpertMemory::Reserva ? reserve : needs.base;
+                              : mode == ExpertMemory::Reserva ? reserve
+                              : mode == ExpertMemory::Mapeo ? ring : needs.base;
         if (fits(pinned)) return take(mode, pinned);
         if (pinned <= usable && !pinnable(pinned)) {
             out.error = std::string("el sistema no deja anclar los expertos en ") + expert_memory_name(mode) +
@@ -193,7 +210,8 @@ inline ExpertMemoryChoice choose_expert_memory(const ExpertMemoryNeeds& needs, u
     }
     if (needs.can_reserve && fits(reserve)) return take(ExpertMemory::Reserva, reserve);
     if (needs.can_map && fits(needs.base)) return take(ExpertMemory::Fichero, needs.base);
-    const uint64_t smallest = needs.can_reserve ? reserve : complete;
+    if (needs.can_ring && fits(ring)) return take(ExpertMemory::Mapeo, ring);
+    const uint64_t smallest = needs.can_ring ? ring : needs.can_reserve ? reserve : complete;
     if (smallest <= usable && !pinnable(smallest)) {
         out.error = "el sistema no deja anclar tanto: los expertos que no caben en VRAM necesitan " +
                     mib(smallest) + " anclados y la tarjeta solo puede ver " + mib(pin_limit) +
@@ -203,7 +221,7 @@ inline ExpertMemoryChoice choose_expert_memory(const ExpertMemoryNeeds& needs, u
     }
     out.error = "no hay RAM suficiente: los expertos que no caben en VRAM necesitan " +
                 mib(smallest) + " anclados";
-    if (!needs.can_map) out.error += " (en este sistema no se pueden leer del fichero mapeado)";
+    if (!needs.can_map && !needs.can_ring) out.error += " (en este sistema no se pueden leer del fichero mapeado)";
     out.error += " y hay " + mib(available) + " disponibles (se dejan " + mib(margin) +
                  " para el sistema); con más VRAM libre irían menos expertos a RAM";
     return out;

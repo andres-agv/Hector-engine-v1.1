@@ -888,6 +888,8 @@ static bool pageable_memory_readable() {
 // memoria paginable no se ancla nada (son páginas del fichero bajo demanda). `full`: la
 // copia completa de los expertos y su búfer de paso. `reserve`: la reserva con `slots`
 // huecos (uno libre para los intercambios) y el búfer de 64 MiB con que se lee del fichero.
+// `ring`: el anillo del modo mapeo, los que no están en VRAM de la capa más grande, y el
+// mismo búfer de paso.
 static ExpertMemoryNeeds expert_memory_needs(const HnfLoader& loader, uint32_t slots, uint32_t experts,
                                              uint32_t top_k) {
     ExpertMemoryNeeds needs;
@@ -895,12 +897,17 @@ static ExpertMemoryNeeds expert_memory_needs(const HnfLoader& loader, uint32_t s
     const char* mapped = getenv("HELIOS_EMBED_MMAP");
     const bool embed_mapped = mapped && *mapped == '1' && needs.can_map;
     uint64_t base = 0, base_largest = 0, full_largest = 0;
+    uint64_t ring_gate_up = 0, ring_down = 0;
     for (const TensorEntry& tensor : loader.tensors()) {
         if (tensor.block != "text_model" || !loader.tensor_lives_in_host_ram(tensor)) continue;
         if (loader.is_cached_expert(tensor)) {
             needs.full += tensor.size;
             full_largest = std::max<uint64_t>(full_largest, tensor.size);
             if (experts) needs.reserve += tensor.size / experts * (experts - (slots - 1));
+            if (experts && slots < experts) {
+                uint64_t& ring = tensor.name.find("gate_up") != std::string::npos ? ring_gate_up : ring_down;
+                ring = std::max<uint64_t>(ring, tensor.size / experts * (experts - slots));
+            }
         } else if (!(HnfLoader::is_ngram_table(tensor) ? needs.can_map : embed_mapped)) {
             // La tabla de n-gramas se mapea siempre que se pueda; las de embeddings, con HELIOS_EMBED_MMAP.
             base += tensor.size;
@@ -911,8 +918,10 @@ static ExpertMemoryNeeds expert_memory_needs(const HnfLoader& loader, uint32_t s
     if (needs.full) {
         needs.full += full_largest;
         needs.reserve += uint64_t(64) << 20;
+        needs.ring = ring_gate_up + ring_down + (uint64_t(64) << 20);
     }
     needs.can_reserve = slots > top_k && slots < experts;
+    needs.can_ring = slots >= top_k && slots < experts && !loader.file_path().empty();
     return needs;
 }
 

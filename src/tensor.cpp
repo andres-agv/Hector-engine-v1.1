@@ -218,6 +218,23 @@ void TensorRegistry::replace_storage(const std::string& name, void* device_ptr, 
     owned_bytes_ += allocation_size;
 }
 
+void TensorRegistry::point_storage(const std::string& name, void* device_ptr, size_t size, bool host_mapped) {
+    TensorInfo& info = at(name);
+    total_bytes_ -= info.size_bytes;
+    if (info.owns_memory) {
+        owned_bytes_ -= info.allocation_size ? info.allocation_size : info.size_bytes;
+        release_tensor_memory(info);
+    }
+    info.ptr = device_ptr;
+    info.allocation_ptr = nullptr;
+    info.allocation_size = 0;
+    info.size_bytes = size;
+    info.owns_memory = false;
+    info.host_mapped = host_mapped;
+    info.file_mapped = false;
+    total_bytes_ += size;
+}
+
 void TensorRegistry::clear() {
     // Free all owned memory
     for (auto& [name, info] : tensors_) {

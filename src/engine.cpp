@@ -3,6 +3,7 @@
 // ==========================================
 
 #include "engine.hpp"
+#include "../kernels/kernels.hpp"
 #include <iostream>
 #include <iomanip>
 #include <stdexcept>
@@ -67,10 +68,13 @@ void Engine::execute(const CommandBuffer& commands) {
 }
 
 // La referencia MoE sincroniza y lee indices en la CPU: capturarla dejaria un
-// grafo con los expertos del primer token para siempre.
+// grafo con los expertos del primer token para siempre. Con la caché de expertos en
+// modo mapeo, el decode MoE también espera a la CPU en cada capa (expert_cache.hpp).
 static bool has_host_synchronized_op(const CommandBuffer& commands) {
+    const bool fetching = kernels::moe_fetch_any();
     for (const auto& cmd : commands.commands()) {
         if (cmd.op == op::MOE_EXPERTS()) return true;
+        if (fetching && cmd.op == op::MOE_EXPERTS_DECODE()) return true;
     }
     return false;
 }

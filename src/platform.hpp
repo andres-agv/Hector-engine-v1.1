@@ -18,6 +18,7 @@
 #include <cstdint>
 #include <iosfwd>
 #include <string>
+#include <vector>
 
 namespace helios {
 namespace platform {
@@ -45,6 +46,17 @@ void unmap(void* base, size_t size);
 
 // Pista de acceso al sistema; no hacer nada es una implementación válida.
 void advise(void* address, size_t size, Advice advice);
+
+// Pide al sistema que traiga ya del disco estos trozos de un fichero mapeado, todos a la
+// vez. En Windows es PrefetchVirtualMemory: con los expertos del Qwen 3.6 que no están en
+// la caché de disco, copiar después del mapeo pasó de 1,4 a 3,2 GB/s (RTX 5070 Laptop,
+// 2026-12-05), porque el disco recibe lecturas grandes en paralelo en vez de fallos de
+// página de uno en uno. En Linux, MADV_WILLNEED en cada trozo.
+struct Range {
+    const void* address = nullptr;
+    size_t size = 0;
+};
+void prefetch(const std::vector<Range>& ranges);
 
 // Tamaño de página (el de las pistas y el de map_anonymous).
 size_t page_size();

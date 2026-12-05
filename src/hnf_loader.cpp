@@ -1580,12 +1580,13 @@ bool HnfLoader::load_tensor(std::ifstream& f, const TensorEntry& entry,
         return false;
     }
 
-    // Expertos de un MoE con caché y reserva: no se leen aquí. La caché de expertos los
-    // trae del fichero directamente a la VRAM y a la reserva, así que la copia completa no
-    // llega a ocupar RAM (antes se anclaba entera y la reserva se llenaba desde ella: el
-    // Qwen 3.6 35B pedía 20 + 13,7 GiB a la vez y dejaba un equipo de 30 GB sin memoria).
+    // Expertos de un MoE con caché y reserva o mapeo: no se leen aquí. La caché de expertos
+    // los trae del fichero directamente a la VRAM y a la reserva (o los deja en el fichero
+    // mapeado), así que la copia completa no llega a ocupar RAM (antes se anclaba entera y
+    // la reserva se llenaba desde ella: el Qwen 3.6 35B pedía 20 + 13,7 GiB a la vez y
+    // dejaba un equipo de 30 GB sin memoria).
     const bool cached_expert = is_cached_expert(entry);
-    if (cached_expert && expert_memory_ == ExpertMemory::Reserva) {
+    if (cached_expert && (expert_memory_ == ExpertMemory::Reserva || expert_memory_ == ExpertMemory::Mapeo)) {
         TensorInfo info;
         info.shape = entry.shape;
         info.dtype = dtype;

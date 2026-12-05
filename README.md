@@ -233,8 +233,8 @@ Python; su lanzador está en `hexos-core/runtime/run-helios-native`.
   «no hay RAM suficiente» y dice cuánta hace falta.
 - En Windows, además, la RAM anclada cuenta como memoria compartida de la GPU,
   que el sistema limita a la mitad de la RAM. El motor lee ese límite antes de
-  cargar y, si los expertos no entran, lo dice («el sistema no deja anclar
-  tanto»). `HELIOS_ANCLABLE_MB` lo sustituye para las pruebas.
+  cargar y no elige un modo que no entre; si ninguno entra, lo dice («el sistema
+  no deja anclar tanto»). `HELIOS_ANCLABLE_MB` lo sustituye para las pruebas.
 - **Un MoE que no cabe en VRAM** (caché de expertos) deja en RAM los expertos que
   no están en la tarjeta, y el motor elige dónde según la RAM que hay:
 
@@ -243,10 +243,12 @@ Python; su lanzador está en `hexos-core/runtime/run-helios-native`.
   | Copia completa | Todos los expertos | La más rápida: una copia por PCIe en cada fallo de caché |
   | Reserva | Solo los que no están en VRAM, leídos directamente del fichero | Un 20-25 % más lenta: cada fallo sube un experto y baja otro |
   | Fichero (solo Linux) | Nada: la tarjeta lee el fichero mapeado | La más lenta; depende del disco |
+  | Mapeo | Un anillo del tamaño de una capa; los expertos se quedan en el fichero mapeado y la CPU copia al anillo los que faltan en cada capa | Como la reserva o algo más rápida si el fichero cabe en la caché de disco; si no, depende del disco |
 
   La copia completa solo se elige si después queda libre el margen más una quinta
   parte de la RAM del equipo (al menos 4 GiB). Si no, la reserva; si tampoco cabe,
-  el fichero; si nada cabe, no se carga. `HELIOS_EXPERTOS_RAM=completa|reserva|fichero`
+  el fichero (Linux) y luego el mapeo; si nada cabe, no se carga.
+  `HELIOS_EXPERTOS_RAM=completa|reserva|fichero|mapeo`
   fuerza un modo (y sigue negándose si no cabe). La copia completa nunca llega a
   existir en modo reserva, así que no hay un momento en que se junten las dos.
 
@@ -279,6 +281,14 @@ Python; su lanzador está en `hexos-core/runtime/run-helios-native`.
   ejemplo), anclar la reserva puede fallar aunque al principio cupiera. Pasó una
   vez en estas pruebas, muy probablemente por eso. Cada parte de la reserva se
   reintenta antes de dar el error, y basta con volver a cargar.
+
+  El Qwen 3.6 35B no cabía en ese portátil en ningún modo: la reserva pedía unos
+  15,7 GB anclados y Windows deja anclar 15,1. Con el modo mapeo (contexto de 4096,
+  52 de 256 huecos, unos 21 GB de RAM disponible) carga sola anclando 1,4 GiB y va a
+  13-18 tok/s la primera vez y 18-23 la segunda (más fichero en la caché de disco). Con el mismo número de huecos que la reserva (62, contexto de 2048 y
+  `HELIOS_VRAM_RESERVA_MB=700`), el texto es idéntico y va a 21-24 tok/s contra
+  16-23. Con poca RAM libre el fichero (21 GB) no cabe en la caché de disco, se lee
+  del disco y baja (12-14 tok/s con 14 GB libres).
 - `HELIOS_RAM_DISPONIBLE_MB` y `HELIOS_RAM_TOTAL_MB` sustituyen la RAM medida y
   solo sirven para las pruebas.
 - El KV y el espacio de trabajo se reservan al cargar según la arquitectura y el

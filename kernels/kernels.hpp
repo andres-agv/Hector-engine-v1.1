@@ -711,6 +711,17 @@ struct MoeExpertCache {
                                          // MOE_CACHE_MISS si hubo que leerlo de la RAM
 };
 constexpr int32_t MOE_CACHE_MISS = 1 << 30;
+// Modo mapeo (expert_cache.hpp): los expertos que no están en VRAM no se pueden leer de la
+// RAM en cualquier momento, así que, antes de calcular una capa, quien lleva la caché los
+// copia a un anillo anclado y apunta el mapa a él. Se registra un enganche por mapa de capa;
+// los kernels de expertos lo llaman con el stream ya parado y los índices en la CPU, y al
+// volver el mapa ya está en la tarjeta. Mientras haya alguno, el decode no va en CUDA Graph.
+using MoeFetchHook = void (*)(void* owner, const int32_t* slot_map, const int32_t* host_indices, size_t count);
+void set_moe_fetch_hook(const int32_t* slot_map, MoeFetchHook hook, void* owner);   // hook nullptr: lo quita
+bool moe_fetch_registered(const int32_t* slot_map);
+bool moe_fetch_any();
+// Llama al enganche del mapa, si lo hay; false si no hay.
+bool moe_fetch(const int32_t* slot_map, const int32_t* host_indices, size_t count);
 // Un solo token sin pasar por la CPU, capturable en un CUDA Graph: lee `indices` y
 // `weights` al ejecutarse, así que pueden cambiar entre repeticiones del grafo.
 // gate_up y down son FP16 o HQ44, cada uno por su lado.

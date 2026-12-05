@@ -152,6 +152,27 @@ ctest --test-dir build --output-on-failure -j 1
   26B de arriba (otra carga a la vez se come el mismo presupuesto). Que el 35B
   cargue aquí pide no anclar los expertos de RAM: diseño en
   `informes/DISENO_MOE_MEMORIA_2026-12-05.md` (no se publica).
+- **Modo mapeo de los expertos** (2026-12-05, pieza A de ese diseño): los que no
+  están en VRAM se quedan en el fichero mapeado (el cargador no los lee) y solo se
+  ancla un anillo del tamaño de una capa (`E - huecos` expertos, unos 360 MiB en el
+  35B). Los kernels de expertos (`run_moe_experts_reference` y
+  `launch_moe_experts_decode`) paran tras el router y llaman al enganche de la capa
+  (`kernels::set_moe_fetch_hook`, por puntero del mapa); `ExpertCache::fetch` pide los
+  trozos al sistema de golpe (`platform::prefetch`: `PrefetchVirtualMemory`, de 1,4 a
+  3,2 GB/s en frío), los copia con la CPU y apunta el mapa. En decode los sube además
+  a la VRAM en ese momento (LRU), para que cada uno se lea del fichero y cruce el PCIe
+  una sola vez; en el prefill se leen del anillo. Con el enganche puesto el decode MoE
+  no va en CUDA Graph (`has_host_synchronized_op`); la espera cuesta unos 77 µs por
+  capa. El automático lo elige detrás de la reserva y del fichero (en Linux con HMM
+  no cambia nada); `HELIOS_EXPERTOS_RAM=mapeo` lo fuerza. El tensor de expertos de
+  cada capa apunta al anillo con `TensorRegistry::point_storage` (no es suyo). Medido
+  en la 5070 Laptop con el Qwen 3.6 35B: carga sola con contexto de 4096 anclando
+  1.458 MiB (antes se negaba) y va a 13-18 tok/s la primera vez y a 18-23 la
+  segunda, con más fichero en la caché de disco; con 2048 y
+  `HELIOS_VRAM_RESERVA_MB=700`, mismos 62 huecos, el texto es idéntico al de la
+  reserva y va a 24,1/21,5 tok/s contra 23,2/16,2 (la reserva hace dos copias por
+  fallo). Con poca RAM libre el fichero no cabe en la caché de disco y se lee del
+  disco: con 14 GB libres bajó a 12-14 tok/s. Sin probar en Linux ni con el Qwen 4.
 - **Lo que describe al modelo va en el HNF** (decidido el 2026-12-04): el motor lo
   lee y lo cuenta, no lo lleva escrito. Aplicado a los modelos ChatML el 2026-12-05:
   el conversor (Hector-convert-v10) guarda las marcas del chat como propiedades `chat_*`

@@ -12,7 +12,9 @@
 #include <cuda_fp16.h>
 #include <algorithm>
 #include <cmath>
+#include <mutex>
 #include <stdexcept>
+#include <unordered_map>
 #include <vector>
 
 namespace helios {
@@ -312,7 +314,45 @@ __global__ void moe_cache_record_kernel(const int32_t* __restrict__ indices, con
     record[k] = slot_map[expert] >= 0 ? expert : (expert | MOE_CACHE_MISS);
 }
 
+struct FetchHook {
+    MoeFetchHook hook = nullptr;
+    void* owner = nullptr;
+};
+std::mutex& fetch_mutex() { static std::mutex m; return m; }
+std::unordered_map<const int32_t*, FetchHook>& fetch_hooks() {
+    static std::unordered_map<const int32_t*, FetchHook> hooks;
+    return hooks;
+}
+
 }  // namespace
+
+void set_moe_fetch_hook(const int32_t* slot_map, MoeFetchHook hook, void* owner) {
+    std::lock_guard<std::mutex> lock(fetch_mutex());
+    if (hook) fetch_hooks()[slot_map] = {hook, owner};
+    else fetch_hooks().erase(slot_map);
+}
+
+bool moe_fetch_registered(const int32_t* slot_map) {
+    std::lock_guard<std::mutex> lock(fetch_mutex());
+    return fetch_hooks().count(slot_map) != 0;
+}
+
+bool moe_fetch_any() {
+    std::lock_guard<std::mutex> lock(fetch_mutex());
+    return !fetch_hooks().empty();
+}
+
+bool moe_fetch(const int32_t* slot_map, const int32_t* host_indices, size_t count) {
+    FetchHook found;
+    {
+        std::lock_guard<std::mutex> lock(fetch_mutex());
+        auto it = fetch_hooks().find(slot_map);
+        if (it == fetch_hooks().end()) return false;
+        found = it->second;
+    }
+    found.hook(found.owner, slot_map, host_indices, count);
+    return true;
+}
 
 void launch_moe_router_input(const half* hidden, const half* scale, float* output, int L, int H,
                              float eps, float factor, cudaStream_t stream) {
@@ -344,6 +384,19 @@ void launch_moe_experts_decode(const half* input, const int32_t* indices, const 
     if (K <= 0 || H <= 0 || I <= 0 || P < I) throw std::invalid_argument("MoE decode: dimensiones inválidas");
     if (cache) {
         if (K > 256) throw std::invalid_argument("MoE decode: demasiados expertos por token para la caché");
+        if (moe_fetch_registered(cache->slot_map)) {
+            // Modo mapeo: los que faltan se traen al anillo antes de calcular.
+            cudaStreamCaptureStatus capturing = cudaStreamCaptureStatusNone;
+            check(cudaStreamIsCapturing(stream, &capturing), "mirar si se captura");
+            if (capturing != cudaStreamCaptureStatusNone) {
+                throw std::runtime_error("MoE decode: el modo mapeo no se puede capturar en un CUDA Graph");
+            }
+            int32_t host_indices[256];
+            check(cudaMemcpyAsync(host_indices, indices, size_t(K) * sizeof(int32_t), cudaMemcpyDeviceToHost, stream),
+                  "leer los expertos del token");
+            check(cudaStreamSynchronize(stream), "esperar al router");
+            moe_fetch(cache->slot_map, host_indices, size_t(K));
+        }
         moe_cache_record_kernel<<<1, K, 0, stream>>>(indices, cache->slot_map, cache->record, K);
         indexed_gemv(input, indices, gate_up, gate_up_hq44, gate_up_scratch, 0, K, 2 * I, H, stream,
                      cache->slot_map, cache->gate_up);
@@ -436,6 +489,8 @@ void run_moe_experts_reference(const half* input, const int32_t* indices, const 
     // vez por tanda. La tanda no mueve la caché: casi todos los expertos salen elegidos.
     std::vector<int32_t> slot_of;
     if (cache) {
+        // Modo mapeo: los que faltan en esta tanda se traen al anillo y el mapa se apunta a él.
+        moe_fetch(cache->slot_map, host_indices.data(), host_indices.size());
         slot_of.resize(size_t(E));
         check(cudaMemcpy(slot_of.data(), cache->slot_map, slot_of.size() * sizeof(int32_t),
                          cudaMemcpyDeviceToHost), "leer el mapa de la caché");

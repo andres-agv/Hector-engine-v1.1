@@ -128,6 +128,9 @@ public:
     // sigue siendo el mismo objeto: quien guardara su dirección sigue viendo el tensor.
     void replace_storage(const std::string& name, void* device_ptr, void* allocation,
                          size_t allocation_size, bool host_mapped);
+    // Igual, pero la memoria no pasa a ser del registro: la suelta quien la dio. Para
+    // memoria que comparten varios tensores (el anillo de la caché de expertos en mapeo).
+    void point_storage(const std::string& name, void* device_ptr, size_t size, bool host_mapped);
     
     // Clear all tensors
     void clear();

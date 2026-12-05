@@ -136,6 +136,16 @@ void unmap(void* base, size_t) {
 
 void advise(void*, size_t, Advice) {}
 
+void prefetch(const std::vector<Range>& ranges) {
+    if (ranges.empty()) return;
+    std::vector<WIN32_MEMORY_RANGE_ENTRY> entries(ranges.size());
+    for (size_t i = 0; i < ranges.size(); ++i) {
+        entries[i].VirtualAddress = const_cast<void*>(ranges[i].address);
+        entries[i].NumberOfBytes = ranges[i].size;
+    }
+    (void)PrefetchVirtualMemory(GetCurrentProcess(), entries.size(), entries.data(), 0);
+}
+
 size_t page_size() { return system_info().dwPageSize; }
 
 uint64_t available_ram_bytes() {
@@ -295,6 +305,10 @@ void advise(void* address, size_t size, Advice advice) {
     const uintptr_t start = reinterpret_cast<uintptr_t>(address);
     const uintptr_t aligned = start - start % page;
     (void)madvise(reinterpret_cast<void*>(aligned), size + size_t(start - aligned), flag);
+}
+
+void prefetch(const std::vector<Range>& ranges) {
+    for (const Range& range : ranges) advise(const_cast<void*>(range.address), range.size, Advice::WillNeed);
 }
 
 size_t page_size() {
