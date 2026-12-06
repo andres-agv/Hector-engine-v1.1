@@ -201,6 +201,7 @@ QImage21Image QImage21Pipeline::generate(Engine& engine, const QImage21Request& 
     }
 
     // 1. Las referencias, por la torre de visión: sus vectores entran al prompt.
+    report_progress(request.progress, "encode", 0, 1);
     auto start = std::chrono::steady_clock::now();
     Qwen35VisionConfig vision;
     std::vector<QImage21PromptImage> images;
@@ -326,7 +327,7 @@ QImage21Image QImage21Pipeline::generate(Engine& engine, const QImage21Request& 
     }
     out.reference_ms += ms_since(start);
 
-    // 2. El DiT: el prefijo una vez y los pasos sobre la imagen.
+    // 4. El DiT: el prefijo una vez y los pasos sobre la imagen.
     start = std::chrono::steady_clock::now();
     // La forma del DiT: los tramos del prefijo y la rejilla de la imagen.
     std::vector<uint32_t> shape = {gh, gw};
@@ -356,6 +357,7 @@ QImage21Image QImage21Pipeline::generate(Engine& engine, const QImage21Request& 
     dit_.set_latents(engine, noise);
     const std::vector<float> sigmas = QImage21Dit::sigmas(config_);
     out.steps = uint32_t(sigmas.size() - 1);
+    report_progress(request.progress, "denoise", 0, out.steps);
     engine.sync();
     const auto steps_start = std::chrono::steady_clock::now();
     for (uint32_t i = 0; i < out.steps; ++i) {
@@ -365,12 +367,17 @@ QImage21Image QImage21Pipeline::generate(Engine& engine, const QImage21Request& 
             engine.sync();
             out.spilled_bytes = spill.check();
         }
+        if (request.progress) {
+            engine.sync();   // el paso hecho de verdad, no solo encolado
+            report_progress(request.progress, "denoise", i + 1, out.steps);
+        }
     }
     const std::vector<float> latents = dit_.latents(engine);
     out.steps_ms = ms_since(steps_start);
     out.denoise_ms = ms_since(start);
 
-    // 3. El VAE. Si no cabe: los búferes del DiT, el codificador y por último el DiT.
+    // 5. El VAE. Si no cabe: los búferes del DiT, el codificador y por último el DiT.
+    report_progress(request.progress, "decode", 0, 1);
     start = std::chrono::steady_clock::now();
     ensure(engine, BLOCK_AUTOENCODER);
     if (!vae_ready_) { vae_.prepare(engine, config_); vae_ready_ = true; }

@@ -13,6 +13,7 @@
 #include "flux2_text_encoder.hpp"
 #include "flux2_vae.hpp"
 #include "hnf_loader.hpp"
+#include "image_progress.hpp"
 
 #include <cstdint>
 #include <string>
@@ -32,6 +33,7 @@ struct Flux2Request {
     uint32_t steps = 0;                     // 0: los del HNF (image_default_steps)
     uint64_t seed = 0;
     std::vector<Flux2Picture> references;   // fotos de referencia (editar); vacío: texto a imagen
+    ImageProgress progress;                 // opcional: fases, pasos y cancelación
 };
 
 struct Flux2Image {

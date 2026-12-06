@@ -12,6 +12,7 @@
 
 #include "engine.hpp"
 #include "hnf_loader.hpp"
+#include "image_progress.hpp"
 #include "host_weight_streamer.hpp"
 #include "qimage21_dit.hpp"
 #include "qimage21_text_encoder.hpp"
@@ -37,6 +38,7 @@ struct QImage21Request {
     uint32_t width = 0, height = 0;
     uint64_t seed = 0;
     std::vector<QImage21Picture> references;   // fotos de referencia (editar); vacío: texto a imagen
+    ImageProgress progress;                    // opcional: fases, pasos y cancelación
 };
 
 struct QImage21Image {

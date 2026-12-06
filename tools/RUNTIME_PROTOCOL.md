@@ -187,6 +187,59 @@ Antes de este cambio (2026-12-04) un turno con adjunto dejaba el KV sin seguimie
 el turno preformateado siguiente no reaprovechaba nada y se apilaba entero detrás
 de lo que hubiera.
 
+## Modelos de imagen (2026-12-06)
+
+Si el HNF declara `image_family` (`flux2`: FLUX.2 [klein]; `qimage21`: hex-image), el mismo
+`helios_runtime --model <hnf>` arranca en modo imagen. `ready` sale enseguida (los pesos se
+cargan con la primera imagen) y trae `model.kind: "image"`; el de un modelo de texto,
+`kind: "text"` (los runtimes anteriores a este cambio no traen `kind`: es texto). Un cliente
+viejo que no lo mire verá `max_seq_len: 0`.
+
+```json
+{"type":"ready","protocol":2,"model":{"kind":"image","architecture":"qimage21","max_seq_len":0, …,
+ "image":{"default_width":1024,"default_height":1024,"size_multiple":32,"max_pixels":4194304,
+          "default_steps":8,"steps_fixed":true,"references":true}}}
+```
+
+| Petición | Campos | Terminal |
+|---|---|---|
+| `image` | `prompt`, `width`, `height`, `steps`, `seed`, `attachment_ids` (todos opcionales salvo `prompt`) | `image_result` o `error` |
+| `attachment`, `attachment_drop`, `cancel`, `status`, `shutdown` | como en texto | como en texto |
+| `turn` | — | `error: not_text_model` |
+
+- `width`/`height`: múltiplos de `size_multiple`, de 256 en adelante y hasta `max_pixels` en
+  total; 0 o ausentes, el tamaño por defecto (con referencias, el de la última foto). Si no:
+  `error: invalid_size`.
+- `steps`: 0 o ausente, `default_steps`. Con `steps_fixed` (hex-image Turbo) se ignora.
+- `seed`: ausente, el runtime elige una y la devuelve en `image_result.seed` para poder repetir
+  la imagen. La misma semilla con el mismo prompt y tamaño da la misma imagen, byte a byte.
+- `attachment_ids`: fotos de referencia para editar («hazlo de noche» sobre la imagen anterior:
+  se sube la imagen como `attachment` y se pide con su id). Se consumen si la imagen sale; si
+  falla o se cancela se pueden reutilizar.
+- Progreso: `{"type":"progress","request_id":"i1","phase":"encode|denoise|decode","step":2,"steps":8}`
+  al empezar cada fase y tras cada paso del DiT.
+- `cancel` con `target` igual al id de la imagen: se para en la siguiente fase o paso; la
+  confirmación (`result`) llega antes que el `error: cancelled` de la imagen.
+- Resultado, el espejo de `attachment`: una línea y, pegados detrás, `bytes` bytes RGB8 fila a
+  fila y un salto de línea.
+
+```json
+{"type":"image_result","request_id":"i1","width":1024,"height":1024,"kind":"rgb8","stride":3072,
+ "bytes":3145728,"seed":7,"steps":8,"references":0,
+ "timings":{"encode_ms":5050,"reference_ms":0,"denoise_ms":13934,"decode_ms":1253,"total_ms":21181},
+ "loads":3,"spilled_mib":0}
+```
+
+- Errores: `insufficient_vram` (no cabe ni repartiendo las piezas; el mensaje dice cuánto pide y
+  cuánto hay libre), `image_failed`, `unknown_attachment`, `invalid_size`, `cancelled`.
+  `spilled_mib > 0` en un resultado dice que Windows tuvo que poner memoria de la tarjeta en la
+  RAM y la imagen fue mucho más lenta: hay otro programa ocupando la VRAM.
+- El modelo de texto y el de imagen son procesos distintos. En una tarjeta de 8 GB no caben los
+  dos: el cliente cierra (`shutdown`) el de texto antes de generar y lo vuelve a abrir después.
+
+Medido en una RTX 5070 Laptop de 8 GB, 1024²: hex-image 21 s la primera imagen (con la carga) y
+11 s las siguientes; FLUX.2 [klein] 13 s y 5,7 s; edición con una referencia, 17 s y 9 s.
+
 ## Evidencia
 
 [Test de protocolo real](../tests/test_runtime_cancellation.py) y

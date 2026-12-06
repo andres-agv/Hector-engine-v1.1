@@ -164,6 +164,7 @@ Flux2Image Flux2Pipeline::generate(Engine& engine, const Flux2Request& request) 
     check_fits(engine, Flux2Dit::working_bytes(config_, grids[0].first, grids[0].second, ref_grids), vae_work);
 
     // 1. El prompt, por el codificador. Si no cabe con el DiT (FP16 en 12 GB), el DiT se libera.
+    report_progress(request.progress, "encode", 0, 1);
     auto start = std::chrono::steady_clock::now();
     const HTFTokenizer* tokenizer = loader_.tokenizer();
     if (!tokenizer) throw std::runtime_error("el HNF no trae tokenizer");
@@ -198,6 +199,7 @@ Flux2Image Flux2Pipeline::generate(Engine& engine, const Flux2Request& request) 
     out.reference_ms = ms_since(start);
 
     // 3. El DiT. Si no cabe con el codificador, el codificador se va (vuelve en el próximo prompt).
+    report_progress(request.progress, "denoise", 0, out.steps);
     start = std::chrono::steady_clock::now();
     if (dit_grids_ != grids) release_dit(engine);
     const uint64_t dit_work = dit_grids_.empty() ? Flux2Dit::working_bytes(config_, grids[0].first, grids[0].second, ref_grids) : 0;
@@ -230,6 +232,10 @@ Flux2Image Flux2Pipeline::generate(Engine& engine, const Flux2Request& request) 
             traza_libre("tras el primer paso");
             spill_check();
         }
+        if (request.progress) {
+            engine.sync();   // el paso hecho de verdad, no solo encolado
+            report_progress(request.progress, "denoise", i + 1, out.steps);
+        }
     }
     const std::vector<float> latents = dit_.latents(engine);
     out.steps_ms = ms_since(steps_start);
@@ -237,6 +243,7 @@ Flux2Image Flux2Pipeline::generate(Engine& engine, const Flux2Request& request) 
 
     // 4. El VAE, en FP32. Si no cabe, primero se sueltan los búferes del DiT, luego el codificador
     // de texto y por último el DiT.
+    report_progress(request.progress, "decode", 0, 1);
     start = std::chrono::steady_clock::now();
     ensure(engine, BLOCK_AUTOENCODER);
     if (!vae_ready_) { vae_.prepare(engine, config_); vae_ready_ = true; }
