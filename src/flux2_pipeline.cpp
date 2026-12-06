@@ -1,7 +1,7 @@
 #include "flux2_pipeline.hpp"
 
 #include "gemma4_vision_preprocess.hpp"
-#include "platform.hpp"
+#include "vram_budget.hpp"
 
 #include <cuda_runtime.h>
 
@@ -30,27 +30,7 @@ constexpr uint64_t kMargin = uint64_t(384) << 20;
 constexpr uint64_t kEncoderExtra = uint64_t(448) << 20;
 constexpr uint64_t kDitExtra = uint64_t(512) << 20;
 
-const unsigned char* device_luid() {
-    static unsigned char luid[8] = {};
-    static const bool read = [] {
-        int device = 0;
-        cudaDeviceProp prop{};
-        if (cudaGetDevice(&device) == cudaSuccess && cudaGetDeviceProperties(&prop, device) == cudaSuccess)
-            std::memcpy(luid, prop.luid, sizeof(luid));
-        return true;
-    }();
-    (void)read;
-    return luid;
-}
-
-// VRAM libre de verdad: la que ve CUDA menos la que ocupan otros procesos, que en Windows
-// cudaMemGetInfo no descuenta (ver platform::gpu_vram_used_by_others).
-uint64_t free_vram() {
-    size_t free = 0, total = 0;
-    if (cudaMemGetInfo(&free, &total) != cudaSuccess) return 0;
-    const uint64_t others = platform::gpu_vram_used_by_others(device_luid());
-    return free > others ? free - others : 0;
-}
+uint64_t free_vram() { return free_vram_bytes(); }
 
 bool fits(uint64_t bytes, uint64_t margin = kMargin) { return free_vram() > bytes + margin; }
 
@@ -150,9 +130,7 @@ void Flux2Pipeline::check_fits(Engine& engine, uint64_t dit_work, uint64_t vae_w
     const uint64_t encoder = loader_.block_vram_bytes(BLOCK_TEXT_MODEL) + kEncoderExtra;
     const uint64_t dit = loader_.block_vram_bytes(BLOCK_DIFFUSION) + dit_work + kDitExtra;
     const uint64_t need = std::max({encoder, dit, vae_work}) + kMargin;
-    size_t cuda_free = 0, total = 0;
-    (void)cudaMemGetInfo(&cuda_free, &total);
-    const uint64_t others = platform::gpu_vram_used_by_others(device_luid());
+    const uint64_t others = vram_used_by_other_processes();
     const uint64_t have = free_vram() + droppable;
     if (have >= need) return;
     std::string message = "FLUX.2 no cabe en la tarjeta: hacen falta " + mib(need) + " de VRAM, aun cargando las piezas de una en una, y hay " +
@@ -177,11 +155,8 @@ Flux2Image Flux2Pipeline::generate(Engine& engine, const Flux2Request& request) 
 
     // 0. Antes de nada, si cabe. El VAE se carga primero: es pequeño, no se suelta nunca y sin él
     // no se sabe lo que pide al decodificar. Si no cabe, se dice ahora y no a mitad de la imagen.
-    const uint64_t shared_start = platform::gpu_process_shared_usage(device_luid());
-    const auto spill_check = [&] {
-        const uint64_t shared = platform::gpu_process_shared_usage(device_luid());
-        if (shared > shared_start) out.spilled_bytes = std::max(out.spilled_bytes, shared - shared_start);
-    };
+    VramSpillWatch spill;
+    const auto spill_check = [&] { out.spilled_bytes = spill.check(); };
     ensure(engine, BLOCK_AUTOENCODER);
     if (!vae_ready_) { vae_.prepare(engine, config_); vae_ready_ = true; }
     uint64_t vae_work = vae_.decode_bytes(out.height, out.width);

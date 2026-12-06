@@ -1703,6 +1703,8 @@ bool HnfLoader::load_tensor(std::ifstream& f, const TensorEntry& entry,
             to_host = false;
         } else {
             allocation_ptr = h_ptr;
+            // Los del filtro son cientos (un DiT entero) y se resumen al subir por fases.
+            if (!host_ram_filter_ || !host_ram_filter_(entry))
             std::cout << "  [RAM] " << entry.name << " ("
                       << entry.size / (1024 * 1024) << " MB fuera de VRAM)" << std::endl;
         }

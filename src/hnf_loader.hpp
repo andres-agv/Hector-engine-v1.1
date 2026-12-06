@@ -648,6 +648,12 @@ public:
         tensor_filter_ = std::move(filter);
     }
     bool load_block(const std::string& block_name, Engine& engine);
+    // Los tensores que cumplan esto se cargan en RAM anclada (cudaHostAlloc) y no en la
+    // VRAM: los que se suben por fases con HostWeightStreamer. Vacío: ninguno.
+    void set_host_ram_filter(std::function<bool(const TensorEntry&)> filter) {
+        host_ram_filter_ = std::move(filter);
+    }
+    bool has_host_ram_filter() const { return bool(host_ram_filter_); }
     
     // Unload specific block from GPU (free VRAM)
     // CK calls this before loading a different modality
@@ -712,6 +718,7 @@ public:
         // Con caché de expertos, los expertos de un MoE quedan fuera de la VRAM y allí solo
         // está la caché (expert_cache.hpp). Lo decide la colocación del modelo.
         if (is_cached_expert(entry)) return true;
+        if (host_ram_filter_ && host_ram_filter_(entry)) return true;
         if (is_ngram_table(entry)) return true;
         return embed_offload_requested() &&
                entry.name.find("token_embedding") != std::string::npos &&
@@ -843,6 +850,7 @@ private:
     std::vector<uint8_t> htf_data_;  // Cached HTF blob for lazy loading
     bool htf_loaded_ = false;
     std::function<bool(const TensorEntry&)> tensor_filter_;
+    std::function<bool(const TensorEntry&)> host_ram_filter_;
     
     // Block loading state
     BlockState block_states_[HNF_BLOCK_COUNT];

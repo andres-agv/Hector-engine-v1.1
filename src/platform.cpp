@@ -216,6 +216,28 @@ uint64_t gpu_vram_used_by_others(const unsigned char luid[8]) {
     return adapter > own ? uint64_t(adapter - own) : 0;
 }
 
+uint64_t gpu_adapter_dedicated_usage(const unsigned char luid[8]) {
+    const long long adapter = read_counter((L"\\GPU Adapter Memory(" + gpu_instance(luid) + L")\\Dedicated Usage").c_str());
+    return adapter > 0 ? uint64_t(adapter) : 0;
+}
+
+uint64_t gpu_dedicated_bytes(const unsigned char luid[8]) {
+    IDXGIFactory1* factory = nullptr;
+    if (FAILED(CreateDXGIFactory1(__uuidof(IDXGIFactory1), reinterpret_cast<void**>(&factory)))) return 0;
+    uint64_t bytes = 0;
+    IDXGIAdapter1* adapter = nullptr;
+    for (UINT i = 0; factory->EnumAdapters1(i, &adapter) != DXGI_ERROR_NOT_FOUND; ++i) {
+        DXGI_ADAPTER_DESC1 desc;
+        const bool same = SUCCEEDED(adapter->GetDesc1(&desc)) &&
+                          std::memcmp(&desc.AdapterLuid, luid, sizeof(desc.AdapterLuid)) == 0;
+        if (same) bytes = uint64_t(desc.DedicatedVideoMemory);
+        adapter->Release();
+        if (same) break;
+    }
+    factory->Release();
+    return bytes;
+}
+
 uint64_t gpu_process_shared_usage(const unsigned char luid[8]) {
     const long long shared = process_counter(luid, L"Shared Usage");
     return shared > 0 ? uint64_t(shared) : 0;
@@ -375,6 +397,8 @@ uint64_t gpu_shared_budget_bytes(const unsigned char*) { return 0; }
 uint64_t gpu_vram_used_by_others(const unsigned char*) { return 0; }
 
 uint64_t gpu_process_shared_usage(const unsigned char*) { return 0; }
+uint64_t gpu_adapter_dedicated_usage(const unsigned char*) { return 0; }
+uint64_t gpu_dedicated_bytes(const unsigned char*) { return 0; }
 
 std::string home_dir() {
     const char* value = std::getenv("HOME");

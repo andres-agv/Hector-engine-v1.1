@@ -137,6 +137,8 @@ set(ENGINE_SOURCES
     src/flux2_dit.cpp
     src/flux2_vae.cpp
     src/flux2_pipeline.cpp
+    src/vram_budget.cpp
+    src/host_weight_streamer.cpp
     src/qimage21_text_encoder.cpp
     src/qimage21_dit.cpp
     src/qimage21_vae.cpp

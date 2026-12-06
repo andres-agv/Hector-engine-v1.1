@@ -75,6 +75,14 @@ uint64_t gpu_shared_budget_bytes(const unsigned char luid[8]);
 // 0 en Linux, donde cudaMemGetInfo ya descuenta a los demás, o si no se puede saber.
 uint64_t gpu_vram_used_by_others(const unsigned char luid[8]);
 
+// VRAM de la tarjeta en uso por todos los procesos, este incluido, y el tamaño de la memoria
+// dedicada según WDDM (DXGI). Su resta es lo libre de verdad: cudaMemGetInfo unas veces ve a
+// los demás procesos (un motor con sus pesos fijos) y otras no (memoria que WDDM puede
+// desalojar), así que restar solo lo de los demás a lo que dice CUDA cuenta doble cuando sí
+// los ve. 0 en Linux o si no se puede saber.
+uint64_t gpu_adapter_dedicated_usage(const unsigned char luid[8]);
+uint64_t gpu_dedicated_bytes(const unsigned char luid[8]);
+
 // Memoria del sistema que el proceso usa como memoria de la tarjeta («Shared Usage» en
 // Windows): la RAM anclada y, si WDDM se quedó sin VRAM, lo que desalojó a la RAM.
 // Comparada antes y después de reservar dice si algo cayó fuera de la VRAM. 0 en Linux.
