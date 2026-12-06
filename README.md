@@ -41,8 +41,12 @@ safetensors; los convierte [Hector-convert-v10](https://github.com/andres-agv/He
 - **Generación de imagen, empezada.** FLUX.2 [klein] 4B (Apache 2.0): el
   conversor ya escribe su HNF (codificador Qwen3, transformer de difusión y VAE,
   componentes de tipo 5 y 6) y `tools/flux2/flux2_ref.py` es la referencia con
-  diffusers, con edición a partir de imágenes. El motor reconoce esos componentes
-  pero aún no los carga: rechaza el fichero diciéndolo.
+  diffusers, con edición a partir de imágenes. En el motor está el codificador de
+  texto (`src/flux2_text_encoder.*`): 512 tokens con su relleno, que solo ve el
+  prompt real (límite de claves en la atención de prefill). Comparado con la
+  referencia fp32 con `flux2_dump`: 0,1-0,2 % de error en los tokens reales y
+  0,2-0,95 % en el relleno, que en transformers fp16 o bf16 llega al 10-34 %.
+  Faltan el transformer de difusión y el VAE.
 - **Visión.** Gemma 4 con torre (E2B/E4B y 26B). Por `helios_runtime` un turno
   admite varias imágenes y las ya procesadas se reaprovechan del KV (comprobado
   con el E4B); `helios_server` admite una por turno. La torre
@@ -338,7 +342,8 @@ rutas mantienen cada operación fusionada.
   - `tools/qwen35/`: volcados capa a capa de Qwen 3.5 y sus referencias en Python.
     `qwen35_dump` vale también para el Qwen4.
   - `tools/qwen4/`: el Qwen4 sintético y su referencia, con transformers.
-  - `tools/flux2/`: referencia de FLUX.2 [klein] con diffusers y sus volcados.
+  - `tools/flux2/`: referencia de FLUX.2 [klein] con diffusers y sus volcados, y
+    `flux2_dump`, que compara el motor con ella.
   - `tools/bench/`: bancos de velocidad de los kernels GEMV.
   - `tools/quant_bench/`: banco de fidelidad de la cuantización, con su README.
 - `tests/`: todas las pruebas.

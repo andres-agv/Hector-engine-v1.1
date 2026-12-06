@@ -56,8 +56,8 @@ enum BlockID : uint32_t {
     BLOCK_AUDIO           = 0x2,
     BLOCK_VIDEO           = 0x3,
     BLOCK_SPATIAL_3D      = 0x4,
-    BLOCK_PERSONALITY     = 0x5,
-    BLOCK_MEMORY          = 0x6,
+    BLOCK_DIFFUSION       = 0x5,   // transformer de difusión (FLUX.2, `dit.*`)
+    BLOCK_AUTOENCODER     = 0x6,   // VAE de imagen (`vae.*`)
     BLOCK_CORTEX          = 0x7,
     BLOCK_CODE_EXEC       = 0x8,
     BLOCK_TOKENIZER       = 0x9,   // HTF multi-domain
@@ -72,7 +72,7 @@ enum BlockID : uint32_t {
 inline const char* block_name(uint32_t id) {
     static const char* names[16] = {
         "text_model", "vision", "audio", "video",
-        "spatial_3d", "personality", "memory", "cortex",
+        "spatial_3d", "diffusion", "autoencoder", "cortex",
         "code_exec", "tokenizer", "execution_hints", "exec_hints_bin",
         "tools", "expert_router", "reserved_0", "reserved_1"
     };

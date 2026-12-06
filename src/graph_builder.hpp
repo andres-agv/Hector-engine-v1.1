@@ -67,6 +67,9 @@ struct KVCacheParams {
     std::string kv_prefix;       // "_kv" → "_kv.layer{N}.k/v"
     uint32_t cache_position;     // Current write position
     uint32_t max_cache_len;      // Maximum cache length
+    // > 0: en el prefill ninguna query ve claves desde esta posición. Es la máscara de relleno
+    // de un codificador (FLUX.2): los rellenos atienden solo al prompt real.
+    uint32_t key_limit = 0;
 };
 
 // External tensors required only by Gemma 4 multimodal prefill. Token tensors

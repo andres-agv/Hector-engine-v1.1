@@ -133,6 +133,7 @@ set(ENGINE_SOURCES
     src/gemma4_unified_adapter.cpp
     src/graph_builder.cpp
     src/graph_qwen4.cpp
+    src/flux2_text_encoder.cpp
     src/sampler.cpp
     src/htf_tokenizer.cpp
     src/chat_template.cpp
@@ -338,6 +339,11 @@ add_executable(qwen35_dump tools/qwen35/qwen35_dump.cu)
 target_link_libraries(qwen35_dump PRIVATE helios-engine)
 add_executable(qwen35_vision_dump tools/qwen35/qwen35_vision_dump.cu)
 target_link_libraries(qwen35_vision_dump PRIVATE helios-engine)
+
+# FLUX.2 [klein] frente a tools/flux2/flux2_ref.py. No es un add_test: necesita el HNF y los
+# volcados de la referencia, que no viven en el repositorio.
+add_executable(flux2_dump tools/flux2/flux2_dump.cu)
+target_link_libraries(flux2_dump PRIVATE helios-engine)
 
 # Cola MoE de una capa real contra el oraculo FP32. Necesita references/ y no es
 # un add_test porque esos datos no viven en el repositorio.

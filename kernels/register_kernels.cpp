@@ -1225,6 +1225,19 @@ void register_attention_kernels(Engine& engine) {
                 throw std::runtime_error(
                     "ATTENTION_PREFILL_CACHED: unsupported head geometry");
             }
+            // Límite de claves (relleno del codificador de FLUX.2): solo lo sabe el kernel de
+            // referencia, que es el que corre entonces.
+            const uint32_t key_limit = cmd.get<uint32_t>("key_limit", 0);
+            if (key_limit > 0) {
+                if (bidir_end > bidir_begin || window_size > 0) {
+                    throw std::runtime_error("ATTENTION_PREFILL_CACHED: key_limit sin bloque bidireccional ni ventana");
+                }
+                launch_attention_prefill_limited_fp16(
+                    as_fp16_const(q), as_fp16_const(k_cache), as_fp16_const(v_cache), as_fp16(output),
+                    (int)seq_new, (int)past_len, (int)num_heads, (int)num_kv_heads, (int)head_dim,
+                    (int)max_seq_len, scale, (int)key_limit, ctx.stream, (int)cache_slots);
+                return;
+            }
             // Only the fused and GEMM paths know the image block; falling back
             // to a causal kernel would silently change what the model sees.
             if (bidir_end > bidir_begin) {

@@ -533,6 +533,14 @@ void launch_attention_prefill_cached_fp16(
     int head_dim, int max_seq_len, float scale, int window_size,
     cudaStream_t stream, int cache_slots = 0);
 
+// Lo mismo, pero ninguna query ve claves desde key_limit: los tokens de relleno de un codificador
+// (FLUX.2) atienden solo al prompt real, como con la máscara de relleno de transformers.
+void launch_attention_prefill_limited_fp16(
+    const half* q, const half* k_cache, const half* v_cache, half* output,
+    int seq_new, int past_len, int num_heads, int num_kv_heads,
+    int head_dim, int max_seq_len, float scale, int key_limit,
+    cudaStream_t stream, int cache_slots = 0);
+
 // Same FP32 arithmetic/partitioning, coalesced shared-memory merge and ring walk.
 void launch_attention_prefill_cached_coalesced_fp16(
     const half* q, const half* k_cache, const half* v_cache, half* output,

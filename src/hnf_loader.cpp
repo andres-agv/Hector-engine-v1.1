@@ -112,6 +112,8 @@ bool HnfLoader::open_hnf10(std::ifstream& f) {
         switch (c.kind) {
             case hnf10::TEXT: block = BLOCK_TEXT_MODEL; text = &c; block_of[c.id] = "text_model"; break;
             case hnf10::VISION: block = BLOCK_VISION; block_of[c.id] = "vision"; break;
+            case hnf10::DIFFUSION: block = BLOCK_DIFFUSION; block_of[c.id] = "diffusion"; break;
+            case hnf10::AUTOENCODER: block = BLOCK_AUTOENCODER; block_of[c.id] = "autoencoder"; break;
             case hnf10::TOKENIZER: block = BLOCK_TOKENIZER; break;
             case hnf10::CONFIG: block = BLOCK_EXEC_HINTS_BIN; break;
             case hnf10::TEMPLATE: {
@@ -245,8 +247,8 @@ BlockID HnfLoader::block_id_from_name(const std::string& name) const {
     if (name == "audio") return BLOCK_AUDIO;
     if (name == "video") return BLOCK_VIDEO;
     if (name == "spatial_3d") return BLOCK_SPATIAL_3D;
-    if (name == "personality") return BLOCK_PERSONALITY;
-    if (name == "memory") return BLOCK_MEMORY;
+    if (name == "diffusion") return BLOCK_DIFFUSION;
+    if (name == "autoencoder") return BLOCK_AUTOENCODER;
     if (name == "cortex") return BLOCK_CORTEX;
     if (name == "code_exec") return BLOCK_CODE_EXEC;
     if (name == "tokenizer") return BLOCK_TOKENIZER;

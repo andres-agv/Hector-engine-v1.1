@@ -115,6 +115,51 @@ static void run(int heads, int kvh, int hd, int window, int slots,
     std::fflush(stdout);
 }
 
+// Límite de claves (relleno del codificador de FLUX.2): las queries antes del límite, como el
+// prefill causal y bit a bit iguales; las de después, solo las claves [0, limit).
+static void run_limited(int heads, int kvh, int hd, int seq, int limit) {
+    Stream stream;
+    const size_t qn = size_t(seq) * heads * hd, kn = size_t(seq) * kvh * hd;
+    std::vector<half> q(qn), k(kn), v(kn), causal(qn), limited(qn);
+    uint32_t seed = 31 + hd + limit;
+    for (auto& x : q) x = __float2half(random_value(seed) * .5f);
+    for (auto& x : k) x = __float2half(random_value(seed) * 2.f);
+    for (auto& x : v) x = __float2half(random_value(seed));
+    Device<half> dq(qn), dk(kn), dv(kn), dc(qn), dl(qn);
+    ck(cudaMemcpy(dq.p, q.data(), qn * 2, cudaMemcpyHostToDevice));
+    ck(cudaMemcpy(dk.p, k.data(), kn * 2, cudaMemcpyHostToDevice));
+    ck(cudaMemcpy(dv.p, v.data(), kn * 2, cudaMemcpyHostToDevice));
+    const float scale = 1.f / std::sqrt(float(hd));
+    launch_attention_prefill_cached_fp16(dq.p, dk.p, dv.p, dc.p, seq, 0, heads, kvh, hd, seq, scale, 0, stream.s, seq);
+    launch_attention_prefill_limited_fp16(dq.p, dk.p, dv.p, dl.p, seq, 0, heads, kvh, hd, seq, scale, limit, stream.s, seq);
+    ck(cudaStreamSynchronize(stream.s));
+    ck(cudaMemcpy(causal.data(), dc.p, qn * 2, cudaMemcpyDeviceToHost));
+    ck(cudaMemcpy(limited.data(), dl.p, qn * 2, cudaMemcpyDeviceToHost));
+    if (std::memcmp(causal.data(), limited.data(), size_t(limit) * heads * hd * 2))
+        throw std::runtime_error("key_limit changes the queries before the limit");
+    double error = 0;
+    for (int qi : {0, limit - 1, limit, (limit + seq) / 2, seq - 1}) for (int h : {0, heads - 1}) {
+        const int end = std::min(qi + 1, limit), kh = h / (heads / kvh);
+        std::vector<double> scores(end);
+        double maximum = -INFINITY, denom = 0;
+        for (int p = 0; p < end; ++p) {
+            double dot = 0;
+            for (int d = 0; d < hd; ++d)
+                dot += double(__half2float(q[(size_t(qi) * heads + h) * hd + d])) * __half2float(k[(size_t(p) * kvh + kh) * hd + d]);
+            scores[p] = dot * scale;
+            maximum = std::max(maximum, scores[p]);
+        }
+        for (auto& x : scores) { x = std::exp(x - maximum); denom += x; }
+        for (int d = 0; d < hd; ++d) {
+            double value = 0;
+            for (int p = 0; p < end; ++p) value += scores[p] * __half2float(v[(size_t(p) * kvh + kh) * hd + d]);
+            error = std::max(error, std::fabs(value / denom - __half2float(limited[(size_t(qi) * heads + h) * hd + d])));
+        }
+    }
+    if (error >= .001) throw std::runtime_error("key_limit CPU error >= 0.001");
+    std::printf("PASS key_limit h=%d kvh=%d hd=%d seq=%d limit=%d cpu_max=%.8g\n", heads, kvh, hd, seq, limit, error);
+}
+
 int main(int argc, char** argv) {
     try {
         const bool e4b_only = argc > 1 && std::strcmp(argv[1], "--bench-e4b") == 0;
@@ -149,8 +194,11 @@ int main(int argc, char** argv) {
         }
         run(4, 4, 256, 128, 1024, 128, 512, false, false);
         run(16, 8, 256, 0, 1024, 128, 512, true, false);
-        std::printf("PASS: %d prefill cases; exact GPU parity, CPU FP64 reference, graph replay\n",
-                    e4b_only ? 36 : 63);
+        // El codificador de FLUX.2 (Qwen3-4B): 512 tokens, unos pocos reales.
+        run_limited(32, 8, 128, 512, 24);
+        run_limited(4, 1, 64, 40, 1);
+        std::printf("PASS: %d prefill cases; exact GPU parity, CPU FP64 reference, graph replay, key limit\n",
+                    e4b_only ? 38 : 65);
     } catch (const std::exception& e) {
         std::fprintf(stderr, "FAIL: %s\n", e.what()); return 1;
     }

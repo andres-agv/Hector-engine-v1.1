@@ -779,7 +779,8 @@ __device__ __forceinline__ void attention_prefill_cached_body(
     int max_seq_len,
     int cache_slots,
     float scale,
-    int window_size
+    int window_size,
+    int key_limit = 0                    // > 0: ninguna query ve claves desde esta posición
 ) {
     const int q_idx = blockIdx.x;        // 0..seq_new-1
     const int h = blockIdx.y;            // 0..num_heads-1
@@ -788,7 +789,10 @@ __device__ __forceinline__ void attention_prefill_cached_body(
     if (q_idx >= seq_new || h >= num_heads) return;
 
     const int kv_h = (num_kv_heads == num_heads) ? h : (h / (num_heads / num_kv_heads));
-    const int total_kv = past_len + q_idx + 1;   // causal: hasta mi posición
+    // Causal: hasta mi posición. Con key_limit, además, solo las claves anteriores a él: así
+    // los tokens de relleno de un codificador (FLUX.2) ven el prompt y no a otros rellenos.
+    const int causal_kv = past_len + q_idx + 1;
+    const int total_kv = key_limit > 0 && causal_kv > key_limit ? key_limit : causal_kv;
 
     const int q_base = (q_idx * num_heads + h) * head_dim;
     float q_reg[ValuesPerThread];
@@ -893,9 +897,9 @@ __global__ void attention_prefill_cached_kernel(
     const half* __restrict__ q, const half* __restrict__ k,
     const half* __restrict__ v, half* __restrict__ output,
     int seq_new, int past_len, int heads, int kv_heads, int head_dim,
-    int max_seq_len, int cache_slots, float scale, int window_size) {
+    int max_seq_len, int cache_slots, float scale, int window_size, int key_limit) {
     attention_prefill_cached_body<false>(q, k, v, output, seq_new, past_len,
-        heads, kv_heads, head_dim, max_seq_len, cache_slots, scale, window_size);
+        heads, kv_heads, head_dim, max_seq_len, cache_slots, scale, window_size, key_limit);
 }
 
 // Two CTAs/SM on sm_89, without spilling the Q/accumulator registers.
@@ -932,7 +936,22 @@ void launch_attention_prefill_cached_fp16(
     attention_prefill_cached_kernel<<<grid, ATTN_BLOCK, smem, stream>>>(
         q, k_cache, v_cache, output,
         seq_new, past_len, num_heads, num_kv_heads, head_dim,
-        max_seq_len, cache_slots, scale, window_size
+        max_seq_len, cache_slots, scale, window_size, 0
+    );
+}
+
+void launch_attention_prefill_limited_fp16(
+    const half* q, const half* k_cache, const half* v_cache, half* output,
+    int seq_new, int past_len, int num_heads, int num_kv_heads,
+    int head_dim, int max_seq_len, float scale, int key_limit,
+    cudaStream_t stream, int cache_slots) {
+    if (cache_slots <= 0) cache_slots = max_seq_len;
+    dim3 grid(seq_new, num_heads);
+    size_t smem = (2 * ATTN_WARPS + ATTN_WARPS * MAX_HD_PER_THREAD * WARP_SIZE) * sizeof(float);
+    attention_prefill_cached_kernel<<<grid, ATTN_BLOCK, smem, stream>>>(
+        q, k_cache, v_cache, output,
+        seq_new, past_len, num_heads, num_kv_heads, head_dim,
+        max_seq_len, cache_slots, scale, 0, key_limit
     );
 }
 

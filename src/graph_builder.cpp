@@ -1742,6 +1742,7 @@ void GraphBuilder::build_attention_block(
                 c.set("seq_len", seq_len);
                 c.set("past_len", cache->cache_position);
                 c.set("max_seq_len", cache->max_cache_len);
+                if (cache->key_limit) c.set("key_limit", cache->key_limit);
             }
         } else {
             // ============================================================

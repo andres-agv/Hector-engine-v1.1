@@ -2,10 +2,11 @@
 """Referencia de FLUX.2 [klein] con diffusers, en CPU y fp32, con volcados para comparar el motor.
 
     flux2_ref.py <checkpoint/> <salida/> [--prompt "..."] [--size 512 | --width W --height H]
-                 [--steps 4] [--seed 0] [--imagen ref.png ...] [--bloques]
+                 [--steps 4] [--seed 0] [--imagen ref.png ...] [--bloques] [--embeds prompt_embeds.npy]
 
 Con --imagen, edición: cada imagen de referencia pasa por el codificador del VAE y entra al DiT como
-tokens propios (el prompt dice qué hacer con ella).
+tokens propios (el prompt dice qué hacer con ella). Con --embeds, el DiT recibe esos embeddings del
+prompt (512 × 7680, los del motor por ejemplo) en vez de los del codificador de referencia.
 
 Hace lo mismo que `Flux2KleinPipeline` en dos fases, para que quepa en ~20 GB de RAM: primero el
 codificador de texto (Qwen3 recortado a las capas que se usan) y, liberado ese, el DiT y el VAE.
@@ -51,6 +52,7 @@ def main():
     ap.add_argument('--steps', type=int, default=4)
     ap.add_argument('--seed', type=int, default=0)
     ap.add_argument('--bloques', action='store_true', help='vuelca la salida de cada bloque en el paso 0')
+    ap.add_argument('--embeds', help='embeddings del prompt para el DiT, en vez de los de referencia')
     args = ap.parse_args()
     ancho, alto = args.width or args.size, args.height or args.size
     torch.set_grad_enabled(False)
@@ -85,6 +87,9 @@ def main():
     prompt_embeds = torch.stack([hs[k] for k in capas], dim=1).permute(0, 2, 1, 3).reshape(1, 512, -1)
     guarda(salida, 'prompt_embeds', prompt_embeds[0])
     reales = int(entrada['attention_mask'].sum())
+    if args.embeds:
+        prompt_embeds = torch.from_numpy(np.load(args.embeds)).float()[None]
+        assert prompt_embeds.shape == (1, 512, 7680), prompt_embeds.shape
     print('texto: %d tokens reales de 512, lado del relleno %s' % (reales, tokenizer.padding_side), flush=True)
     del codificador, hs
     gc.collect()
