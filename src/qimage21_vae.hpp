@@ -1,0 +1,77 @@
+// El decodificador VAE de Qwen-Image-2.1 (hex-image): de los latentes del DiT a la imagen RGBA.
+//
+// Es el AutoencoderKLQwenImage21 de diffusers (tipo Wan) con un solo cuadro, que en la práctica es
+// 2D: las convoluciones temporales no corren en el primer fragmento y el atajo de los bloques de
+// subida (DupUp3D) se queda con la última de sus copias temporales.
+// - post_quant_conv 1×1, conv_in 3×3 a 8·decoder_base_dim canales;
+// - bloque medio: resnet, atención de una cabeza, resnet;
+// - cinco bloques de subida: tres resnets, aumento ×2 (vecino + conv 3×3) más el atajo DupUp de la
+//   entrada, salvo el último;
+// - norma RMS + SiLU + conv_out a 4 canales.
+// Las normas son RMS por píxel sobre los canales (F.normalize · √C · γ). Van dentro del im2col de
+// la convolución que les sigue, como factor por píxel. Activaciones FP32 en un arena: la pasada en
+// seco hace las mismas colocaciones que la de verdad y da su tamaño.
+//
+// El bloque autoencoder del HNF tiene que estar cargado (load_block(BLOCK_AUTOENCODER)).
+#pragma once
+
+#include "engine.hpp"
+#include "hnf_loader.hpp"
+
+#include <cuda_fp16.h>
+
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace helios {
+
+class QImage21Vae {
+public:
+    void prepare(Engine& engine, const ModelConfig& config);
+    void release_work(Engine& engine);
+    // Lo que reserva decode para una imagen de height × width (múltiplos de 16).
+    uint64_t decode_bytes(uint32_t height, uint32_t width);
+
+    // Latentes empaquetados del DiT [(H/16)·(W/16), z] → [z, H/16, W/16] desnormalizados
+    // (latents · std + mean), como el final del pipeline.
+    std::vector<float> unpack(const std::vector<float>& packed, uint32_t height, uint32_t width) const;
+    // [z, H/16, W/16] → imagen [4, H, W] (RGBA) en [−1, 1] aproximadamente.
+    std::vector<float> decode(Engine& engine, const std::vector<float>& latents, uint32_t height, uint32_t width);
+    // Los tres primeros canales a RGB de 8 bits (x/2 + 0.5, recortado), fila a fila.
+    static std::vector<uint8_t> to_rgb8(const std::vector<float>& image, uint32_t height, uint32_t width);
+
+private:
+    struct Act {
+        size_t offset = 0, floats = 0;
+    };
+    Act alloc(size_t floats);
+    void free(const Act& a);
+    float* at(const Act& a) const { return arena_ + a.offset; }
+    const half* f16(const std::string& name) const;
+    void conv(const Act& x, const Act& out, const std::string& prefix, int in_channels, int out_channels, int h, int w, int kernel,
+              int mode, bool accumulate, const std::string& norm = "");
+    Act resnet(const Act& x, const std::string& prefix, int in_channels, int out_channels, int h, int w);
+    Act attention(const Act& x, const std::string& prefix, int channels, int h, int w);
+    Act run_decoder(const std::vector<float>* latents, uint32_t height, uint32_t width);
+    void ensure_work(Engine& engine, size_t arena_floats, size_t pixels, size_t tokens);
+
+    Engine* engine_ = nullptr;
+    uint32_t z_ = 0, base_ = 0, res_blocks_ = 0, scale_ = 0, out_channels_ = 0;
+    std::vector<uint32_t> mult_;
+    std::vector<bool> temporal_;   // del codificador; el decodificador va al revés
+    std::vector<float> mean_, std_;
+    bool dry_ = false;
+    std::vector<std::pair<size_t, size_t>> free_;   // huecos libres por debajo de top_ (offset, floats)
+    size_t top_ = 0, peak_ = 0;
+    float* arena_ = nullptr;
+    size_t arena_floats_ = 0, pixels_ = 0, tokens_ = 0;
+    void* workspace_ = nullptr;
+    float* weight32_ = nullptr;
+    float* affine_ = nullptr;
+    float* pixel_scale_ = nullptr;
+    float* scores_ = nullptr;
+    cudaStream_t stream_ = nullptr;
+};
+
+}  // namespace helios

@@ -1,9 +1,11 @@
-// Kernels de FLUX.2 frente a un cálculo en CPU en doble precisión. Del DiT (kernels/flux2.cu):
+// Kernels de FLUX.2 y Qwen-Image-2.1 frente a un cálculo en CPU en doble precisión. Del DiT (kernels/flux2.cu):
 // LayerNorm modulada, residuo con puerta, SwiGLU de mitades con zancadas, RMSNorm + RoPE de pares
 // intercalados por cabeza (también en el sitio), el paso de Euler y la atención flash sin máscara
 // (toda la secuencia en un bloque bidireccional, también en Turing). Del VAE (kernels/flux2_vae.cu):
 // la convolución 3×3 con y sin GroupNorm dentro, con aumento y con reducción, por franjas, y la 1×1
-// que escribe encima de su entrada.
+// que escribe encima de su entrada. De Qwen-Image-2.1: la norma modulada sin desplazamiento, la
+// puerta con tanh, la norma RMS por píxel (sola y dentro de la convolución), el atajo DupUp y la
+// atención FP32 de una cabeza ancha.
 #include "kernels.hpp"
 
 #include <cuda_fp16.h>
@@ -81,6 +83,28 @@ void ln_mod_and_gate() {
     }
     check("ln_mod", ln_error, 0.01);
     check("gated_add", gate_error, 1e-4);
+    // Sin desplazamiento y con la puerta por tanh (Qwen-Image-2.1), sobre el h ya actualizado.
+    const std::vector<float> h0 = download(dx, x.size());
+    launch_flux2_ln_mod(dx, nullptr, dmod, dout, rows, width, 1e-6f, nullptr);
+    launch_flux2_gated_add(dx, dmod + 2 * width, dy, rows, width, nullptr, true);
+    const std::vector<half> out2 = download(dout, x.size());
+    const std::vector<float> h2 = download(dx, x.size());
+    ln_error = gate_error = 0;
+    for (int r = 0; r < rows; ++r) {
+        double mean = 0, var = 0;
+        for (int c = 0; c < width; ++c) mean += h0[size_t(r) * width + c];
+        mean /= width;
+        for (int c = 0; c < width; ++c) var += std::pow(h0[size_t(r) * width + c] - mean, 2);
+        const double rstd = 1.0 / std::sqrt(var / width + 1e-6);
+        for (int c = 0; c < width; ++c) {
+            const size_t i = size_t(r) * width + c;
+            ln_error = std::max(ln_error, std::fabs((h0[i] - mean) * rstd * (1.0 + __half2float(mod[c])) - __half2float(out2[i])));
+            const double g = std::tanh(double(__half2float(mod[2 * width + c])));
+            gate_error = std::max(gate_error, std::fabs(h0[i] + g * __half2float(y[i]) - h2[i]));
+        }
+    }
+    check("ln_mod sin desplazamiento", ln_error, 0.01);
+    check("gated_add con tanh", gate_error, 1e-4);
     cudaFree(dx); cudaFree(dmod); cudaFree(dy); cudaFree(dout);
 }
 
@@ -328,6 +352,115 @@ void vae_conv() {
     for (void* p : {(void*)dw, (void*)db, (void*)dg, (void*)dbe, (void*)weight32, (void*)partial, (void*)affine, workspace}) cudaFree(p);
 }
 
+// Piezas del VAE de Qwen-Image-2.1: norma RMS por píxel (aplicada y dentro de una convolución),
+// DupUp y la atención FP32 de una cabeza ancha.
+void qimage_vae() {
+    const int C = 48, H = 6, W = 10, P = H * W;
+    uint32_t seed = 90;
+    std::vector<float> x(size_t(C) * P);
+    for (auto& v : x) v = noise(seed) * 3.f;
+    const std::vector<half> gamma = halves(C, 91, 1.f);
+    float* dx = upload(x);
+    float* dscale = nullptr;
+    float* dout = nullptr;
+    ck(cudaMalloc(&dscale, P * 4));
+    ck(cudaMalloc(&dout, x.size() * 4));
+    half* dg = upload(gamma);
+    launch_vae_rms_scale(dx, C, P, dscale, nullptr);
+    launch_vae_rms_apply(dx, dscale, dg, dout, C, P, nullptr);
+    std::vector<float> got = download(dout, x.size());
+    std::vector<double> normed(x.size());
+    double error = 0;
+    for (int p = 0; p < P; ++p) {
+        double ss = 0;
+        for (int c = 0; c < C; ++c) ss += double(x[size_t(c) * P + p]) * x[size_t(c) * P + p];
+        const double scale = std::sqrt(double(C)) / std::max(std::sqrt(ss), 1e-12);
+        for (int c = 0; c < C; ++c) {
+            const size_t i = size_t(c) * P + p;
+            normed[i] = x[i] * scale;
+            error = std::max(error, std::fabs(normed[i] * __half2float(gamma[c]) - got[i]));
+        }
+    }
+    check("norma RMS por píxel", error, 1e-4);
+
+    // Convolución 3×3 con la norma RMS (y SiLU) dentro: frente a normalizar en CPU y convolucionar.
+    const int Co = 16;
+    const std::vector<half> w = halves(size_t(Co) * C * 9, 92, 0.1f), b = halves(Co, 93, 0.3f);
+    half* dw = upload(w); half* db = upload(b);
+    float* weight32 = nullptr; float* affine = nullptr; void* workspace = nullptr; float* dconv = nullptr;
+    ck(cudaMalloc(&weight32, w.size() * 4)); ck(cudaMalloc(&affine, 2 * C * 4));
+    ck(cudaMalloc(&workspace, size_t(C) * 9 * 64 * 2)); ck(cudaMalloc(&dconv, size_t(Co) * P * 4));
+    VaeConvNorm norm;
+    norm.gamma = dg; norm.affine = affine; norm.silu = true; norm.pixel_scale = dscale;
+    launch_vae_conv(dx, dw, db, dconv, C, Co, H, W, 3, 0, false, workspace, size_t(C) * 9 * 64 * 2, weight32, nullptr, &norm);
+    got = download(dconv, size_t(Co) * P);
+    std::vector<float> activated(x.size());
+    for (size_t i = 0; i < x.size(); ++i) {
+        const double v = normed[i] * __half2float(gamma[i / P]);
+        activated[i] = float(v / (1.0 + std::exp(-v)));
+    }
+    const std::vector<half> no_gamma(C, __float2half(0.f));
+    const std::vector<double> want = conv_ref(activated, w, b, C, Co, H, W, 0, 0, no_gamma, no_gamma);
+    error = 0;
+    double top = 0;
+    for (size_t i = 0; i < want.size(); ++i) { error = std::max(error, std::fabs(want[i] - got[i])); top = std::max(top, std::fabs(want[i])); }
+    check("convolución con norma RMS", error / top, 3e-3);
+
+    // DupUp: [Cin, H/2, W/2] → [Cout, H, W] sumado, con 2 copias temporales (la última).
+    const int Cin = 24, Cout = 12, ft = 2, h2 = 3, w2 = 5;
+    std::vector<float> small(size_t(Cin) * h2 * w2);
+    for (auto& v : small) v = noise(seed);
+    std::vector<float> base(size_t(Cout) * H * W);
+    for (auto& v : base) v = noise(seed);
+    float* dsmall = upload(small);
+    float* dbase = upload(base);
+    launch_vae_dup_up_add(dsmall, dbase, Cin, Cout, H, W, ft, nullptr);
+    got = download(dbase, base.size());
+    const int repeats = Cout * ft * 4 / Cin;
+    error = 0;
+    for (int c = 0; c < Cout; ++c)
+        for (int y = 0; y < H; ++y)
+            for (int xx = 0; xx < W; ++xx) {
+                const int k = ((c * ft + ft - 1) * 2 + y % 2) * 2 + xx % 2;
+                const double want_v = base[(size_t(c) * H + y) * W + xx] + small[(size_t(k / repeats) * h2 + y / 2) * w2 + xx / 2];
+                error = std::max(error, std::fabs(want_v - got[(size_t(c) * H + y) * W + xx]));
+            }
+    check("DupUp", error, 1e-6);
+
+    // Atención de una cabeza: q, k, v [dim, tokens] planos.
+    const int tokens = 37, dim = 96;
+    std::vector<float> q(size_t(dim) * tokens), k(q.size()), v(q.size());
+    for (auto& t : q) t = noise(seed);
+    for (auto& t : k) t = noise(seed);
+    for (auto& t : v) t = noise(seed);
+    float* dq = upload(q); float* dk = upload(k); float* dv = upload(v);
+    float* dattn = nullptr; float* dscores = nullptr;
+    ck(cudaMalloc(&dattn, q.size() * 4)); ck(cudaMalloc(&dscores, size_t(tokens) * tokens * 4));
+    launch_vae_attention_f32(dq, dk, dv, dattn, tokens, dim, dscores, nullptr);
+    got = download(dattn, q.size());
+    error = 0;
+    for (int i = 0; i < tokens; ++i) {
+        std::vector<double> s(tokens);
+        double top_s = -1e300, sum = 0;
+        for (int j = 0; j < tokens; ++j) {
+            double d = 0;
+            for (int c = 0; c < dim; ++c) d += double(q[size_t(c) * tokens + i]) * k[size_t(c) * tokens + j];
+            s[j] = d / std::sqrt(double(dim));
+            top_s = std::max(top_s, s[j]);
+        }
+        for (int j = 0; j < tokens; ++j) { s[j] = std::exp(s[j] - top_s); sum += s[j]; }
+        for (int c = 0; c < dim; ++c) {
+            double o = 0;
+            for (int j = 0; j < tokens; ++j) o += s[j] / sum * v[size_t(c) * tokens + j];
+            error = std::max(error, std::fabs(o - got[size_t(c) * tokens + i]));
+        }
+    }
+    check("atención FP32 de una cabeza", error, 3e-3);
+    for (void* p : {(void*)dx, (void*)dscale, (void*)dout, (void*)dg, (void*)dw, (void*)db, (void*)weight32, (void*)affine, workspace,
+                    (void*)dconv, (void*)dsmall, (void*)dbase, (void*)dq, (void*)dk, (void*)dv, (void*)dattn, (void*)dscores})
+        cudaFree(p);
+}
+
 }  // namespace
 
 int main() {
@@ -338,6 +471,7 @@ int main() {
         euler();
         flash_full();
         vae_conv();
+        qimage_vae();
         ck(cudaDeviceSynchronize());
         std::printf("PASS: kernels de FLUX.2\n");
         return 0;

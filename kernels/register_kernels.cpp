@@ -1458,7 +1458,8 @@ void register_flux2_kernels(Engine& engine) {
         need({x, mod, out}, "FLUX2_LN_MOD");
         const int width = int(cmd.get<uint32_t>("width", 0));
         const half* m = as_fp16_const(mod);
-        launch_flux2_ln_mod(f32(x), m + size_t(cmd.get<uint32_t>("shift_at", 0)) * width,
+        // "no_shift": solo escala (la norma de Qwen-Image-2.1).
+        launch_flux2_ln_mod(f32(x), cmd.get<uint32_t>("no_shift", 0) ? nullptr : m + size_t(cmd.get<uint32_t>("shift_at", 0)) * width,
                             m + size_t(cmd.get<uint32_t>("scale_at", 0)) * width, as_fp16(out), int(x->numel() / width), width,
                             cmd.get<float>("eps", 1e-6f), ctx.stream);
     });
@@ -1467,7 +1468,7 @@ void register_flux2_kernels(Engine& engine) {
         need({mod, y, h}, "FLUX2_GATED_ADD");
         const int width = int(cmd.get<uint32_t>("width", 0));
         launch_flux2_gated_add(f32(h), as_fp16_const(mod) + size_t(cmd.get<uint32_t>("gate_at", 0)) * width, as_fp16_const(y),
-                               int(h->numel() / width), width, ctx.stream);
+                               int(h->numel() / width), width, ctx.stream, cmd.get<uint32_t>("tanh", 0) != 0);
     });
     engine.register_kernel(id("flux2_to_f32"), [f32, need](ExecContext& ctx, const Command&) {
         TensorInfo* in = ctx.in(0); TensorInfo* out = ctx.output;

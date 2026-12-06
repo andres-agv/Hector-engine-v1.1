@@ -59,6 +59,21 @@ safetensors; los convierte [Hector-convert-v10](https://github.com/andres-agv/He
     (4,4 GB): 1024² en 2,1-3,4 s con 7,3 GB libres. Los dos HNF están en
     [hex-community/flux2-klein-4b](https://huggingface.co/hex-community/flux2-klein-4b).
     Falta la petición en `helios_runtime`.
+- **Generación de imagen de más calidad: Qwen-Image-2.1-Turbo («hex-image»).** Licencia Qwen
+  Research (uso no comercial). Texto a imagen en 8 pasos; escribe texto legible en la imagen.
+  `qimage21_generate <hnf> "<prompt>" salida.png [--size N]`. Piezas, con `qimage21_dump`
+  frente a `tools/qimage/qimage21_ref.py` (diffusers, pesos bf16 y cálculo FP32 capa a capa):
+  - codificador (`src/qimage21_text_encoder.*`): el texto del Qwen3-VL 8B, salida de la última
+    capa sin la norma final; los ids coinciden con los de diffusers;
+  - DiT (`src/qimage21_dit.*`): 32 bloques de una corriente con atención causal por bloques; el
+    prefijo (el prompt, modulado con t = 0) se calcula una vez y deja su K/V en caché, y cada paso
+    solo corre la imagen;
+  - VAE (`src/qimage21_vae.*`): el decodificador tipo Wan en 2D, con la norma RMS por píxel dentro
+    del im2col; 75 dB con la referencia.
+
+  En la 4070 Ti a 1024²: HQ44 (10,6 GB), unos 7 s por imagen; HQ8 (17,5 GB), unos 18 s, porque
+  el codificador y el DiT no caben juntos y se turnan. Falta la edición a partir de fotos (la torre
+  de visión ya va en el HNF).
 - **Visión.** Gemma 4 con torre (E2B/E4B y 26B). Por `helios_runtime` un turno
   admite varias imágenes y las ya procesadas se reaprovechan del KV (comprobado
   con el E4B); `helios_server` admite una por turno. La torre
@@ -152,6 +167,7 @@ está, CTest las lista como no ejecutadas en vez de darlas por buenas:
 | `HELIOS_TEST_GEMMA4_16H_HNF` | Gemma 4 con 16 cabezas de consulta | `AttentionSplitModelTest` |
 | `HELIOS_TEST_QWEN35_HNF` | Familia Qwen3.5 | `Qwen35SessionTest` |
 | `HELIOS_TEST_FLUX2_HNF` | FLUX.2 [klein] (HQ8 o HQ44) | `Flux2PipelineTest` |
+| `HELIOS_TEST_QIMAGE21_HNF` | Qwen-Image-2.1 (HQ8 o HQ44) | `QImage21PipelineTest` |
 | `HELIOS_26B_VISION_HNF`, `HELIOS_26B_VISION_ORACLE` | 26B con visión y su oráculo FP32 | `Gemma4VisionRunner26BTest` |
 
 ```bash
@@ -361,6 +377,8 @@ rutas mantienen cada operación fusionada.
   - `tools/qwen4/`: el Qwen4 sintético y su referencia, con transformers.
   - `tools/flux2/`: referencia de FLUX.2 [klein] con diffusers y sus volcados,
     `flux2_dump`, que compara el motor con ella, y `flux2_generate`, que genera.
+  - `tools/qimage/`: lo mismo para Qwen-Image-2.1 (`qimage21_ref.py`, `qimage21_dump`,
+    `qimage21_generate`). `tools/npy.hpp` lee y escribe los volcados de las dos.
   - `tools/bench/`: bancos de velocidad de los kernels GEMV.
   - `tools/quant_bench/`: banco de fidelidad de la cuantización, con su README.
 - `tests/`: todas las pruebas.

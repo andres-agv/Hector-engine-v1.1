@@ -1,0 +1,79 @@
+#include "qimage21_text_encoder.hpp"
+
+#include <cuda_fp16.h>
+#include <cuda_runtime.h>
+
+#include <algorithm>
+
+#include <stdexcept>
+
+namespace helios {
+namespace {
+
+constexpr const char* kIds = "_q21t.ids";
+constexpr const char* kCache = "_q21t";
+
+void need(cudaError_t error, const char* where) {
+    if (error != cudaSuccess) throw std::runtime_error(std::string("codificador Qwen-Image: ") + where + ": " + cudaGetErrorString(error));
+}
+
+}  // namespace
+
+void QImage21TextEncoder::prepare(Engine& engine, const ModelConfig& config, uint32_t capacity) {
+    if (config.get<std::string>("image_family", "") != "qimage21") throw std::runtime_error("el HNF no es de Qwen-Image-2.1");
+    if (capacity == 0) throw std::runtime_error("codificador Qwen-Image: capacidad 0");
+    arch_ = graph_.detect_architecture(engine, "text", config);
+    if (arch_.has_linear() || arch_.has_moe()) throw std::runtime_error("el codificador de Qwen-Image-2.1 es un Qwen3 denso");
+    hidden_ = uint32_t(config.hidden_size());
+    capacity_ = capacity;
+    graph_.allocate_scratch(engine, config, arch_, 1, capacity_);
+    const uint32_t kv_heads = config.num_key_value_heads(), head_dim = config.head_dim();
+    for (uint32_t l = 0; l < arch_.num_layers; ++l) {
+        const std::string base = std::string(kCache) + ".layer" + std::to_string(l);
+        engine.tensors().allocate_and_register(base + ".k", {1, capacity_, kv_heads, head_dim}, dtype::FP16());
+        engine.tensors().allocate_and_register(base + ".v", {1, capacity_, kv_heads, head_dim}, dtype::FP16());
+    }
+    engine.tensors().allocate_and_register(kIds, {1, capacity_}, dtype::INT32());
+    engine.tensors().allocate_and_register(kOutput, {capacity_, hidden_}, dtype::FP16());
+}
+
+void QImage21TextEncoder::release(Engine& engine) {
+    for (const std::string& name : engine.tensors().names()) {
+        if (name.rfind("_q21t.", 0) == 0 || name == kOutput) engine.tensors().remove(name);
+    }
+    graph_.free_scratch(engine);
+    capacity_ = 0;
+}
+
+uint32_t QImage21TextEncoder::encode(Engine& engine, const ModelConfig& config, const std::vector<int32_t>& ids, uint32_t drop,
+                                     const std::vector<uint32_t>& capture, std::vector<std::vector<float>>* captured) {
+    if (capacity_ == 0) throw std::runtime_error("el codificador de Qwen-Image no está preparado");
+    const uint32_t n = uint32_t(ids.size());
+    if (n > capacity_) throw std::runtime_error("prompt más largo que la capacidad del codificador");
+    if (n <= drop) throw std::runtime_error("prompt vacío");
+    need(cudaMemcpy(engine.tensors().get(kIds)->ptr, ids.data(), n * sizeof(int32_t), cudaMemcpyHostToDevice), "ids");
+    engine.update_device_cache_pos(0, int32_t(n));
+
+    // Prefill causal de todo el prompt; la salida es el residuo tras la última capa (sin norma final).
+    const KVCacheParams cache{kCache, 0, capacity_};
+    CommandBuffer embedding = graph_.build_embedding_only(arch_, kIds);
+    engine.execute(embedding);
+    for (uint32_t l = 0; l < arch_.num_layers; ++l) {
+        CommandBuffer layer = graph_.build_layer_only(config, arch_, l, 1, n, cache);
+        engine.execute(layer);
+        if (captured && std::find(capture.begin(), capture.end(), l) != capture.end()) {
+            engine.sync();
+            std::vector<half> raw(size_t(n) * hidden_);
+            need(cudaMemcpy(raw.data(), engine.tensors().get("_s.hidden")->ptr, raw.size() * 2, cudaMemcpyDeviceToHost), "capturar");
+            captured->emplace_back(raw.size());
+            for (size_t i = 0; i < raw.size(); ++i) captured->back()[i] = __half2float(raw[i]);
+        }
+    }
+    engine.sync();
+    const size_t row = size_t(hidden_) * 2;
+    need(cudaMemcpy(engine.tensors().get(kOutput)->ptr, static_cast<char*>(engine.tensors().get("_s.hidden")->ptr) + drop * row,
+                    (n - drop) * row, cudaMemcpyDeviceToDevice), "copiar salida");
+    return n - drop;
+}
+
+}  // namespace helios
