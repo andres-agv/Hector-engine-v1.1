@@ -593,6 +593,8 @@ bool launch_attention_prefill_gemm_fp16(
 // mma m16n8k16 con FP16 pide sm_80: en una Turing esos kernels compilan vacíos y
 // hay que ir por la ruta genérica. Mira la GPU activa del hilo.
 bool device_has_m16n8k16();
+// sm_75 or newer: mma.sync m16n8k8 and ldmatrix (the fully bidirectional flash attention).
+bool device_has_mma_turing();
 
 bool launch_attention_prefill_flash_fp16(
     const half* q, const half* k_cache, const half* v_cache, half* output,
@@ -835,16 +837,37 @@ void launch_flux2_qk_prep(const half* q_in, const half* k_in, const half* v_in, 
 void launch_flux2_euler(float* latents, half* latents16, const half* velocity, float dt, size_t count, cudaStream_t stream);
 
 
-// FLUX.2 [klein]: el decodificador VAE (kernels/flux2_vae.cu, src/flux2_vae.cpp). FP32, NCHW.
+// FLUX.2 [klein]: el VAE (kernels/flux2_vae.cu, src/flux2_vae.cpp). FP32, NCHW.
 // GroupNorm con afín (y SiLU si se pide); `partial` tiene 2·groups·(chunks + 1) doubles.
 void launch_vae_group_norm(const float* x, float* out, int channels, size_t hw, int groups, const half* gamma, const half* beta,
                            float eps, bool silu, double* partial, int chunks, cudaStream_t stream);
-// Convolución k×k (1 o 3, relleno k/2) con sesgo; pesos [Co, Ci·k·k] en FP32. Con `accumulate`
-// se suma a lo que ya hay en `out` (el residuo); con `upsample` la entrada mide la mitad y se
-// aumenta ×2 por el vecino más cercano.
-void launch_vae_conv(const float* x, const float* weight, const float* bias, float* out, int in_channels, int out_channels, int H,
-                     int W, int kernel, bool upsample, bool accumulate, float* workspace, size_t workspace_floats,
-                     cudaStream_t stream);
+// Solo las estadísticas: devuelve (media, 1/σ) de cada grupo, en `partial`.
+const double* launch_vae_group_stats(const float* x, int channels, size_t hw, int groups, float eps, double* partial, int chunks,
+                                     cudaStream_t stream);
+// GroupNorm aplicado al leer la entrada de una convolución 3×3; `affine` (2·canales floats) es
+// donde se deja como afín por canal.
+struct VaeConvNorm {
+    const double* stats = nullptr;
+    const half* gamma = nullptr;
+    const half* beta = nullptr;
+    float* affine = nullptr;
+    int channels_per_group = 1;
+    bool silu = false;
+};
+// Convolución k×k (1 o 3) con sesgo; pesos [Co, Ci·k·k] y sesgo en FP16 (los del HNF); H×W es la
+// salida. `mode`: 0, paso 1 con relleno 1; 1, la entrada mide la mitad y se aumenta ×2 por el
+// vecino más cercano; 2, la entrada mide el doble, paso 2 y un cero abajo y a la derecha (solo
+// 3×3). Con `accumulate` se suma a lo que ya hay en `out` (el residuo); con `norm`, la entrada se
+// normaliza al leerla (solo 3×3) y la multiplicación va en FP16; sin ella, en TF32 con los pesos
+// pasados a FP32 en `weight32` (Co·Ci·k·k floats).
+void launch_vae_conv(const float* x, const half* weight, const half* bias, float* out, int in_channels, int out_channels, int H,
+                     int W, int kernel, int mode, bool accumulate, void* workspace, size_t workspace_bytes, float* weight32,
+                     cudaStream_t stream, const VaeConvNorm* norm = nullptr);
+// Convolución 1×1 por franjas de píxeles que puede escribir encima de su entrada: cada franja lee
+// solo sus píxeles y se escribe después de calcularla entera. `out` puede empezar en `x` o en
+// cualquier canal de `x` (con los mismos píxeles por canal).
+void launch_vae_conv1x1_over(const float* x, const half* weight, const half* bias, float* out, int in_channels, int out_channels,
+                             size_t pixels, void* workspace, size_t workspace_bytes, float* weight32, cudaStream_t stream);
 void launch_vae_half_to_float(const half* in, float* out, size_t count, cudaStream_t stream);
 // [C, P] FP32 ↔ [P, C] FP16, para la atención del bloque medio.
 void launch_vae_to_tokens(const float* in, half* out, int channels, size_t pixels, cudaStream_t stream);

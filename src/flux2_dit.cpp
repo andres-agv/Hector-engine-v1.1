@@ -5,6 +5,7 @@
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
 
+#include <array>
 #include <cmath>
 #include <sstream>
 #include <stdexcept>
@@ -41,7 +42,21 @@ void Flux2Dit::view(Engine& engine, const std::string& name, const std::string& 
     engine.tensors().register_tensor(name, part);
 }
 
-void Flux2Dit::prepare(Engine& engine, const ModelConfig& config, uint32_t grid_h, uint32_t grid_w) {
+uint64_t Flux2Dit::working_bytes(const ModelConfig& config, uint32_t grid_h, uint32_t grid_w,
+                                 const std::vector<std::pair<uint32_t, uint32_t>>& references) {
+    const uint64_t D = uint64_t(config.get<int64_t>("dit_heads", 0)) * config.get<int64_t>("dit_head_dim", 0);
+    const uint64_t F = uint64_t(config.get<int64_t>("dit_mlp_hidden", 0)), C = uint64_t(config.get<int64_t>("dit_in_channels", 0));
+    const uint64_t hd = uint64_t(config.get<int64_t>("dit_head_dim", 0));
+    uint64_t image = uint64_t(grid_h) * grid_w, stream = image;
+    for (const auto& r : references) stream += uint64_t(r.first) * r.second;
+    const uint64_t S = uint64_t(config.get<int64_t>("text_max_tokens", 0)) + stream;
+    // h FP32; n, q, k, v, attn, o FP16; proj (y ff1) y cat (y ffa); latentes, x_emb y RoPE.
+    return S * D * 4 + 6 * S * D * 2 + S * (3 * D + 2 * F) * 2 + S * (D + F) * 2 + image * C * 4 + stream * C * 2 + stream * D * 2 +
+           image * C * 2 + 2 * S * hd * 4;
+}
+
+void Flux2Dit::prepare(Engine& engine, const ModelConfig& config, uint32_t grid_h, uint32_t grid_w,
+                       const std::vector<std::pair<uint32_t, uint32_t>>& references) {
     if (config.get<std::string>("image_family", "") != "flux2") throw std::runtime_error("el HNF no es de FLUX.2");
     doubles_ = uint32_t(config.get<int64_t>("dit_double_layers", 0));
     singles_ = uint32_t(config.get<int64_t>("dit_single_layers", 0));
@@ -57,16 +72,30 @@ void Flux2Dit::prepare(Engine& engine, const ModelConfig& config, uint32_t grid_
     const double theta = config.get<double>("dit_rope_theta", 0.0);
     width_ = heads_ * head_dim_;
     image_ = grid_h * grid_w;
+    ref_ = 0;
+    for (const auto& r : references) ref_ += r.first * r.second;
     uint32_t rope_width = 0;
     for (uint32_t a : axes) rope_width += a;
     if (!doubles_ || !singles_ || !width_ || !mlp_ || !channels_ || !context_ || !time_channels_ || !text_ || !image_ ||
         axes.size() != 4 || rope_width != head_dim_ || theta <= 0.0 || time_channels_ % 2 != 0) {
         throw std::runtime_error("la configuración del DiT de FLUX.2 está incompleta");
     }
-    const uint32_t S = text_ + image_, D = width_, F = mlp_;
+    const uint32_t I = image_ + ref_, S = text_ + I, D = width_, F = mlp_;
     auto& tensors = engine.tensors();
     const auto make = [&](const std::string& name, std::vector<uint32_t> shape, DTypeID type) {
         tensors.allocate_and_register(name, shape, type);
+    };
+    // Un tensor que vive dentro de otro (mismas filas, otra forma), para compartir memoria.
+    const auto alias = [&](const std::string& name, const std::string& base, std::vector<uint32_t> shape) {
+        TensorInfo* whole = tensors.get(base);
+        TensorInfo part;
+        part.ptr = whole->ptr;
+        part.shape = shape;
+        part.dtype = whole->dtype;
+        part.size_bytes = size_t(shape[0]) * shape[1] * 2;
+        part.owns_memory = false;
+        if (part.size_bytes > whole->size_bytes) throw std::runtime_error("DiT FLUX.2: alias mayor que su base");
+        tensors.register_tensor(name, part);
     };
     make("_dit.tproj", {1, time_channels_}, dtype::FP16());
     make("_dit.temb1", {1, D}, dtype::FP16());
@@ -79,28 +108,38 @@ void Flux2Dit::prepare(Engine& engine, const ModelConfig& config, uint32_t grid_
     make("_dit.mod_out", {1, 2 * D}, dtype::FP16());
     make("_dit.ctx", {text_, D}, dtype::FP16());
     make("_dit.lat32", {image_, channels_}, dtype::FP32());
-    make("_dit.lat16", {image_, channels_}, dtype::FP16());
-    make("_dit.x_emb", {image_, D}, dtype::FP16());
+    make("_dit.lat16", {I, channels_}, dtype::FP16());
+    make("_dit.x_emb", {I, D}, dtype::FP16());
     make(kVelocity, {image_, channels_}, dtype::FP16());
     make("_dit.h", {S, D}, dtype::FP32());
     for (const char* base : {"_dit.n", "_dit.q", "_dit.k", "_dit.v", "_dit.attn", "_dit.o"}) make(base, {S, D}, dtype::FP16());
-    make("_dit.ff1", {S, 2 * F}, dtype::FP16());
-    make("_dit.ffa", {S, F}, dtype::FP16());
     make("_dit.proj", {S, 3 * D + 2 * F}, dtype::FP16());
     make("_dit.cat", {S, D + F}, dtype::FP16());
+    alias("_dit.ff1", "_dit.proj", {S, 2 * F});
+    alias("_dit.ffa", "_dit.cat", {S, F});
     for (const char* base : {"_dit.h", "_dit.n", "_dit.q", "_dit.k", "_dit.v", "_dit.attn", "_dit.o", "_dit.ff1", "_dit.ffa"}) {
         view(engine, std::string(base) + "_txt", base, 0, text_);
-        view(engine, std::string(base) + "_img", base, text_, image_);
+        view(engine, std::string(base) + "_img", base, text_, I);
     }
+    // La salida solo mira los tokens de la imagen (las referencias van detrás).
+    view(engine, "_dit.h_out", "_dit.h", text_, image_);
+    view(engine, "_dit.n_out", "_dit.n", text_, image_);
 
-    // RoPE: cada fila tiene sus posiciones (t, h, w, l). Texto: (0, 0, 0, i); imagen: (0, y, x, 0).
-    // Por eje de `dim` canales, frecuencias θ^(−2j/dim) y cada ángulo repetido en el par (2j, 2j+1),
-    // como get_1d_rotary_pos_embed con repeat_interleave_real (en float64, como diffusers en CPU).
+    // RoPE: cada fila tiene sus posiciones (t, h, w, l). Texto: (0, 0, 0, i); imagen: (0, y, x, 0);
+    // referencia n: (10·(n + 1), y, x, 0). Por eje de `dim` canales, frecuencias θ^(−2j/dim) y cada
+    // ángulo repetido en el par (2j, 2j+1), como get_1d_rotary_pos_embed con
+    // repeat_interleave_real (en float64, como diffusers en CPU).
+    std::vector<std::array<double, 4>> positions(S, std::array<double, 4>{0.0, 0.0, 0.0, 0.0});
+    for (uint32_t r = 0; r < text_; ++r) positions[r][3] = double(r);
+    for (uint32_t i = 0; i < image_; ++i) positions[text_ + i] = {0.0, double(i / grid_w), double(i % grid_w), 0.0};
+    uint32_t row = text_ + image_;
+    for (size_t n = 0; n < references.size(); ++n) {
+        const uint32_t rh = references[n].first, rw = references[n].second;
+        for (uint32_t i = 0; i < rh * rw; ++i) positions[row++] = {10.0 * double(n + 1), double(i / rw), double(i % rw), 0.0};
+    }
     std::vector<float> cos_table(size_t(S) * head_dim_), sin_table(size_t(S) * head_dim_);
     for (uint32_t r = 0; r < S; ++r) {
-        const bool text = r < text_;
-        const uint32_t i = text ? r : r - text_;
-        const double pos[4] = {0.0, text ? 0.0 : double(i / grid_w), text ? 0.0 : double(i % grid_w), text ? double(i) : 0.0};
+        const std::array<double, 4>& pos = positions[r];
         uint32_t at = 0;
         for (uint32_t a = 0; a < 4; ++a) {
             for (uint32_t j = 0; j < axes[a] / 2; ++j) {
@@ -145,6 +184,14 @@ void Flux2Dit::set_latents(Engine& engine, const std::vector<float>& latents) {
     need(cudaMemcpy(engine.tensors().get("_dit.lat16")->ptr, low.data(), low.size() * 2, cudaMemcpyHostToDevice), "latentes");
 }
 
+void Flux2Dit::set_references(Engine& engine, const std::vector<float>& latents) {
+    if (latents.size() != size_t(ref_) * channels_) throw std::runtime_error("latentes de referencia de otro tamaño");
+    std::vector<half> low(latents.size());
+    for (size_t i = 0; i < latents.size(); ++i) low[i] = __float2half(latents[i]);
+    char* lat16 = static_cast<char*>(engine.tensors().get("_dit.lat16")->ptr) + size_t(image_) * channels_ * 2;
+    need(cudaMemcpy(lat16, low.data(), low.size() * 2, cudaMemcpyHostToDevice), "referencias");
+}
+
 std::vector<float> Flux2Dit::latents(Engine& engine) const {
     std::vector<float> out(size_t(image_) * channels_);
     engine.sync();
@@ -186,9 +233,9 @@ std::vector<CommandBuffer> Flux2Dit::step(Engine& engine, float sigma) {
 
     // Salida: AdaLayerNormContinuous (escala y luego desplazamiento) sobre la imagen y proj_out.
     CommandBuffer tail;
-    tail.add_op(op_id("flux2_ln_mod"), "_dit.n_img").in({"_dit.h_img", "_dit.mod_out"})
+    tail.add_op(op_id("flux2_ln_mod"), "_dit.n_out").in({"_dit.h_out", "_dit.mod_out"})
         .set("width", width_).set("shift_at", uint32_t(1)).set("scale_at", uint32_t(0)).set("eps", eps_);
-    tail.add_matmul(kVelocity, "_dit.n_img", W("proj_out"));
+    tail.add_matmul(kVelocity, "_dit.n_out", W("proj_out"));
     out.push_back(std::move(tail));
     return out;
 }
@@ -225,13 +272,13 @@ CommandBuffer Flux2Dit::double_block(uint32_t index) const {
                  W(w + "k_norm"), "_dit.rope_cos", "_dit.rope_sin"})
             .set("k_out", std::string("_dit.k_") + s).set("v_out", std::string("_dit.v_") + s)
             .set("in_stride", D).set("out_stride", D).set("row0", text ? uint32_t(0) : text_)
-            .set("rows", text ? text_ : image_).set("heads", heads_).set("head_dim", head_dim_).set("eps", eps_);
+            .set("rows", text ? text_ : image_ + ref_).set("heads", heads_).set("head_dim", head_dim_).set("eps", eps_);
     }
-    const uint32_t S = text_ + image_;
+    const uint32_t S = text_ + image_ + ref_;
     cb.add_op(op_id("attention_prefill_cached"), "_dit.attn").in({"_dit.q", "_dit.k", "_dit.v"})
         .set("num_heads", heads_).set("num_kv_heads", heads_).set("head_dim", head_dim_)
         .set("scale", 1.0f / std::sqrt(float(head_dim_))).set("seq_len", S).set("past_len", uint32_t(0))
-        .set("max_seq_len", S).set("bidir_begin", uint32_t(0)).set("bidir_end", S);
+        .set("max_seq_len", S).set("bidir_begin", uint32_t(0)).set("bidir_end", S).set("flash", uint32_t(1));
     for (const char* s : {"txt", "img"}) {
         const std::string w = B + s + ".";
         cb.add_matmul(std::string("_dit.o_") + s, std::string("_dit.attn_") + s, W(w + "o"));
@@ -240,7 +287,7 @@ CommandBuffer Flux2Dit::double_block(uint32_t index) const {
         ln(s, 3, 4);
         cb.add_matmul(std::string("_dit.ff1_") + s, std::string("_dit.n_") + s, W(w + "ff_in"));
         cb.add_op(op_id("flux2_swiglu"), std::string("_dit.ffa_") + s).in({std::string("_dit.ff1_") + s})
-            .set("in_stride", 2 * F).set("out_stride", F).set("rows", std::string(s) == "txt" ? text_ : image_)
+            .set("in_stride", 2 * F).set("out_stride", F).set("rows", std::string(s) == "txt" ? text_ : image_ + ref_)
             .set("half_width", F);
         cb.add_matmul(std::string("_dit.o_") + s, std::string("_dit.ffa_") + s, W(w + "ff_out"));
         gate(s, 5, std::string("_dit.o_") + s);
@@ -250,7 +297,7 @@ CommandBuffer Flux2Dit::double_block(uint32_t index) const {
 
 CommandBuffer Flux2Dit::single_block(uint32_t index) const {
     const std::string B = "single" + std::to_string(index) + ".";
-    const uint32_t D = width_, F = mlp_, S = text_ + image_, P = 3 * D + 2 * F;
+    const uint32_t D = width_, F = mlp_, S = text_ + image_ + ref_, P = 3 * D + 2 * F;
     CommandBuffer cb;
     cb.add_op(op_id("flux2_ln_mod"), "_dit.n").in({"_dit.h", "_dit.mod_single"})
         .set("width", D).set("shift_at", uint32_t(0)).set("scale_at", uint32_t(1)).set("eps", eps_);
@@ -268,7 +315,7 @@ CommandBuffer Flux2Dit::single_block(uint32_t index) const {
     cb.add_op(op_id("attention_prefill_cached"), "_dit.attn").in({"_dit.q", "_dit.k", "_dit.v"})
         .set("num_heads", heads_).set("num_kv_heads", heads_).set("head_dim", head_dim_)
         .set("scale", 1.0f / std::sqrt(float(head_dim_))).set("seq_len", S).set("past_len", uint32_t(0))
-        .set("max_seq_len", S).set("bidir_begin", uint32_t(0)).set("bidir_end", S);
+        .set("max_seq_len", S).set("bidir_begin", uint32_t(0)).set("bidir_end", S).set("flash", uint32_t(1));
     cb.add_op(op_id("flux2_copy_cols"), "_dit.cat").in({"_dit.attn"})
         .set("width", D).set("rows", S).set("out_stride", D + F).set("out_offset", uint32_t(0));
     cb.add_matmul("_dit.o", "_dit.cat", W(B + "out"));

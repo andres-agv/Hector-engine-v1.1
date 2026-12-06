@@ -259,17 +259,30 @@ Si cambia el protocolo de `helios_runtime` (`ready.protocol`), sube también
   compara: 0,1-0,2 % en los reales y 0,2-0,95 % en el relleno; los rellenos son tan sensibles que
   transformers en fp16/bf16 se aparta un 10-34 % de su fp32, así que no es un fallo. El DiT
   (`src/flux2_dit.*`, `kernels/flux2.cu`, prueba `Flux2KernelsTest`): `flux2_dump <hnf> <ref> dit`
-  da 0,04-0,17 % por bloque y 0,46 % en los latentes finales a 512², 190 ms por paso (4070 Ti,
-  FP16). La atención es la de prefill por GEMM con un bloque bidireccional de toda la secuencia
-  (la flash de HD128 no admite bloque). VAE (`src/flux2_vae.*`, `kernels/flux2_vae.cu`, FP32,
-  im2col + SGEMM, aumento dentro del im2col): 116 dB con la referencia. `src/flux2_pipeline.*` lo
-  junta y `flux2_generate` genera de principio a fin (ids del tokenizer iguales a los de diffusers).
-  Con HQ8 (7,6 GB, `--escalones todo=hq8`) en la 4070 Ti: 512² en 1,1 s con todo cargado; 1024²
-  en ~9 s porque el VAE FP32 (~3,5 GB) no cabe con los dos modelos y el pipeline los suelta y
-  recarga (2 cargas por imagen); los pasos del DiT a 1024² son 1,1 s cada uno, sin perfilar.
-  Pendiente: memoria del VAE (GroupNorm dentro del im2col, BF16, por teselas o el decodificador
-  pequeño), perfilar el DiT, edición con fotos (codificador del VAE), petición en
-  `helios_runtime` y PNG comprimido (ahora sin comprimir). Checkpoint en `~/Documentos/modelos/FLUX.2-klein-4B`; plan en
+  da 0,04-0,17 % por bloque y ~0,5 % en los latentes finales a 512². La atención es la flash de
+  HD128 con un modo sin máscara (bloque bidireccional que cubre toda la secuencia), que también
+  corre en Turing: allí el mma m16n8k16 se hace con dos m16n8k8 (`device_has_mma_turing`); el DiT
+  la pide con `flash` en el comando aunque el motor tenga `use_flash_prefill` apagado (lo está por
+  defecto). VAE (`src/flux2_vae.*`, `kernels/flux2_vae.cu`): activaciones FP32 en un arena (cada
+  salida al extremo contrario de su entrada; una pasada en seco calcula el pico), GroupNorm dentro
+  del im2col como afín por canal, columna FP16 con los pesos FP16 del HNF en las convoluciones con
+  norma y TF32 en las demás, y el atajo 1×1 que reduce canales escrito encima de su entrada. Pico a
+  1024²: 1,5 GB (antes 3 GB más 200 MB de copias FP32 de los pesos). 88 dB con la referencia (con
+  SGEMM FP32 daba 116). `src/flux2_pipeline.*` lo junta y `flux2_generate` genera de principio a
+  fin (ids del tokenizer iguales a los de diffusers). Con HQ8 (7,6 GB, `--escalones todo=hq8`),
+  a partir de la segunda imagen y sin recargar nada: 1024² en 2,6 s en la 4070 Ti (pasos del DiT
+  0,52 s, VAE 0,45 s) y 3,9 s en la 2080 Ti; 512² en ~1 s. Si no cabe, el pipeline suelta primero
+  los búferes del DiT, luego el codificador de texto y por último el DiT.
+  Edición (`flux2_generate ... --ref foto`): la foto se prepara como en diffusers (a 1024² de área
+  con Lanczos si pasa, `resize_rgb_lanczos`, compatible con Pillow: 75 dB; luego recorte al centro a
+  múltiplos de 16 sin redimensionar, que es lo que hace el `_resize_and_crop` propio de
+  Flux2ImageProcessor, no el genérico), pasa por el codificador del VAE (0,04 % con la referencia)
+  y sus latentes van al DiT detrás de la imagen, con t = 10·(n + 1) en el RoPE. Con el E30 a
+  1024×432 (`flux2_dump <hnf> <ref> dit|vae|ref`): 0,8 % en los latentes finales, 50 dB la imagen
+  entera. Editar la foto original (1376×592 de salida, 3.182 tokens de referencia): 3,9 s en la
+  4070 Ti y 6,1 s en la 2080 Ti, sin recargas.
+  Pendiente: petición en `helios_runtime`, PNG comprimido (ahora sin comprimir) y la variante
+  del DiT en hq44. Checkpoint en `~/Documentos/modelos/FLUX.2-klein-4B`; plan en
   `informes/PLAN_FLUX2_KLEIN_2026-12-06.md` (no se publica).
 - **El servidor no lleva herramientas**: se quitaron las de búsqueda web
   (2026-12-04), que iban escritas a mano solo para Gemma 4. Declarar y ejecutar

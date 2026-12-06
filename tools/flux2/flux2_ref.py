@@ -19,6 +19,8 @@ Guarda en <salida>/ (npy, fp32 salvo los ids):
     sigmas, timesteps                del programador, tras el desplazamiento
     step{i}_in, step{i}_out          entrada y velocidad del DiT en cada paso
     step0_double{j}_img/_txt, step0_single{j}   con --bloques: salida de cada bloque en el paso 0
+    ref_image{n}                     con --imagen: la referencia n tal como entra al VAE, 3 × H × W en [−1, 1]
+    ref_latents                      con --imagen: sus latentes empaquetados y normalizados, tokens × 128
     latents_final                    latentes al acabar, empaquetados
     latents_vae                      ya desnormalizados y desparcheados: 32 × H/8 × W/8
     image                            H × W × 3 en [0, 1], y image.png
@@ -127,6 +129,19 @@ def main():
 
     from PIL import Image
     referencias = [Image.open(r).convert('RGB') for r in args.imagen] if args.imagen else None
+    codifica = pipe._encode_vae_image
+    vistas = {'n': 0}
+    def encode_vae_image(image, generator):
+        guarda(salida, 'ref_image%d' % vistas['n'], image[0])
+        vistas['n'] += 1
+        return codifica(image=image, generator=generator)
+    pipe._encode_vae_image = encode_vae_image
+    prepara = pipe.prepare_image_latents
+    def prepare_image_latents(*a, **k):
+        latentes_ref, ids = prepara(*a, **k)
+        guarda(salida, 'ref_latents', latentes_ref[0])
+        return latentes_ref, ids
+    pipe.prepare_image_latents = prepare_image_latents
     generador = torch.Generator('cpu').manual_seed(args.seed)
     latentes = pipe(image=referencias, prompt_embeds=prompt_embeds, height=alto, width=ancho,
                     num_inference_steps=args.steps, guidance_scale=1.0, generator=generador,

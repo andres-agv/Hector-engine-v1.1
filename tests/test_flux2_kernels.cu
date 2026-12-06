@@ -1,11 +1,15 @@
-// Kernels del DiT de FLUX.2 (kernels/flux2.cu) frente a un cálculo en CPU en doble precisión:
+// Kernels de FLUX.2 frente a un cálculo en CPU en doble precisión. Del DiT (kernels/flux2.cu):
 // LayerNorm modulada, residuo con puerta, SwiGLU de mitades con zancadas, RMSNorm + RoPE de pares
-// intercalados por cabeza (también en el sitio) y el paso de Euler.
+// intercalados por cabeza (también en el sitio), el paso de Euler y la atención flash sin máscara
+// (toda la secuencia en un bloque bidireccional, también en Turing). Del VAE (kernels/flux2_vae.cu):
+// la convolución 3×3 con y sin GroupNorm dentro, con aumento y con reducción, por franjas, y la 1×1
+// que escribe encima de su entrada.
 #include "kernels.hpp"
 
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <stdexcept>
@@ -172,6 +176,158 @@ void euler() {
     cudaFree(dl); cudaFree(dv); cudaFree(d16);
 }
 
+// Atención sin máscara, head_dim 128, con un número de filas que no es múltiplo del bloque.
+void flash_full() {
+    if (!device_has_mma_turing()) { std::printf("SKIP atención flash sin máscara: hace falta sm_75\n"); return; }
+    const int S = 200, heads = 3, hd = 128;
+    const size_t n = size_t(S) * heads * hd;
+    const std::vector<half> q = halves(n, 51, 1.f), k = halves(n, 52, 1.f), v = halves(n, 53, 1.f);
+    half* dq = upload(q); half* dk = upload(k); half* dv = upload(v);
+    half* dout = nullptr;
+    ck(cudaMalloc(&dout, n * 2));
+    const float scale = 1.f / std::sqrt(float(hd));
+    if (!launch_attention_prefill_flash_fp16(dq, dk, dv, dout, S, 0, heads, heads, hd, S, scale, 0, nullptr, S, 0, S))
+        throw std::runtime_error("la atención flash sin máscara no se lanzó");
+    const std::vector<half> got = download(dout, n);
+    double error = 0;
+    for (int h = 0; h < heads; ++h) {
+        for (int i = 0; i < S; ++i) {
+            std::vector<double> w(S);
+            double top = -1e300, sum = 0;
+            for (int j = 0; j < S; ++j) {
+                double d = 0;
+                for (int c = 0; c < hd; ++c)
+                    d += double(__half2float(q[(size_t(i) * heads + h) * hd + c])) * __half2float(k[(size_t(j) * heads + h) * hd + c]);
+                w[j] = d * scale;
+                top = std::max(top, w[j]);
+            }
+            for (int j = 0; j < S; ++j) { w[j] = std::exp(w[j] - top); sum += w[j]; }
+            for (int c = 0; c < hd; ++c) {
+                double o = 0;
+                for (int j = 0; j < S; ++j) o += w[j] / sum * __half2float(v[(size_t(j) * heads + h) * hd + c]);
+                error = std::max(error, std::fabs(o - __half2float(got[(size_t(i) * heads + h) * hd + c])));
+            }
+        }
+    }
+    check("atención flash sin máscara", error, 4e-3);
+    cudaFree(dq); cudaFree(dk); cudaFree(dv); cudaFree(dout);
+}
+
+// Convolución 3×3 de referencia sobre [ci, ih, iw] → [co, oh, ow], con la norma de grupo (afín y
+// SiLU) aplicada a la entrada si `groups`; mode como launch_vae_conv.
+std::vector<double> conv_ref(const std::vector<float>& x, const std::vector<half>& w, const std::vector<half>& b, int ci, int co,
+                             int oh, int ow, int mode, int groups, const std::vector<half>& gamma, const std::vector<half>& beta) {
+    const int ih = mode == 1 ? oh / 2 : mode == 2 ? oh * 2 : oh, iw = mode == 1 ? ow / 2 : mode == 2 ? ow * 2 : ow;
+    std::vector<double> in(x.begin(), x.end());
+    if (groups) {
+        const int cpg = ci / groups;
+        const size_t plane = size_t(ih) * iw;
+        for (int g = 0; g < groups; ++g) {
+            double s = 0, ss = 0;
+            for (size_t i = g * cpg * plane; i < (g + 1) * cpg * plane; ++i) { s += x[i]; ss += double(x[i]) * x[i]; }
+            const double count = double(cpg * plane), mean = s / count, rstd = 1.0 / std::sqrt(ss / count - mean * mean + 1e-6);
+            for (int c = g * cpg; c < (g + 1) * cpg; ++c) {
+                for (size_t p = 0; p < plane; ++p) {
+                    double y = (x[c * plane + p] - mean) * rstd * __half2float(gamma[c]) + __half2float(beta[c]);
+                    in[c * plane + p] = y / (1.0 + std::exp(-y));
+                }
+            }
+        }
+    }
+    std::vector<double> out(size_t(co) * oh * ow);
+    for (int o = 0; o < co; ++o) {
+        for (int y = 0; y < oh; ++y) {
+            for (int xx = 0; xx < ow; ++xx) {
+                double acc = __half2float(b[o]);
+                for (int c = 0; c < ci; ++c) {
+                    for (int k = 0; k < 9; ++k) {
+                        int sy, sx;
+                        if (mode == 2) {
+                            sy = 2 * y + k / 3; sx = 2 * xx + k % 3;
+                            if (sy >= ih || sx >= iw) continue;
+                        } else {
+                            const int py = y + k / 3 - 1, px = xx + k % 3 - 1;
+                            if (py < 0 || py >= oh || px < 0 || px >= ow) continue;
+                            sy = mode == 1 ? py / 2 : py; sx = mode == 1 ? px / 2 : px;
+                        }
+                        acc += in[(size_t(c) * ih + sy) * iw + sx] * __half2float(w[(size_t(o) * ci + c) * 9 + k]);
+                    }
+                }
+                out[(size_t(o) * oh + y) * ow + xx] = acc;
+            }
+        }
+    }
+    return out;
+}
+
+void vae_conv() {
+    const int ci = 64, co = 32, groups = 32;
+    const std::vector<half> w = halves(size_t(co) * ci * 9, 61, 0.1f), b = halves(co, 62, 0.5f);
+    const std::vector<half> gamma = halves(ci, 63, 1.f), beta = halves(ci, 64, 0.5f);
+    half* dw = upload(w); half* db = upload(b); half* dg = upload(gamma); half* dbe = upload(beta);
+    float* weight32 = nullptr;
+    ck(cudaMalloc(&weight32, w.size() * 4));
+    double* partial = nullptr;
+    ck(cudaMalloc(&partial, 2 * size_t(groups) * 9 * sizeof(double)));
+    float* affine = nullptr;
+    ck(cudaMalloc(&affine, 2 * ci * sizeof(float)));
+    // Un espacio de trabajo para unas 128 columnas: cuatro franjas o más.
+    const size_t workspace_bytes = size_t(ci) * 9 * 128 * 4;
+    void* workspace = nullptr;
+    ck(cudaMalloc(&workspace, workspace_bytes));
+    struct Case { const char* name; int mode; bool norm; };
+    for (const Case& c : {Case{"convolución VAE", 0, false}, Case{"convolución VAE con norma", 0, true},
+                          Case{"convolución VAE con aumento", 1, false}, Case{"convolución VAE con reducción", 2, false},
+                          Case{"convolución VAE con norma y reducción", 2, true}}) {
+        const int oh = c.mode == 2 ? 10 : 20, ow = c.mode == 2 ? 12 : 24;
+        const int ih = c.mode == 1 ? oh / 2 : c.mode == 2 ? oh * 2 : oh, iw = c.mode == 1 ? ow / 2 : c.mode == 2 ? ow * 2 : ow;
+        uint32_t seed = 70 + c.mode;
+        std::vector<float> x(size_t(ci) * ih * iw);
+        for (auto& v : x) v = noise(seed) * 3.f + 0.5f;
+        float* dx = upload(x);
+        float* dout = nullptr;
+        ck(cudaMalloc(&dout, size_t(co) * oh * ow * 4));
+        VaeConvNorm norm;
+        if (c.norm) {
+            norm.stats = launch_vae_group_stats(dx, ci, size_t(ih) * iw, groups, 1e-6f, partial, 8, nullptr);
+            norm.gamma = dg; norm.beta = dbe; norm.affine = affine; norm.channels_per_group = ci / groups; norm.silu = true;
+        }
+        launch_vae_conv(dx, dw, db, dout, ci, co, oh, ow, 3, c.mode, false, workspace, workspace_bytes, weight32, nullptr,
+                        c.norm ? &norm : nullptr);
+        const std::vector<float> got = download(dout, size_t(co) * oh * ow);
+        const std::vector<double> want = conv_ref(x, w, b, ci, co, oh, ow, c.mode, c.norm ? groups : 0, gamma, beta);
+        double error = 0, scale = 0;
+        for (size_t i = 0; i < want.size(); ++i) { error = std::max(error, std::fabs(want[i] - got[i])); scale = std::max(scale, std::fabs(want[i])); }
+        check(c.name, error / scale, 3e-3);
+        cudaFree(dx); cudaFree(dout);
+    }
+    // 1×1 encima de su entrada: la salida empieza en la entrada o pegada a su final.
+    for (int at_end = 0; at_end < 2; ++at_end) {
+        const size_t pixels = 400;
+        uint32_t seed = 80 + at_end;
+        std::vector<float> x(size_t(ci) * pixels);
+        for (auto& v : x) v = noise(seed) * 3.f;
+        const std::vector<half> w1 = halves(size_t(co) * ci, 82, 0.2f);
+        half* dw1 = upload(w1);
+        float* dx = upload(x);
+        float* out = dx + (at_end ? size_t(ci - co) * pixels : 0);
+        launch_vae_conv1x1_over(dx, dw1, db, out, ci, co, pixels, workspace, size_t(co) * 128 * 4, weight32, nullptr);
+        const std::vector<float> got = download(out, size_t(co) * pixels);
+        double error = 0, scale = 0;
+        for (int o = 0; o < co; ++o) {
+            for (size_t p = 0; p < pixels; ++p) {
+                double want = __half2float(b[o]);
+                for (int c = 0; c < ci; ++c) want += double(x[c * pixels + p]) * __half2float(w1[size_t(o) * ci + c]);
+                error = std::max(error, std::fabs(want - got[o * pixels + p]));
+                scale = std::max(scale, std::fabs(want));
+            }
+        }
+        check(at_end ? "convolución VAE 1×1 encima del final de su entrada" : "convolución VAE 1×1 encima de su entrada", error / scale, 3e-3);
+        cudaFree(dx); cudaFree(dw1);
+    }
+    for (void* p : {(void*)dw, (void*)db, (void*)dg, (void*)dbe, (void*)weight32, (void*)partial, (void*)affine, workspace}) cudaFree(p);
+}
+
 }  // namespace
 
 int main() {
@@ -180,6 +336,8 @@ int main() {
         swiglu();
         qk_prep();
         euler();
+        flash_full();
+        vae_conv();
         ck(cudaDeviceSynchronize());
         std::printf("PASS: kernels de FLUX.2\n");
         return 0;

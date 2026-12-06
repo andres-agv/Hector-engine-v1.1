@@ -35,6 +35,24 @@ double cubic_filter(double value) {
     return 0.0;
 }
 
+// Pillow's LANCZOS: sinc(x)·sinc(x/3) on [−3, 3).
+double sinc(double x) {
+    if (x == 0.0) return 1.0;
+    x *= 3.14159265358979323846;
+    return std::sin(x) / x;
+}
+
+double lanczos_filter(double value) {
+    return value >= -3.0 && value < 3.0 ? sinc(value) * sinc(value / 3.0) : 0.0;
+}
+
+struct Filter {
+    double support;
+    double (*weight)(double);
+};
+constexpr Filter kCubic{2.0, cubic_filter};
+constexpr Filter kLanczos{3.0, lanczos_filter};
+
 struct AxisWeights {
     uint32_t input_size = 0;
     uint32_t output_size = 0;
@@ -46,13 +64,13 @@ struct AxisWeights {
 };
 
 bool make_axis_weights(uint32_t input_size, uint32_t output_size,
-                       AxisWeights& axis) {
+                       AxisWeights& axis, const Filter& filter) {
     if (input_size == 0 || output_size == 0) return false;
     axis = AxisWeights{};
     axis.input_size = input_size;
     axis.output_size = output_size;
     const double scale = static_cast<double>(input_size) / output_size;
-    const double support = scale >= 1.0 ? 2.0 * scale : 2.0;
+    const double support = scale >= 1.0 ? filter.support * scale : filter.support;
     axis.max_taps = static_cast<uint32_t>(std::ceil(support)) * 2 + 1;
     axis.first.resize(output_size);
     axis.count.resize(output_size);
@@ -78,7 +96,7 @@ bool make_axis_weights(uint32_t input_size, uint32_t output_size,
         for (int64_t tap = 0; tap < count; ++tap) {
             const double distance =
                 (static_cast<double>(tap + first) - center + 0.5) * inverse_scale;
-            row[tap] = cubic_filter(distance);
+            row[tap] = filter.weight(distance);
             total += row[tap];
         }
         if (total == 0.0) return false;
@@ -120,9 +138,9 @@ uint8_t fixed_point_sample(const uint8_t* source, size_t stride,
     return static_cast<uint8_t>(std::clamp(value, 0, 255));
 }
 
-bool resize_bicubic_aa_rgb(const Gemma4RgbView& source,
-                           uint32_t target_width, uint32_t target_height,
-                           std::vector<uint8_t>& output) {
+bool resize_aa_rgb(const Gemma4RgbView& source,
+                   uint32_t target_width, uint32_t target_height,
+                   std::vector<uint8_t>& output, const Filter& filter) {
     const size_t source_stride = source.row_stride_bytes != 0
         ? source.row_stride_bytes : static_cast<size_t>(source.width) * 3;
     size_t output_bytes = 0;
@@ -142,8 +160,8 @@ bool resize_bicubic_aa_rgb(const Gemma4RgbView& source,
 
     AxisWeights horizontal;
     AxisWeights vertical;
-    if (!make_axis_weights(source.width, target_width, horizontal) ||
-        !make_axis_weights(source.height, target_height, vertical)) return false;
+    if (!make_axis_weights(source.width, target_width, horizontal, filter) ||
+        !make_axis_weights(source.height, target_height, vertical, filter)) return false;
 
     size_t intermediate_bytes = 0;
     if (!checked_mul(source.height, target_width, intermediate_bytes) ||
@@ -178,11 +196,22 @@ bool resize_bicubic_aa_rgb(const Gemma4RgbView& source,
     return true;
 }
 
+bool resize_bicubic_aa_rgb(const Gemma4RgbView& source,
+                           uint32_t target_width, uint32_t target_height,
+                           std::vector<uint8_t>& output) {
+    return resize_aa_rgb(source, target_width, target_height, output, kCubic);
+}
+
 } // namespace
 
 bool resize_rgb_bicubic(const Gemma4RgbView& source, uint32_t target_width, uint32_t target_height,
                         std::vector<uint8_t>& output) {
     return resize_bicubic_aa_rgb(source, target_width, target_height, output);
+}
+
+bool resize_rgb_lanczos(const Gemma4RgbView& source, uint32_t target_width, uint32_t target_height,
+                        std::vector<uint8_t>& output) {
+    return resize_aa_rgb(source, target_width, target_height, output, kLanczos);
 }
 
 bool gemma4_vision_target_size(

@@ -39,21 +39,24 @@ safetensors; los convierte [Hector-convert-v10](https://github.com/andres-agv/He
   Q8_0 por bloques de 32. Falta la atención dispersa (QSA), sin la que solo
   coincide con la referencia hasta unos 2.000 tokens de contexto.
 - **Generación de imagen.** FLUX.2 [klein] 4B (Apache 2.0) genera ya en el motor,
-  de principio a fin: `flux2_generate <hnf> "<prompt>" salida.png [--size N]`. El
+  de principio a fin, texto a imagen y edición a partir de fotos:
+  `flux2_generate <hnf> "<prompt>" salida.png [--size N] [--ref foto.png|jpg]...`. El
   conversor escribe su HNF (codificador Qwen3, transformer de difusión y VAE,
   componentes de tipo 5 y 6); `tools/flux2/flux2_ref.py` es la referencia con
-  diffusers (también edición a partir de fotos) y `flux2_dump` compara el motor con
-  ella pieza a pieza:
+  diffusers y `flux2_dump` compara el motor con ella pieza a pieza:
   - codificador (`src/flux2_text_encoder.*`): 0,1-0,2 % en los tokens reales; el
     relleno solo ve el prompt real (límite de claves en la atención de prefill);
   - DiT (`src/flux2_dit.*`, `kernels/flux2.cu`): residuo en FP32, RoPE de 4 ejes,
-    atención no causal por GEMM y Euler de flujo; 0,46 % en los latentes finales;
-  - VAE (`src/flux2_vae.*`, `kernels/flux2_vae.cu`): FP32, convoluciones por im2col
-    y cuBLAS; 116 dB de PSNR con la referencia;
-  - todo junto (`src/flux2_pipeline.*`): con HQ8 (7,6 GB) en una 4070 Ti, 512² en
-    1,1 s con todo cargado; 1024² en unos 9 s, porque el VAE en FP32 no cabe con
-    los dos modelos y hay que recargarlos. Falta: memoria del VAE, velocidad del
-    DiT a 1024², edición con fotos y la petición en `helios_runtime`.
+    atención flash sin máscara (también en Turing) y Euler de flujo; ~0,5 % en los
+    latentes finales. Las fotos de referencia entran detrás de la imagen, como en
+    diffusers;
+  - VAE (`src/flux2_vae.*`, `kernels/flux2_vae.cu`): decodificador y codificador, con
+    las activaciones en FP32 en un solo arena y el GroupNorm dentro del im2col; 88 dB
+    de PSNR con la referencia;
+  - todo junto (`src/flux2_pipeline.*`): con HQ8 (7,6 GB), sin recargar nada a partir
+    de la segunda imagen, 1024² en 2,6 s en una 4070 Ti y en 3,9 s en una 2080 Ti;
+    editar una foto de 1376×592, 3,9 s en la 4070 Ti. Falta la petición en
+    `helios_runtime`.
 - **Visión.** Gemma 4 con torre (E2B/E4B y 26B). Por `helios_runtime` un turno
   admite varias imágenes y las ya procesadas se reaprovechan del KV (comprobado
   con el E4B); `helios_server` admite una por turno. La torre

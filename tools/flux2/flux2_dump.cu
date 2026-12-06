@@ -1,6 +1,6 @@
 // FLUX.2 [klein] en el motor frente a la referencia de tools/flux2/flux2_ref.py.
 //
-//     flux2_dump <modelo.hnf> <carpeta de la referencia> [texto | dit | vae]
+//     flux2_dump <modelo.hnf> <carpeta de la referencia> [texto | dit | vae | ref]
 //
 // texto (por defecto): toma los ids del prompt de la referencia (input_ids.npy con
 // attention_mask.npy), los pasa por el codificador del motor y compara cada capa que se concatena
@@ -9,12 +9,18 @@
 // <carpeta>/motor/.
 //
 // dit: el DiT con los embeddings y el ruido de la referencia. Compara los sigmas, el residuo tras
-// cada bloque del paso 0 (step0_double*_img/_txt, step0_single*; la referencia se hizo con
+// cada bloque del paso 0 (step0_double*_img/_txt, step0_single*, si la referencia se hizo con
 // --bloques), la velocidad de cada paso (stepN_out) con su entrada (stepN_in) y los latentes finales.
+// Si la referencia editaba (--imagen), sus latentes de referencia (ref_latents.npy) entran detrás
+// de la imagen, como en el pipeline, y solo se comparan las filas de la imagen.
 //
 // vae: decodifica los latentes de la referencia (latents_vae.npy) y compara la imagen (image.npy):
 // PSNR y máximo; deja motor/vae.png. Con motor/latents_final.npy (de `dit`), decodifica también
 // esos latentes empaquetados y deja motor/imagen.png: la imagen entera del DiT y el VAE del motor.
+//
+// ref: el codificador del VAE con cada referencia tal como entró al de diffusers (ref_image{n}.npy)
+// frente a sus latentes (ref_latents.npy), y la preparación de la foto del motor (Lanczos y recorte,
+// Flux2Pipeline::prepare_reference) frente a ref_image{n}, leyendo la foto de ref.json.
 #include "engine.hpp"
 #include "flux2_dit.hpp"
 #include "flux2_pipeline.hpp"
@@ -39,13 +45,21 @@
 #include <string>
 #include <vector>
 
+// third_party/stb_image.h, compilado en tools/stb_image_impl.cpp.
+extern "C" {
+unsigned char* stbi_load_from_memory(const unsigned char* buffer, int len, int* x, int* y, int* channels_in_file,
+                                     int desired_channels);
+void stbi_image_free(void* retval_from_stbi_load);
+}
+
 using namespace helios;
 namespace fs = std::filesystem;
 
 namespace {
 
-// npy de numpy, little-endian, C-order: float32 o int64, de una o dos dimensiones.
-struct Npy { std::vector<double> data; size_t rows = 0, cols = 1; };
+// npy de numpy, little-endian, C-order: float32 o int64. rows es la primera dimensión y cols el
+// producto de las demás.
+struct Npy { std::vector<double> data; size_t rows = 0, cols = 1; std::vector<size_t> shape; };
 
 Npy read_npy(const fs::path& path) {
     std::ifstream in(path, std::ios::binary);
@@ -71,6 +85,7 @@ Npy read_npy(const fs::path& path) {
         at = comma + 1;
     }
     Npy out;
+    out.shape = shape;
     out.rows = shape.empty() ? 1 : shape[0];
     for (size_t i = 1; i < shape.size(); ++i) out.cols *= shape[i];
     const size_t count = out.rows * out.cols;
@@ -127,6 +142,32 @@ void compare(const char* what, const std::vector<float>& mine, size_t mine_cols,
     }
 }
 
+// Un número o una cadena de ref.json (sin un lector de JSON: el formato lo escribe flux2_ref.py).
+std::string json_field(const fs::path& ref, const std::string& key) {
+    std::ifstream json(ref / "ref.json");
+    const std::string text((std::istreambuf_iterator<char>(json)), std::istreambuf_iterator<char>());
+    const size_t at = text.find("\"" + key + "\": ");
+    if (at == std::string::npos) return "";
+    size_t from = at + key.size() + 4;
+    if (text[from] == '"') return text.substr(from + 1, text.find('"', from + 1) - from - 1);
+    if (text[from] == '[') {   // el primer elemento de una lista de cadenas
+        from = text.find('"', from);
+        return from == std::string::npos ? "" : text.substr(from + 1, text.find('"', from + 1) - from - 1);
+    }
+    return text.substr(from, text.find_first_of(",\n}", from) - from);
+}
+
+// Las rejillas (alto, ancho) de las referencias del volcado: ref_image{n}.npy es 3 × H × W.
+std::vector<std::pair<uint32_t, uint32_t>> reference_grids(const fs::path& ref) {
+    std::vector<std::pair<uint32_t, uint32_t>> grids;
+    for (int n = 0; fs::exists(ref / ("ref_image" + std::to_string(n) + ".npy")); ++n) {
+        const Npy image = read_npy(ref / ("ref_image" + std::to_string(n) + ".npy"));
+        if (image.shape.size() != 3) throw std::runtime_error("ref_image con otra forma");
+        grids.push_back({uint32_t(image.shape[1] / 16), uint32_t(image.shape[2] / 16)});
+    }
+    return grids;
+}
+
 }  // namespace
 
 // Una tabla FP32 o FP16 de la GPU, a float.
@@ -154,8 +195,19 @@ int run_dit(Engine& engine, HnfLoader& loader, const fs::path& ref) {
     if (!loader.load_block(BLOCK_DIFFUSION, engine)) throw std::runtime_error("no cargo el DiT: " + loader.last_error());
     const ModelConfig config = loader.config();
     const Npy prompt = read_npy(ref / "prompt_embeds.npy"), noise = read_npy(ref / "noise.npy");
-    const uint32_t grid = uint32_t(std::lround(std::sqrt(double(noise.rows))));
-    if (grid * grid != noise.rows) throw std::runtime_error("el volcado no es de una imagen cuadrada");
+    const std::vector<std::pair<uint32_t, uint32_t>> refs = reference_grids(ref);
+    uint32_t grid_h = 0, grid_w = 0;
+    if (!json_field(ref, "width").empty()) {
+        grid_w = uint32_t(std::stoul(json_field(ref, "width"))) / 16;
+        grid_h = uint32_t(std::stoul(json_field(ref, "height"))) / 16;
+    } else {
+        grid_h = grid_w = uint32_t(std::lround(std::sqrt(double(noise.rows))));
+    }
+    const size_t image_rows = size_t(grid_h) * grid_w;
+    // Con referencias, la entrada y la salida del DiT de la referencia llevan sus filas detrás.
+    const auto image_part = [&](const std::vector<double>& all) {
+        return std::vector<double>(all.begin(), all.begin() + std::min(all.size(), image_rows * noise.cols));
+    };
     {
         std::vector<half> low(prompt.data.size());
         for (size_t i = 0; i < low.size(); ++i) low[i] = __float2half(float(prompt.data[i]));
@@ -163,28 +215,34 @@ int run_dit(Engine& engine, HnfLoader& loader, const fs::path& ref) {
         cudaMemcpy(engine.tensors().get("_f2.prompt_embeds")->ptr, low.data(), low.size() * 2, cudaMemcpyHostToDevice);
     }
     Flux2Dit dit;
-    dit.prepare(engine, config, grid, grid);
+    dit.prepare(engine, config, grid_h, grid_w, refs);
     dit.set_prompt(engine, "_f2.prompt_embeds");
+    if (!refs.empty()) {
+        const Npy latents = read_npy(ref / "ref_latents.npy");
+        dit.set_references(engine, std::vector<float>(latents.data.begin(), latents.data.end()));
+    }
     const Npy ref_sigmas = read_npy(ref / "sigmas.npy");
     const uint32_t steps = uint32_t(ref_sigmas.rows - 1);
     const std::vector<float> sigmas = Flux2Dit::sigmas(steps, dit.image_tokens());
-    std::printf("DiT: %u tokens de texto y %u de imagen, %u pasos. sigmas:", dit.text_tokens(), dit.image_tokens(), steps);
+    std::printf("DiT: %u tokens de texto, %u de imagen y %u de referencia, %u pasos. sigmas:", dit.text_tokens(), dit.image_tokens(),
+                dit.reference_tokens(), steps);
     double worst = 0;
     for (uint32_t i = 0; i <= steps; ++i) { std::printf(" %.6f", sigmas[i]); worst = std::max(worst, std::fabs(sigmas[i] - ref_sigmas.data[i])); }
     std::printf(" (máxima diferencia con la referencia %.2g)\n", worst);
 
-    std::vector<float> start(noise.data.begin(), noise.data.end());
+    std::vector<float> start(noise.data.begin(), noise.data.begin() + image_rows * noise.cols);
     dit.set_latents(engine, start);
     const size_t T = dit.text_tokens(), D = size_t(config.get<int64_t>("dit_heads", 0)) * config.get<int64_t>("dit_head_dim", 0);
     const uint32_t doubles = uint32_t(config.get<int64_t>("dit_double_layers", 0));
+    const bool blocks = fs::exists(ref / "step0_double0_img.npy");   // la referencia se hizo con --bloques
     for (uint32_t i = 0; i < steps; ++i) {
-        const std::vector<double> in = read_npy(ref / ("step" + std::to_string(i) + "_in.npy")).data;
+        const std::vector<double> in = image_part(read_npy(ref / ("step" + std::to_string(i) + "_in.npy")).data);
         std::printf("paso %u (sigma %.4f): entrada %.5f", i, sigmas[i], rel(dit.latents(engine), in));
         std::vector<CommandBuffer> commands = dit.step(engine, sigmas[i]);
         const auto t0 = std::chrono::steady_clock::now();
         for (size_t b = 0; b < commands.size(); ++b) {
             engine.execute(commands[b]);
-            if (i != 0 || b == 0 || b + 1 == commands.size()) continue;
+            if (i != 0 || b == 0 || b + 1 == commands.size() || !blocks) continue;
             const std::vector<float> h = grab(engine, "_dit.h");
             const uint32_t block = uint32_t(b - 1);
             if (block < doubles) {
@@ -200,15 +258,15 @@ int run_dit(Engine& engine, HnfLoader& loader, const fs::path& ref) {
         }
         engine.sync();
         const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
-        const std::vector<double> v = read_npy(ref / ("step" + std::to_string(i) + "_out.npy")).data;
+        const std::vector<double> v = image_part(read_npy(ref / ("step" + std::to_string(i) + "_out.npy")).data);
         std::printf("%s velocidad %.5f", i == 0 ? "  →" : ",", rel(grab(engine, dit.velocity()), v));
         if (i > 0) std::printf(" (%.0f ms)", ms);   // el paso 0 sincroniza en cada bloque para volcar
         std::printf("\n");
         engine.execute(dit.euler(sigmas[i + 1] - sigmas[i]));
     }
     // Los latentes finales de la referencia: la entrada del último paso más su paso de Euler.
-    const std::vector<double> last = read_npy(ref / ("step" + std::to_string(steps - 1) + "_in.npy")).data;
-    const std::vector<double> last_v = read_npy(ref / ("step" + std::to_string(steps - 1) + "_out.npy")).data;
+    const std::vector<double> last = image_part(read_npy(ref / ("step" + std::to_string(steps - 1) + "_in.npy")).data);
+    const std::vector<double> last_v = image_part(read_npy(ref / ("step" + std::to_string(steps - 1) + "_out.npy")).data);
     std::vector<double> final(last.size());
     for (size_t i = 0; i < final.size(); ++i) final[i] = last[i] + (ref_sigmas.data[steps] - ref_sigmas.data[steps - 1]) * last_v[i];
     const std::vector<float> mine = dit.latents(engine);
@@ -239,27 +297,90 @@ int run_vae(Engine& engine, HnfLoader& loader, const fs::path& ref) {
     const Npy latents = read_npy(ref / "latents_vae.npy"), image = read_npy(ref / "image.npy");
     const size_t H = image.rows, W = image.cols / 3;
     Flux2Vae vae;
-    vae.prepare(engine, config, uint32_t(H), uint32_t(W));
-    const auto t0 = std::chrono::steady_clock::now();
-    const std::vector<float> decoded = vae.decode(engine, std::vector<float>(latents.data.begin(), latents.data.end()));
-    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
-    std::printf("VAE: %zux%zu en %.0f ms\n", W, H, ms);
+    vae.prepare(engine, config);
+    std::printf("VAE: arena y espacio de trabajo %.0f MB para decodificar\n", vae.decode_bytes(uint32_t(H), uint32_t(W)) / 1048576.0);
+    const std::vector<float> lat(latents.data.begin(), latents.data.end());
+    std::vector<float> decoded;
+    for (int i = 0; i < 2; ++i) {   // la segunda, ya con los pesos en FP32 y el arena reservado
+        const auto t0 = std::chrono::steady_clock::now();
+        decoded = vae.decode(engine, lat, uint32_t(H), uint32_t(W));
+        const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        std::printf("VAE: %zux%zu en %.0f ms\n", W, H, ms);
+    }
     compare_image(decoded, image, H, W, "latentes de la referencia");
     fs::create_directories(ref / "motor");
     write_png_rgb((ref / "motor" / "vae.png").string(), Flux2Vae::to_rgb8(decoded, uint32_t(H), uint32_t(W)), uint32_t(W), uint32_t(H));
     if (fs::exists(ref / "motor" / "latents_final.npy")) {
         const Npy packed = read_npy(ref / "motor" / "latents_final.npy");
-        const std::vector<float> own = vae.decode(engine, vae.unpack(std::vector<float>(packed.data.begin(), packed.data.end())));
+        const std::vector<float> own = vae.decode(engine, vae.unpack(std::vector<float>(packed.data.begin(), packed.data.end()),
+                                                                     uint32_t(H), uint32_t(W)), uint32_t(H), uint32_t(W));
         compare_image(own, image, H, W, "DiT y VAE del motor");
         write_png_rgb((ref / "motor" / "imagen.png").string(), Flux2Vae::to_rgb8(own, uint32_t(H), uint32_t(W)), uint32_t(W), uint32_t(H));
     }
     return 0;
 }
 
+int run_ref(Engine& engine, HnfLoader& loader, const fs::path& ref) {
+    if (!loader.load_block(BLOCK_AUTOENCODER, engine)) throw std::runtime_error("no cargo el VAE: " + loader.last_error());
+    const ModelConfig config = loader.config();
+    Flux2Vae vae;
+    vae.prepare(engine, config);
+    const Npy latents = read_npy(ref / "ref_latents.npy");
+    size_t row = 0;
+    for (int n = 0; fs::exists(ref / ("ref_image" + std::to_string(n) + ".npy")); ++n) {
+        const Npy image = read_npy(ref / ("ref_image" + std::to_string(n) + ".npy"));
+        const uint32_t H = uint32_t(image.shape[1]), W = uint32_t(image.shape[2]);
+        std::printf("referencia %d: %ux%u, %.0f MB para codificar\n", n, W, H, vae.encode_bytes(H, W) / 1048576.0);
+        const std::vector<float> pixels(image.data.begin(), image.data.end());
+        std::vector<float> mine;
+        for (int i = 0; i < 2; ++i) {
+            const auto t0 = std::chrono::steady_clock::now();
+            mine = vae.encode(engine, pixels, H, W);
+            std::printf("  codificada en %.0f ms\n", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+        }
+        const std::vector<double> want(latents.data.begin() + row * latents.cols, latents.data.begin() + (row + mine.size() / latents.cols) * latents.cols);
+        std::printf("  latentes: error relativo %.5f\n", rel(mine, want));
+        row += mine.size() / latents.cols;
+
+        // La preparación de la foto: la del motor frente a la que entró al VAE de diffusers.
+        const std::string path = n == 0 ? json_field(ref, "references") : "";
+        if (!path.empty() && fs::exists(path)) {
+            std::ifstream in(path, std::ios::binary);
+            const std::string bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+            int w = 0, h = 0, c = 0;
+            unsigned char* rgb = stbi_load_from_memory(reinterpret_cast<const unsigned char*>(bytes.data()), int(bytes.size()), &w, &h, &c, 3);
+            if (!rgb) throw std::runtime_error("no leo " + path);
+            Flux2Picture picture;
+            picture.width = uint32_t(w);
+            picture.height = uint32_t(h);
+            picture.rgb.assign(rgb, rgb + size_t(w) * h * 3);
+            stbi_image_free(rgb);
+            const Flux2Picture prepared = Flux2Pipeline::prepare_reference(picture);
+            if (prepared.width != W || prepared.height != H) {
+                std::printf("  foto preparada de otro tamaño: %ux%u\n", prepared.width, prepared.height);
+                continue;
+            }
+            fs::create_directories(ref / "motor");
+            write_png_rgb((ref / "motor" / "referencia.png").string(), prepared.rgb, W, H);
+            const std::vector<float> planar = Flux2Vae::from_rgb8(prepared.rgb, H, W);
+            double mse = 0, worst = 0;
+            for (size_t i = 0; i < planar.size(); ++i) {
+                const double d = (planar[i] - image.data[i]) * 0.5;   // en 0-1
+                mse += d * d;
+                worst = std::max(worst, std::fabs(d));
+            }
+            mse /= double(planar.size());
+            std::printf("  foto preparada (%dx%d → %ux%u): PSNR %.1f dB, máximo %.4f\n", w, h, W, H,
+                        10.0 * std::log10(1.0 / std::max(mse, 1e-20)), worst);
+        }
+    }
+    return 0;
+}
+
 int main(int argc, char** argv) {
     const std::string mode = argc == 4 ? argv[3] : "texto";
-    if ((argc != 3 && argc != 4) || (mode != "texto" && mode != "dit" && mode != "vae")) {
-        std::cerr << "uso: " << argv[0] << " <modelo.hnf> <carpeta de flux2_ref.py> [texto | dit | vae]" << std::endl;
+    if ((argc != 3 && argc != 4) || (mode != "texto" && mode != "dit" && mode != "vae" && mode != "ref")) {
+        std::cerr << "uso: " << argv[0] << " <modelo.hnf> <carpeta de flux2_ref.py> [texto | dit | vae | ref]" << std::endl;
         return 1;
     }
     try {
@@ -273,6 +394,7 @@ int main(int argc, char** argv) {
         if (!loader.open(argv[1])) throw std::runtime_error("no abro el HNF: " + loader.last_error());
         if (mode == "dit") return run_dit(engine, loader, ref);
         if (mode == "vae") return run_vae(engine, loader, ref);
+        if (mode == "ref") return run_ref(engine, loader, ref);
         if (!loader.load_block(BLOCK_TEXT_MODEL, engine)) throw std::runtime_error("no cargo el codificador: " + loader.last_error());
         const ModelConfig config = loader.config();
 

@@ -350,9 +350,9 @@ target_link_libraries(qwen35_vision_dump PRIVATE helios-engine)
 
 # FLUX.2 [klein] frente a tools/flux2/flux2_ref.py. No es un add_test: necesita el HNF y los
 # volcados de la referencia, que no viven en el repositorio.
-add_executable(flux2_dump tools/flux2/flux2_dump.cu)
+add_executable(flux2_dump tools/flux2/flux2_dump.cu tools/stb_image_impl.cpp)
 target_link_libraries(flux2_dump PRIVATE helios-engine)
-add_executable(flux2_generate tools/flux2/flux2_generate.cu)
+add_executable(flux2_generate tools/flux2/flux2_generate.cu tools/stb_image_impl.cpp)
 target_link_libraries(flux2_generate PRIVATE helios-engine)
 
 # Cola MoE de una capa real contra el oraculo FP32. Necesita references/ y no es

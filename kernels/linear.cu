@@ -22,6 +22,20 @@ namespace kernels {
 // Forward declaration of cuBLAS version
 void launch_matmul_fp16_cublas(const half*, const half*, half*, int, int, int, cudaStream_t);
 
+bool device_has_mma_turing() {
+    struct Query { bool known = false, supported = false; };
+    static PerDevice<Query> queries;
+    Query& query = queries.current();
+    if (!query.known) {
+        int major = 0, minor = 0;
+        cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, PerDevice<Query>::current_device());
+        cudaDeviceGetAttribute(&minor, cudaDevAttrComputeCapabilityMinor, PerDevice<Query>::current_device());
+        query.known = true;
+        query.supported = major * 10 + minor >= 75;
+    }
+    return query.supported;
+}
+
 bool device_has_m16n8k16() {
     struct Query { bool known = false, supported = false; };
     static PerDevice<Query> queries;

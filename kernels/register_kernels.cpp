@@ -1241,7 +1241,9 @@ void register_attention_kernels(Engine& engine) {
             // Only the fused and GEMM paths know the image block; falling back
             // to a causal kernel would silently change what the model sees.
             if (bidir_end > bidir_begin) {
-                if (engine.config().use_flash_prefill &&
+                // "flash": the caller asks for the fused kernel whatever the engine says (the
+                // FLUX.2 DiT, whose whole sequence is one block).
+                if ((engine.config().use_flash_prefill || cmd.get<uint32_t>("flash", 0)) &&
                     launch_attention_prefill_flash_fp16(
                         as_fp16_const(q), as_fp16_const(k_cache), as_fp16_const(v_cache), as_fp16(output),
                         (int)seq_new, (int)past_len, (int)num_heads, (int)num_kv_heads, (int)head_dim,
