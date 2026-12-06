@@ -2,12 +2,15 @@
 
 #include "gemma4_vision_preprocess.hpp"
 #include "qwen35_vision.hpp"
+#include "vram_budget.hpp"
 
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
 
 #include <chrono>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <random>
 #include <stdexcept>
 
@@ -16,15 +19,39 @@ namespace {
 
 constexpr const char* kContext = "_q21p.ctx";
 constexpr uint64_t kMargin = uint64_t(512) << 20;   // cuBLAS, descompresión de pesos y atención
+// Lo que ocupan de más sobre lo que declara el HNF (medido el 2026-12-06 en una RTX 5070 Laptop:
+// el codificador 4,7 GB frente a 4,3 declarados, el DiT 4,3 frente a 4,1).
+constexpr uint64_t kEncoderExtra = uint64_t(512) << 20;
+constexpr uint64_t kDitExtra = uint64_t(256) << 20;
+
+uint64_t mib(uint64_t bytes) { return (bytes + (1u << 20) - 1) >> 20; }
+
+// Si no cabe ni turnando las piezas, mejor decirlo que dejar que Windows ponga la VRAM que falta
+// en la RAM del sistema (cada imagen tardaría diez minutos).
+// `droppable`: VRAM propia que se soltaría antes de llegar ahí.
+void require(uint64_t bytes, const char* what, uint64_t droppable = 0) {
+    const uint64_t free = free_vram_bytes() + droppable;
+    if (free >= bytes + kMargin) return;
+    throw std::runtime_error(std::string("hex-image no cabe en la tarjeta: ") + what + " pide " + std::to_string(mib(bytes + kMargin)) +
+                             " MiB de VRAM y hay " + std::to_string(mib(free)) + " libres (otros programas ocupan " +
+                             std::to_string(mib(vram_used_by_other_processes())) +
+                             "). Prueba un tamaño menor o cierra lo que esté usando la tarjeta.");
+}
 
 double ms_since(std::chrono::steady_clock::time_point start) {
     return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
 }
 
-bool fits(uint64_t bytes) {
-    size_t free = 0, total = 0;
-    if (cudaMemGetInfo(&free, &total) != cudaSuccess) return false;
-    return free > bytes + kMargin;
+// Con la VRAM libre de verdad: la de otros procesos no la ve cudaMemGetInfo en Windows.
+bool fits(uint64_t bytes) { return free_vram_bytes() > bytes + kMargin; }
+
+// HELIOS_FLUX_TRAZA=1: VRAM libre en cada fase, para comparar con lo estimado.
+void traza(const char* fase, uint64_t estimado = 0) {
+    static const bool on = std::getenv("HELIOS_FLUX_TRAZA") != nullptr;
+    if (!on) return;
+    cudaDeviceSynchronize();
+    std::fprintf(stderr, "[TRAZA] %-28s libre %6llu MiB  estimado %6llu MiB\n", fase,
+                 (unsigned long long)(free_vram_bytes() >> 20), (unsigned long long)(estimado >> 20));
 }
 
 }  // namespace
@@ -46,12 +73,58 @@ void QImage21Pipeline::drop(Engine& engine, BlockID block) {
     if (block == BLOCK_DIFFUSION) release_dit(engine);
     if (loader_.is_block_loaded(block) && !loader_.unload_block(block, engine))
         throw std::runtime_error(std::string("no libero ") + block_name(block) + ": " + loader_.last_error());
+    if (block == BLOCK_DIFFUSION) dit_streamed_ = false;
+    if (block == BLOCK_TEXT_MODEL) encoder_streamed_ = false;
+}
+
+void QImage21Pipeline::load_in_ram(Engine& engine, BlockID block, const std::string& prefix) {
+    const uint64_t weights = loader_.block_vram_bytes(block) - loader_.block_working_bytes(block);
+    const uint64_t budget = pinned_ram_budget_bytes();
+    if (budget && budget < weights + (uint64_t(256) << 20))
+        throw std::runtime_error(std::string("hex-image no cabe: ") + block_name(block) + " no cabe en la VRAM y para tenerlo en RAM hacen falta " +
+                                 std::to_string(mib(weights)) + " MiB de RAM anclada, pero Windows solo deja " +
+                                 std::to_string(mib(budget)) + ". Cierra programas o libera la tarjeta.");
+    loader_.set_host_ram_filter([prefix](const TensorEntry& entry) { return entry.name.rfind(prefix, 0) == 0; });
+    try {
+        ensure(engine, block);
+    } catch (...) {
+        loader_.set_host_ram_filter(nullptr);
+        throw;
+    }
+    loader_.set_host_ram_filter(nullptr);
 }
 
 void QImage21Pipeline::release_dit(Engine& engine) {
+    // Las ranuras del streamer también son VRAM: se rehacen al volver al DiT.
+    dit_.set_streamer(nullptr);
+    streamer_.reset();
     if (dit_shape_.empty()) return;
     dit_.release(engine);
     dit_shape_.clear();
+}
+
+// El DiT entero si cabe junto al VAE de después; si no, con los bloques en RAM anclada. Turnarlo
+// con el VAE costaría recargarlo del disco en cada imagen (3,7 s); por fases, la copia se esconde
+// tras el cálculo (medido: 11 s por imagen por fases frente a 19 turnando).
+void QImage21Pipeline::load_dit(Engine& engine, uint64_t work, uint64_t vae_work) {
+    const bool loaded = loader_.is_block_loaded(BLOCK_DIFFUSION);
+    const uint64_t weights = loaded ? 0 : loader_.block_vram_bytes(BLOCK_DIFFUSION) + kDitExtra;
+    traza("antes del DiT", weights + work);
+    // Un codificador con las capas en RAM apenas ocupa VRAM: soltarlo no da sitio y recargarlo cuesta 4 s.
+    if (!fits(weights + work) && !encoder_streamed_) drop(engine, BLOCK_TEXT_MODEL);
+    traza("tras decidir");
+    const char* force = std::getenv("HELIOS_QIMAGE_DIT_RAM");   // pruebas: 1 = por bloques aunque quepa
+    if (!loaded && (!fits(weights + work + vae_work) || (force && *force == '1'))) {
+        load_in_ram(engine, BLOCK_DIFFUSION, "dit.block");
+        dit_streamed_ = true;
+    }
+    ensure(engine, BLOCK_DIFFUSION);
+    traza("DiT cargado", weights);
+    if (dit_streamed_ && !streamer_) {
+        streamer_ = std::make_unique<HostWeightStreamer>(engine, QImage21Dit::block_prefixes(config_));
+        require(streamer_->vram_bytes() + work, "el DiT por bloques desde la RAM");
+        dit_.set_streamer(streamer_.get());
+    }
 }
 
 std::string QImage21Pipeline::templated(const std::string& prompt, size_t images) const {
@@ -110,9 +183,22 @@ QImage21Image QImage21Pipeline::generate(Engine& engine, const QImage21Request& 
     if (!out.width || !out.height) throw std::runtime_error("imagen demasiado pequeña");
     const uint32_t gh = out.height / 16, gw = out.width / 16;
 
+    // Lo que el proceso tenga ya en memoria compartida (RAM anclada a propósito) no cuenta.
+    VramSpillWatch spill;
     // Los búferes del DiT de la imagen anterior se sueltan: su prefijo depende del prompt y se
     // vuelve a calcular igual, y con fotos son grandes (la caché K/V de todo el prefijo).
     release_dit(engine);
+
+    // El VAE no se puede partir: si a este tamaño no cabe ni soltando lo demás, se dice ya.
+    ensure(engine, BLOCK_AUTOENCODER);
+    if (!vae_ready_) { vae_.prepare(engine, config_); vae_ready_ = true; }
+    const uint64_t vae_work = vae_.decode_bytes(out.height, out.width);
+    {
+        uint64_t droppable = 0;
+        if (loader_.is_block_loaded(BLOCK_TEXT_MODEL) && !encoder_streamed_) droppable += loader_.block_vram_bytes(BLOCK_TEXT_MODEL);
+        if (loader_.is_block_loaded(BLOCK_DIFFUSION) && !dit_streamed_) droppable += loader_.block_vram_bytes(BLOCK_DIFFUSION);
+        require(vae_work, "el VAE a este tamaño", droppable);
+    }
 
     // 1. Las referencias, por la torre de visión: sus vectores entran al prompt.
     auto start = std::chrono::steady_clock::now();
@@ -166,11 +252,33 @@ QImage21Image QImage21Pipeline::generate(Engine& engine, const QImage21Request& 
         }
         if (next != images.size()) throw std::runtime_error("el prompt trae menos marcas de imagen que fotos");
     }
+    const uint64_t encoder_bytes = loader_.block_vram_bytes(BLOCK_TEXT_MODEL) + kEncoderExtra;
+    traza("inicio, codificador", encoder_bytes);
     const uint32_t drop_tokens = uint32_t(tokenizer->encode(config_.get<std::string>("image_prompt_system", "")).size());
-    if (!loader_.is_block_loaded(BLOCK_TEXT_MODEL) && !fits(loader_.block_vram_bytes(BLOCK_TEXT_MODEL))) drop(engine, BLOCK_DIFFUSION);
+    if (!loader_.is_block_loaded(BLOCK_TEXT_MODEL)) {
+        // Entero solo si cabe junto al DiT: turnarlos cuesta recargar los dos del disco en cada
+        // imagen (7,5 s); por capas desde la RAM, el prompt se codifica en 0,2 s.
+        const uint64_t dit_room = loader_.is_block_loaded(BLOCK_DIFFUSION) || dit_streamed_ ? 0
+            : loader_.block_vram_bytes(BLOCK_DIFFUSION) + kDitExtra;
+        const char* force = std::getenv("HELIOS_QIMAGE_ENCODER_RAM");   // pruebas: 1 = por capas aunque quepa
+        if (!fits(encoder_bytes + dit_room) || (force && *force == '1')) {
+            load_in_ram(engine, BLOCK_TEXT_MODEL, "text.layer");
+            encoder_streamed_ = true;
+            spill = VramSpillWatch();   // la RAM anclada a propósito no es desbordamiento
+        }
+    }
     ensure(engine, BLOCK_TEXT_MODEL);
     encoder_.prepare(engine, config_, uint32_t(ids.size()));
+    if (encoder_streamed_) {
+        encoder_streamer_ = std::make_unique<HostWeightStreamer>(engine, encoder_.layer_prefixes());
+        require(encoder_streamer_->vram_bytes(), "el codificador por capas desde la RAM");
+        encoder_.set_streamer(encoder_streamer_.get());
+        out.encoder_from_ram = true;
+    }
+    traza("codificador listo");
     const uint32_t prefix = encoder_.encode(engine, config_, ids, drop_tokens, {}, nullptr, images);
+    encoder_.set_streamer(nullptr);
+    encoder_streamer_.reset();
     if (vision_out) cudaFree(vision_out);
     out.prompt_tokens = prefix;
     // Los tramos del prefijo del DiT: texto y, en cada foto, su rejilla de latentes (2×2 por puesto).
@@ -194,6 +302,7 @@ QImage21Image QImage21Pipeline::generate(Engine& engine, const QImage21Request& 
     if (cudaMemcpy(engine.tensors().get(kContext)->ptr, engine.tensors().get(encoder_.output())->ptr, size_t(prefix) * encoder_.hidden() * 2,
                    cudaMemcpyDeviceToDevice) != cudaSuccess)
         throw std::runtime_error("no copio el contexto del prompt");
+    traza("prompt codificado");
     encoder_.release(engine);
     out.encode_ms = ms_since(start);
 
@@ -208,6 +317,7 @@ QImage21Image QImage21Pipeline::generate(Engine& engine, const QImage21Request& 
             const uint64_t need = vae_.encode_bytes(r.height, r.width);
             if (!fits(need)) drop(engine, BLOCK_TEXT_MODEL);
             if (!fits(need)) drop(engine, BLOCK_DIFFUSION);
+            require(need, "el VAE con esta foto de referencia");
             const std::vector<float> packed = vae_.encode(engine, QImage21Vae::from_rgb8(r.rgb, r.height, r.width), r.height, r.width);
             reference_latents.insert(reference_latents.end(), packed.begin(), packed.end());
         }
@@ -227,14 +337,18 @@ QImage21Image QImage21Pipeline::generate(Engine& engine, const QImage21Request& 
     }
     if (dit_shape_ != shape) release_dit(engine);
     const uint64_t work = dit_shape_.empty() ? QImage21Dit::working_bytes(config_, dit_prefix, gh, gw) : 0;
-    const uint64_t weights = loader_.is_block_loaded(BLOCK_DIFFUSION) ? 0 : loader_.block_vram_bytes(BLOCK_DIFFUSION);
-    if (!fits(weights + work)) drop(engine, BLOCK_TEXT_MODEL);
-    ensure(engine, BLOCK_DIFFUSION);
+    const bool dit_was_loaded = loader_.is_block_loaded(BLOCK_DIFFUSION);
+    load_dit(engine, work, vae_work);
+    // La RAM anclada de los bloques es memoria compartida a propósito: se empieza a vigilar desde aquí.
+    if (!dit_was_loaded && dit_streamed_) spill = VramSpillWatch();
+    out.dit_from_ram = dit_streamed_;
     if (dit_shape_.empty()) {
         dit_.prepare(engine, config_, segments, gh, gw);
         dit_shape_ = shape;
     }
+    traza("DiT preparado", work);
     dit_.set_prompt(engine, kContext, reference_latents);
+    traza("prefijo pasado");
     std::vector<float> noise(size_t(dit_.image_tokens()) * dit_.in_channels());
     std::mt19937_64 rng(request.seed);
     std::normal_distribution<float> normal(0.0f, 1.0f);
@@ -245,8 +359,12 @@ QImage21Image QImage21Pipeline::generate(Engine& engine, const QImage21Request& 
     engine.sync();
     const auto steps_start = std::chrono::steady_clock::now();
     for (uint32_t i = 0; i < out.steps; ++i) {
-        for (CommandBuffer& cb : dit_.step(engine, sigmas[i])) engine.execute(cb);
+        dit_.run_step(engine, dit_.step(engine, sigmas[i]));
         engine.execute(dit_.euler(sigmas[i + 1] - sigmas[i]));
+        if (i == 0) {
+            engine.sync();
+            out.spilled_bytes = spill.check();
+        }
     }
     const std::vector<float> latents = dit_.latents(engine);
     out.steps_ms = ms_since(steps_start);
@@ -257,11 +375,19 @@ QImage21Image QImage21Pipeline::generate(Engine& engine, const QImage21Request& 
     ensure(engine, BLOCK_AUTOENCODER);
     if (!vae_ready_) { vae_.prepare(engine, config_); vae_ready_ = true; }
     const uint64_t need = vae_.decode_bytes(out.height, out.width);
+    traza("antes del VAE", need);
     if (!fits(need)) release_dit(engine);
+    // Lo que está entero en la VRAM primero; lo que va por fases desde la RAM apenas ocupa y
+    // recargarlo del disco cuesta segundos, así que solo si aún falta.
+    if (!fits(need) && !encoder_streamed_) drop(engine, BLOCK_TEXT_MODEL);
+    if (!fits(need) && !dit_streamed_) drop(engine, BLOCK_DIFFUSION);
     if (!fits(need)) drop(engine, BLOCK_TEXT_MODEL);
     if (!fits(need)) drop(engine, BLOCK_DIFFUSION);
+    require(need, "el VAE a este tamaño");
     out.rgb = QImage21Vae::to_rgb8(vae_.decode(engine, vae_.unpack(latents, out.height, out.width), out.height, out.width), out.height,
                                    out.width);
+    engine.sync();
+    out.spilled_bytes = spill.check();
     vae_.release_work(engine);
     out.decode_ms = ms_since(start);
     out.loads = loads_;

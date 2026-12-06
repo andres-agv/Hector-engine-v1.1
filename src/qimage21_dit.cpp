@@ -266,7 +266,10 @@ void QImage21Dit::set_prompt(Engine& engine, const std::string& prompt_embeds, c
     CommandBuffer to32;
     to32.add_op(op_id("flux2_to_f32"), "_q21d.h_pre").in({"_q21d.joint"});
     engine.execute(to32);
-    for (uint32_t l = 0; l < layers_; ++l) engine.execute(prefix_block(l));
+    for (uint32_t l = 0; l < layers_; ++l) {
+        if (streamer_) streamer_->run(l, prefix_block(l));
+        else engine.execute(prefix_block(l));
+    }
     engine.sync();
     engine.tensors().remove("_q21d.prompt");
 }
@@ -381,6 +384,20 @@ std::vector<CommandBuffer> QImage21Dit::step(Engine& engine, float sigma) {
         .set("width", width_).set("scale_at", uint32_t(0)).set("no_shift", uint32_t(1)).set("eps", eps_);
     tail.add_matmul(kVelocity, "_q21d.n_img", W("proj_out"));
     out.push_back(std::move(tail));
+    return out;
+}
+
+void QImage21Dit::run_step(Engine& engine, const std::vector<CommandBuffer>& commands) {
+    for (size_t i = 0; i < commands.size(); ++i) {
+        // [entrada, bloque 0 … bloque L−1, salida]
+        if (streamer_ && i >= 1 && i <= layers_) streamer_->run(i - 1, commands[i]);
+        else engine.execute(commands[i]);
+    }
+}
+
+std::vector<std::string> QImage21Dit::block_prefixes(const ModelConfig& config) {
+    std::vector<std::string> out;
+    for (int64_t l = 0; l < config.get<int64_t>("dit_layers", 0); ++l) out.push_back("dit.block" + std::to_string(l) + ".");
     return out;
 }
 

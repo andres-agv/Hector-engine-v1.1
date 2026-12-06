@@ -13,6 +13,7 @@
 
 #include "engine.hpp"
 #include "graph_builder.hpp"
+#include "host_weight_streamer.hpp"
 #include "hnf_loader.hpp"
 
 #include <cuda_fp16.h>
@@ -56,11 +57,17 @@ public:
     uint32_t capacity() const { return capacity_; }
     uint32_t hidden() const { return hidden_; }
 
+    // Con los pesos de las capas en RAM: cada capa sube a la VRAM cuando le toca (fase l =
+    // "text.layer<l>.", tras prepare()). nullptr: todo en la VRAM.
+    void set_streamer(HostWeightStreamer* streamer) { streamer_ = streamer; }
+    std::vector<std::string> layer_prefixes() const;
+
 private:
     GraphBuilder graph_;
     ArchDescriptor arch_;
     uint32_t capacity_ = 0;
     uint32_t hidden_ = 0;
+    HostWeightStreamer* streamer_ = nullptr;
 };
 
 }  // namespace helios

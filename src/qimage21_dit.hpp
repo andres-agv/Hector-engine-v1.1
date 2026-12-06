@@ -19,6 +19,7 @@
 #include "command.hpp"
 #include "engine.hpp"
 #include "hnf_loader.hpp"
+#include "host_weight_streamer.hpp"
 
 #include <array>
 #include <cstdint>
@@ -67,6 +68,14 @@ public:
     // del tiempo al llamarla. Deja la velocidad en `velocity()`.
     std::vector<CommandBuffer> step(Engine& engine, float sigma);
     CommandBuffer euler(float dt) const;
+    // Ejecuta los comandos de step(): los bloques por el streamer si lo hay.
+    void run_step(Engine& engine, const std::vector<CommandBuffer>& commands);
+
+    // Con los pesos de los bloques en RAM: cada bloque sube a la VRAM cuando le toca (fase l =
+    // "dit.block<l>."). nullptr: todo en la VRAM.
+    void set_streamer(HostWeightStreamer* streamer) { streamer_ = streamer; }
+    // Los prefijos de las fases para el streamer.
+    static std::vector<std::string> block_prefixes(const ModelConfig& config);
 
     // Los sigmas del HNF (image_sample_sigmas) con el 0 final.
     static std::vector<float> sigmas(const ModelConfig& config);
@@ -90,6 +99,7 @@ private:
     std::vector<uint32_t> axes_;
     double theta_ = 10000.0;
     float eps_ = 1e-6f;
+    HostWeightStreamer* streamer_ = nullptr;
 };
 
 }  // namespace helios

@@ -39,6 +39,12 @@ void QImage21TextEncoder::prepare(Engine& engine, const ModelConfig& config, uin
     engine.tensors().allocate_and_register(kOutput, {capacity_, hidden_}, dtype::FP16());
 }
 
+std::vector<std::string> QImage21TextEncoder::layer_prefixes() const {
+    std::vector<std::string> out;
+    for (uint32_t l = 0; l < arch_.num_layers; ++l) out.push_back(arch_.prefix + ".layer" + std::to_string(l) + ".");
+    return out;
+}
+
 void QImage21TextEncoder::release(Engine& engine) {
     for (const std::string& name : engine.tensors().names()) {
         if (name.rfind("_q21t.", 0) == 0 || name == kOutput) engine.tensors().remove(name);
@@ -96,7 +102,8 @@ uint32_t QImage21TextEncoder::encode(Engine& engine, const ModelConfig& config, 
     }
     for (uint32_t l = 0; l < arch_.num_layers; ++l) {
         CommandBuffer layer = graph_.build_layer_only(config, arch_, l, 1, n, cache);
-        engine.execute(layer);
+        if (streamer_) streamer_->run(l, layer);
+        else engine.execute(layer);
         for (const QImage21PromptImage& image : images) {
             if (l >= image.deepstack.size()) continue;
             engine.sync();

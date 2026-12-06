@@ -293,8 +293,36 @@ Si cambia el protocolo de `helios_runtime` (`ready.protocol`), sube también
   `hex-community/flux2-klein-4b` (subidos el 2026-12-06). `Flux2PipelineTest` (CTest,
   `HELIOS_TEST_FLUX2_HNF`) prueba la preparación de fotos, la ida y vuelta del VAE, texto a imagen
   (misma semilla, mismos bytes) y una edición a blanco y negro.
-  Pendiente: petición en `helios_runtime` (la lleva la instancia de Hex), PNG comprimido (ahora
-  sin comprimir) y probar en Windows y en una tarjeta de 8 GB de verdad. Checkpoint en `~/Documentos/modelos/FLUX.2-klein-4B`; plan en
+  **Windows, 8 GB de verdad (RTX 5070 Laptop, 2026-12-06)**: HQ44 a 1024² en 9,5 s (pasos 3,2 s,
+  tres cargas), 2048² en 27 s, edición con fotos (JPEG, PNG con alfa, gris, CMYK, 4000×3000,
+  panorámicas, tres referencias) bien. El fallo era la VRAM de **otros procesos**: en Windows
+  `cudaMemGetInfo` (y el presupuesto de DXGI) solo ven el proceso propio, así que con 2,5-3 GB
+  ocupados por otro programa el pipeline creía tener 7 GB, dejaba el codificador y el DiT juntos y
+  WDDM ponía lo que no cabía en la RAM del sistema sin dar error: 150-280 s por imagen en vez de 10.
+  Ahora la VRAM libre sale de `free_vram_bytes()` (`src/vram_budget.hpp`, común a FLUX y
+  hex-image): lo menor entre lo que dice CUDA y «memoria dedicada de DXGI menos el uso de toda la
+  tarjeta» (contador «GPU Adapter Memory»). Restar a CUDA solo lo de los demás no vale: CUDA unas
+  veces sí ve a los demás procesos (un motor con los pesos fijos) y otras no (el lastre de prueba),
+  y cuando los ve se contaban dos veces. Las piezas cuentan lo que ocupan al trabajar (`kEncoderExtra`,
+  `kDitExtra`, medidos), `check_fits` se niega al empezar con un mensaje claro si ni cargando de una
+  en una cabe, y `Flux2Image::spilled_bytes` dice si aun así algo cayó a la RAM
+  (`flux2_generate` avisa). Con un modelo de texto parado en otro proceso, WDDM a veces lo aparta y
+  FLUX va bien, y a veces no (con un proceso de prueba parado, no): no se cuenta con ello, Hex tiene
+  que soltar el modelo de texto antes de generar. `HELIOS_FLUX_TRAZA=1` imprime la VRAM libre en
+  cada fase (también en hex-image).
+  **hex-image en 8 GB**: el codificador (4,7 GB al trabajar) va entero solo si cabe junto al DiT, y
+  el DiT (4,3 GB) solo si cabe junto al VAE (3,1 GB a 1024²); si no, sus capas o bloques se cargan
+  en RAM anclada (`HnfLoader::set_host_ram_filter`) y
+  `HostWeightStreamer` (`src/host_weight_streamer.hpp`) los sube a dos ranuras de VRAM, la
+  siguiente mientras la tarjeta calcula la actual. La copia por paso (~0,2 s en el PCIe del
+  portátil) queda escondida tras el cálculo (1,2 s), así que es más rápido que turnarlas y
+  recargarlas del disco: 1024² en 11 s por imagen tras la primera (antes 19), y con 3 GB ocupados
+  por otro programa 15 s (antes 602). La imagen sale idéntica bit a bit. Una pieza que va así no se suelta para hacer
+  sitio: apenas ocupa VRAM y recargarla del disco cuesta 4 s. El VAE no se parte: si a ese tamaño no
+  cabe ni soltando lo demás, se niega al empezar (con 4 GB ocupados, 1024² no; 768² sí, en 10 s). `HELIOS_QIMAGE_DIT_RAM=1` y
+  `HELIOS_QIMAGE_ENCODER_RAM=1` fuerzan el modo por fases para probarlo con la tarjeta libre.
+  Pendiente: petición en `helios_runtime` (la lleva la instancia de Hex) y PNG comprimido (ahora
+  sin comprimir). Checkpoint en `~/Documentos/modelos/FLUX.2-klein-4B`; plan en
   `informes/PLAN_FLUX2_KLEIN_2026-12-06.md` (no se publica).
 - **Qwen-Image-2.1-Turbo como «hex-image», en curso** (empezado el 2026-12-06). El modelo más capaz
   para el ecosistema, decidido con el usuario aunque su licencia es la Qwen Research License (solo
