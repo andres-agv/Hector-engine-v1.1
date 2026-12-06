@@ -86,7 +86,10 @@ uint64_t bytes_for(const std::string& dtype, uint64_t elements) {
     return 0;
 }
 
-bool known(uint32_t kind) { return kind == TEXT || kind == VISION || kind == AUDIO || kind == VIDEO || kind == TOKENIZER || kind == CONFIG || kind == TEMPLATE; }
+bool known(uint32_t kind) {
+    return kind == TEXT || kind == VISION || kind == AUDIO || kind == VIDEO || kind == DIFFUSION || kind == AUTOENCODER ||
+           kind == TOKENIZER || kind == CONFIG || kind == TEMPLATE;
+}
 
 }  // namespace
 

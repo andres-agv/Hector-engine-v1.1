@@ -62,7 +62,7 @@ ctest --test-dir build --output-on-failure -j 1
 - `tools/helios_server.*`: servidor HTTP local y su página. `tools/helios_runtime.cpp`:
   servicio NDJSON que usa Hexos.
 - El resto de `tools/` va en subcarpetas: `hnf/` (inspección y refinado),
-  `gemma4/`, `qwen35/`, `qwen4/` (volcados y referencias en Python), `bench/` y
+  `gemma4/`, `qwen35/`, `qwen4/`, `flux2/` (volcados y referencias en Python), `bench/` y
   `quant_bench/`. En la raíz de `tools/` solo queda lo que sirve modelos.
 - `tests/`: todas las pruebas. `tests/sesiones_test.cpp` (aislamiento entre
   sesiones) está en CTest como `SessionIsolationTest`, con el Gemma 4 pequeño.
@@ -214,6 +214,16 @@ ctest --test-dir build --output-on-failure -j 1
   escrito). Comprobado: mismo HNF sintético del Qwen4 convertido con los dos nombres, tensores
   idénticos y mismos volcados en el motor. Orden al publicar: primero el motor (Hex-core lo
   actualiza desde GitHub) y después los modelos convertidos con los nombres nuevos.
+- **Generación de imagen, en curso** (empezada el 2026-12-06): FLUX.2 [klein] 4B, Apache 2.0,
+  elegido por el usuario para tarjetas de 8-12 GB; después, Qwen-Image-2512 (Apache) para las
+  grandes. FLUX.3 klein tiene licencia «FLUX Kommunity» (no comercial, exige filtro de
+  contenido): solo como opción aparte. Idea: Hex da a cualquier modelo de texto una herramienta
+  `generate_image`; el modelo escribe la descripción y el motor genera con el modelo de imagen.
+  Hecho: referencia (`tools/flux2/flux2_ref.py`, diffusers main en `~/.local/share/hector-ref`,
+  con `--imagen` para editar a partir de fotos) y conversión (`src/flux2.rs` del conversor,
+  componentes 5 difusión y 6 autoencoder, §18 de `docs/HNFV10.md`). El motor conoce los tipos
+  pero aún no los carga. Checkpoint en `~/Documentos/modelos/FLUX.2-klein-4B`; plan en
+  `informes/PLAN_FLUX2_KLEIN_2026-12-06.md` (no se publica).
 - **El servidor no lleva herramientas**: se quitaron las de búsqueda web
   (2026-12-04), que iban escritas a mano solo para Gemma 4. Declarar y ejecutar
   herramientas es cosa del cliente (Hexos). No volver a meterlas en

@@ -38,6 +38,11 @@ safetensors; los convierte [Hector-convert-v10](https://github.com/andres-agv/He
   su tabla de n-gramas (160 millones de filas) se lee del HNF mapeado, en IQ4_NL o
   Q8_0 por bloques de 32. Falta la atención dispersa (QSA), sin la que solo
   coincide con la referencia hasta unos 2.000 tokens de contexto.
+- **Generación de imagen, empezada.** FLUX.2 [klein] 4B (Apache 2.0): el
+  conversor ya escribe su HNF (codificador Qwen3, transformer de difusión y VAE,
+  componentes de tipo 5 y 6) y `tools/flux2/flux2_ref.py` es la referencia con
+  diffusers, con edición a partir de imágenes. El motor reconoce esos componentes
+  pero aún no los carga: rechaza el fichero diciéndolo.
 - **Visión.** Gemma 4 con torre (E2B/E4B y 26B). Por `helios_runtime` un turno
   admite varias imágenes y las ya procesadas se reaprovechan del KV (comprobado
   con el E4B); `helios_server` admite una por turno. La torre
@@ -333,6 +338,7 @@ rutas mantienen cada operación fusionada.
   - `tools/qwen35/`: volcados capa a capa de Qwen 3.5 y sus referencias en Python.
     `qwen35_dump` vale también para el Qwen4.
   - `tools/qwen4/`: el Qwen4 sintético y su referencia, con transformers.
+  - `tools/flux2/`: referencia de FLUX.2 [klein] con diffusers y sus volcados.
   - `tools/bench/`: bancos de velocidad de los kernels GEMV.
   - `tools/quant_bench/`: banco de fidelidad de la cuantización, con su README.
 - `tests/`: todas las pruebas.
