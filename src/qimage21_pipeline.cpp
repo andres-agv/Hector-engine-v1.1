@@ -24,6 +24,9 @@ constexpr uint64_t kMargin = uint64_t(512) << 20;   // cuBLAS, descompresión de
 constexpr uint64_t kEncoderExtra = uint64_t(512) << 20;
 constexpr uint64_t kDitExtra = uint64_t(256) << 20;
 
+// El trozo más pequeño del VAE, en latentes (256 píxeles): por debajo, las costuras se notan.
+constexpr uint32_t kMinVaeTile = 16;
+
 uint64_t mib(uint64_t bytes) { return (bytes + (1u << 20) - 1) >> 20; }
 
 // Si no cabe ni turnando las piezas, mejor decirlo que dejar que Windows ponga la VRAM que falta
@@ -101,6 +104,15 @@ void QImage21Pipeline::release_dit(Engine& engine) {
     if (dit_shape_.empty()) return;
     dit_.release(engine);
     dit_shape_.clear();
+}
+
+uint32_t QImage21Pipeline::vae_tile(uint32_t height, uint32_t width, uint64_t droppable) {
+    const uint32_t full = std::max(height, width) / vae_.scale();
+    const uint64_t free = free_vram_bytes() + droppable;
+    for (uint32_t t = full;; t -= 8) {
+        if (vae_.decode_tiled_bytes(height, width, t) + kMargin <= free) return t;
+        if (t < kMinVaeTile + 8) return 0;
+    }
 }
 
 // El DiT entero si cabe junto al VAE de después; si no, con los bloques en RAM anclada. Turnarlo
@@ -197,7 +209,9 @@ QImage21Image QImage21Pipeline::generate(Engine& engine, const QImage21Request& 
         uint64_t droppable = 0;
         if (loader_.is_block_loaded(BLOCK_TEXT_MODEL) && !encoder_streamed_) droppable += loader_.block_vram_bytes(BLOCK_TEXT_MODEL);
         if (loader_.is_block_loaded(BLOCK_DIFFUSION) && !dit_streamed_) droppable += loader_.block_vram_bytes(BLOCK_DIFFUSION);
-        require(vae_work, "el VAE a este tamaño", droppable);
+        // El VAE va por trozos si entero no cabe: solo se niega si ni el trozo más pequeño cabe.
+        if (!vae_tile(out.height, out.width, droppable))
+            require(vae_.decode_tiled_bytes(out.height, out.width, kMinVaeTile), "el VAE, aun por trozos,", droppable);
     }
 
     // 1. Las referencias, por la torre de visión: sus vectores entran al prompt.
@@ -388,11 +402,26 @@ QImage21Image QImage21Pipeline::generate(Engine& engine, const QImage21Request& 
     // recargarlo del disco cuesta segundos, así que solo si aún falta.
     if (!fits(need) && !encoder_streamed_) drop(engine, BLOCK_TEXT_MODEL);
     if (!fits(need) && !dit_streamed_) drop(engine, BLOCK_DIFFUSION);
-    if (!fits(need)) drop(engine, BLOCK_TEXT_MODEL);
-    if (!fits(need)) drop(engine, BLOCK_DIFFUSION);
-    require(need, "el VAE a este tamaño");
-    out.rgb = QImage21Vae::to_rgb8(vae_.decode(engine, vae_.unpack(latents, out.height, out.width), out.height, out.width), out.height,
-                                   out.width);
+    // Si aún no cabe entero, por trozos antes que soltar lo que va por fases (recargarlo cuesta
+    // segundos); y si ni así, se suelta todo.
+    const uint32_t full = std::max(out.height, out.width) / vae_.scale();
+    uint32_t tile = fits(need) ? full : vae_tile(out.height, out.width, 0);
+    if (!tile) {
+        drop(engine, BLOCK_TEXT_MODEL);
+        drop(engine, BLOCK_DIFFUSION);
+        tile = vae_tile(out.height, out.width, 0);
+    }
+    if (!tile) {
+        require(vae_.decode_tiled_bytes(out.height, out.width, kMinVaeTile), "el VAE, aun por trozos,");
+        tile = kMinVaeTile;
+    }
+    // Pruebas: HELIOS_QIMAGE_VAE_TILE=N fuerza trozos de N latentes (16 px cada uno).
+    if (const char* forced = std::getenv("HELIOS_QIMAGE_VAE_TILE"); forced && std::atoi(forced) > 0)
+        tile = std::min<uint32_t>(tile, uint32_t(std::atoi(forced)));
+    if (tile < full) out.vae_tile = tile * vae_.scale();
+    traza("VAE", vae_.decode_tiled_bytes(out.height, out.width, tile));
+    out.rgb = QImage21Vae::to_rgb8(vae_.decode_tiled(engine, vae_.unpack(latents, out.height, out.width), out.height, out.width, tile),
+                                   out.height, out.width);
     engine.sync();
     out.spilled_bytes = spill.check();
     vae_.release_work(engine);

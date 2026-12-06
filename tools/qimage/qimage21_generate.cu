@@ -83,6 +83,7 @@ int main(int argc, char** argv) {
                         image.reference_tokens, image.reference_ms, image.encode_ms, image.denoise_ms, image.steps_ms, image.decode_ms,
                         image.loads);
             if (image.encoder_from_ram) std::printf("el codificador va por capas desde la RAM (no cabe junto al DiT)\n");
+            if (image.vae_tile) std::printf("el VAE va por trozos de %u px (entero no cabe)\n", image.vae_tile);
             if (image.dit_from_ram) std::printf("el DiT va por bloques desde la RAM (no cabe junto al VAE)\n");
             if (image.spilled_bytes > (uint64_t(64) << 20))
                 std::printf("AVISO: la tarjeta se quedó sin VRAM y Windows puso %llu MiB en la RAM del sistema; la imagen ha tardado"

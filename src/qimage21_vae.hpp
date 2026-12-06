@@ -42,6 +42,16 @@ public:
     std::vector<float> unpack(const std::vector<float>& packed, uint32_t height, uint32_t width) const;
     // [z, H/16, W/16] → imagen [4, H, W] (RGBA) en [−1, 1] aproximadamente.
     std::vector<float> decode(Engine& engine, const std::vector<float>& latents, uint32_t height, uint32_t width);
+    // Igual, por trozos de `tile` × `tile` latentes (como mucho) que se solapan una cuarta parte y
+    // se mezclan en el solape con una rampa lineal, como tiled_decode de diffusers. Para cuando la
+    // imagen entera no cabe en la VRAM: la memoria es la de un trozo. Con `tile` mayor o igual que
+    // los latentes, es decode(). La atención del bloque medio solo ve su trozo, así que el
+    // resultado se aparta un poco del de una pasada; trozos grandes, menos diferencia.
+    std::vector<float> decode_tiled(Engine& engine, const std::vector<float>& latents, uint32_t height, uint32_t width,
+                                    uint32_t tile);
+    // Lo que reserva decode_tiled con trozos de `tile` latentes.
+    uint64_t decode_tiled_bytes(uint32_t height, uint32_t width, uint32_t tile);
+    uint32_t scale() const { return scale_; }
     // Imagen [in_channels (RGBA), H, W] en [−1, 1] → latentes empaquetados [(H/16)·(W/16), z],
     // normalizados ((media − mean) / std), como _encode_vae_image y _pack_latents del pipeline.
     std::vector<float> encode(Engine& engine, const std::vector<float>& image, uint32_t height, uint32_t width);

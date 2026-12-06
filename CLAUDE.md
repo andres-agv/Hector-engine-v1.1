@@ -354,9 +354,15 @@ Si cambia el protocolo de `helios_runtime` (`ready.protocol`), sube también
   portátil) queda escondida tras el cálculo (1,2 s), así que es más rápido que turnarlas y
   recargarlas del disco: 1024² en 11 s por imagen tras la primera (antes 19), y con 3 GB ocupados
   por otro programa 15 s (antes 602). La imagen sale idéntica bit a bit. Una pieza que va así no se suelta para hacer
-  sitio: apenas ocupa VRAM y recargarla del disco cuesta 4 s. El VAE no se parte: si a ese tamaño no
-  cabe ni soltando lo demás, se niega al empezar (con 4 GB ocupados, 1024² no; 768² sí, en 10 s). `HELIOS_QIMAGE_DIT_RAM=1` y
-  `HELIOS_QIMAGE_ENCODER_RAM=1` fuerzan el modo por fases para probarlo con la tarjeta libre.
+  sitio: apenas ocupa VRAM y recargarla del disco cuesta 4 s. El VAE, si entero no cabe, va por trozos solapados (`QImage21Vae::decode_tiled`, como
+  `tiled_decode` de diffusers), los más grandes que quepan; solo se niega si ni el de 256 px cabe.
+  Frente a la pasada entera: trozos de 768 px 52,7 dB, 512 px 42,8 dB, 256 px 36,2 dB, sin
+  costuras visibles. Con 4 GB ocupados por otro programa, 1024² sale en 13 s (antes se negaba);
+  con 3 GB, 14,5 s (antes 22, soltaba el codificador). Con 5 GB no cabe ni el DiT por bloques.
+  FLUX.2 con 4 GB ocupados se sigue negando a 1024²: ahí lo que no cabe es su DiT (2,3 GB + 0,6 de
+  trabajo), no el VAE. `HELIOS_QIMAGE_DIT_RAM=1` y
+  `HELIOS_QIMAGE_ENCODER_RAM=1` fuerzan el modo por fases para probarlo con la tarjeta libre, y
+  `HELIOS_QIMAGE_VAE_TILE=N` los trozos del VAE (N latentes de 16 px).
   Pendiente: petición en `helios_runtime` (la lleva la instancia de Hex) y PNG comprimido (ahora
   sin comprimir). Checkpoint en `~/Documentos/modelos/FLUX.2-klein-4B`; plan en
   `informes/PLAN_FLUX2_KLEIN_2026-12-06.md` (no se publica).

@@ -355,6 +355,71 @@ std::vector<float> QImage21Vae::decode(Engine& engine, const std::vector<float>&
     return image;
 }
 
+namespace {
+
+// Dónde empieza cada trozo a lo largo de un eje de `n` latentes: paso `size − overlap`, y el
+// último pegado al final para que todos midan lo mismo.
+std::vector<uint32_t> tile_starts(uint32_t n, uint32_t size, uint32_t overlap) {
+    if (n <= size) return {0};
+    std::vector<uint32_t> out;
+    for (uint32_t s = 0;; s += size - overlap) {
+        if (s + size >= n) {
+            out.push_back(n - size);
+            return out;
+        }
+        out.push_back(s);
+    }
+}
+
+uint32_t tile_overlap(uint32_t tile) { return std::max<uint32_t>(2, tile / 4); }
+
+}  // namespace
+
+uint64_t QImage21Vae::decode_tiled_bytes(uint32_t height, uint32_t width, uint32_t tile) {
+    const uint32_t th = std::min(tile, height / scale_), tw = std::min(tile, width / scale_);
+    return decode_bytes(th * scale_, tw * scale_);
+}
+
+std::vector<float> QImage21Vae::decode_tiled(Engine& engine, const std::vector<float>& latents, uint32_t height, uint32_t width,
+                                             uint32_t tile) {
+    const uint32_t lh = height / scale_, lw = width / scale_;
+    if (tile >= lh && tile >= lw) return decode(engine, latents, height, width);
+    if (latents.size() != size_t(z_) * lh * lw) throw std::runtime_error("latentes del VAE de otro tamaño");
+    const uint32_t th = std::min(tile, lh), tw = std::min(tile, lw), overlap = tile_overlap(tile);
+    const uint32_t ph = th * scale_, pw = tw * scale_, ramp = overlap * scale_;
+    const size_t plane = size_t(height) * width;
+    std::vector<float> image(size_t(4) * plane, 0.0f), weight(plane, 0.0f), crop(size_t(z_) * th * tw), wy(ph), wx(pw);
+    // Peso de un píxel del trozo: 1 por dentro y una rampa hacia el borde que comparte con otro.
+    const auto ramp_weights = [&](std::vector<float>& w, uint32_t start, uint32_t size, uint32_t total) {
+        for (uint32_t p = 0; p < w.size(); ++p) {
+            float v = 1.0f;
+            if (start > 0) v = std::min(v, (p + 0.5f) / ramp);
+            if (start + size < total) v = std::min(v, (w.size() - p - 0.5f) / ramp);
+            w[p] = v;
+        }
+    };
+    for (const uint32_t y0 : tile_starts(lh, th, overlap)) {
+        ramp_weights(wy, y0, th, lh);
+        for (const uint32_t x0 : tile_starts(lw, tw, overlap)) {
+            ramp_weights(wx, x0, tw, lw);
+            for (uint32_t c = 0; c < z_; ++c)
+                for (uint32_t y = 0; y < th; ++y)
+                    std::copy_n(latents.data() + (size_t(c) * lh + y0 + y) * lw + x0, tw, crop.data() + (size_t(c) * th + y) * tw);
+            const std::vector<float> part = decode(engine, crop, ph, pw);
+            for (uint32_t y = 0; y < ph; ++y)
+                for (uint32_t x = 0; x < pw; ++x) {
+                    const float w = wy[y] * wx[x];
+                    const size_t to = size_t(y0 * scale_ + y) * width + x0 * scale_ + x;
+                    weight[to] += w;
+                    for (uint32_t c = 0; c < 4; ++c) image[c * plane + to] += w * part[(size_t(c) * ph + y) * pw + x];
+                }
+        }
+    }
+    for (size_t i = 0; i < plane; ++i)
+        for (uint32_t c = 0; c < 4; ++c) image[c * plane + i] /= weight[i];
+    return image;
+}
+
 std::vector<uint8_t> QImage21Vae::to_rgb8(const std::vector<float>& image, uint32_t height, uint32_t width) {
     const size_t P = size_t(height) * width;
     if (image.size() < 3 * P) throw std::runtime_error("imagen de otro tamaño");

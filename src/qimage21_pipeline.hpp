@@ -50,6 +50,7 @@ struct QImage21Image {
     bool dit_from_ram = false;        // los bloques del DiT subieron desde la RAM en cada paso
     bool encoder_from_ram = false;    // las capas del codificador, igual
     uint64_t spilled_bytes = 0;       // lo que Windows puso en la RAM del sistema por falta de VRAM
+    uint32_t vae_tile = 0;            // 0: el VAE de una pasada; si no, trozos de este lado en píxeles
 };
 
 class QImage21Pipeline {
@@ -69,6 +70,9 @@ private:
     void drop(Engine& engine, BlockID block);
     void release_dit(Engine& engine);
     void load_dit(Engine& engine, uint64_t work, uint64_t vae_work);
+    // Los trozos del VAE (en latentes) más grandes que caben con `droppable` de VRAM propia que
+    // se soltaría; el lado entero si cabe de una vez, 0 si ni el trozo más pequeño.
+    uint32_t vae_tile(uint32_t height, uint32_t width, uint64_t droppable);
     // Carga `block` con los tensores que empiezan por `prefix` en RAM anclada.
     void load_in_ram(Engine& engine, BlockID block, const std::string& prefix);
 
