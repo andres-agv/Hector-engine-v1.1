@@ -85,6 +85,11 @@ constexpr uint64_t kMargenMinimo = 256 * kMiB;
 constexpr uint32_t kVentanaAuxiliar = 4096;   // HexOS abre la auxiliar con 3072
 constexpr uint32_t kPasoVentana = 1024;
 constexpr uint32_t kVentanaMinima = 4096;
+// Si ni la mínima cabe con la reserva entera: ventana corta y margen recortado.
+// Las reservas de prefill y visión ya llevan ~200 MiB de holgura sobre lo medido.
+// Medido el 06/12/2026: 9B con un juego abierto, 1356 MiB libres, --ctx 4000 iba bien.
+constexpr uint32_t kVentanaApurada = 2048;
+constexpr uint64_t kMargenApurado = 64 * kMiB;
 constexpr uint32_t kVentanaSinLimite = 32768; // si el HNF no declara su máximo
 // Ventana de un modelo que no cabe entero (repartido o con caché de expertos): ahí
 // cada token de KV le quita sitio a los pesos, así que no se apura la VRAM.
@@ -1322,9 +1327,9 @@ std::shared_ptr<Model> Model::load(const Config& config, std::string* error) {
             uint64_t reserva = kReservaPrefill + (s.multimodal ? kReservaVision : 0) +
                                kv_bytes(kVentanaAuxiliar) +
                                std::max<uint64_t>(kMargenMinimo, (uint64_t)total * 3 / 100);
-            if (const char* r = getenv("HELIOS_VRAM_RESERVA_MB"); r && *r) {
-                reserva = strtoull(r, nullptr, 10) * kMiB;
-            }
+            const char* reserva_env = getenv("HELIOS_VRAM_RESERVA_MB");
+            const bool reserva_fija = reserva_env && *reserva_env;
+            if (reserva_fija) reserva = strtoull(reserva_env, nullptr, 10) * kMiB;
             const uint32_t limite = s.model_config.get<uint32_t>("max_position_embeddings", 0);
             uint32_t techo = limite ? limite : kVentanaSinLimite;
             if (config.auto_max_seq_cap) techo = std::min(techo, config.auto_max_seq_cap);
@@ -1336,11 +1341,27 @@ std::shared_ptr<Model> Model::load(const Config& config, std::string* error) {
                     break;
                 }
             }
+            // Con la tarjeta apurada (un juego abierto) es mejor una ventana corta que no
+            // cargar: se quita la reserva de la ventana auxiliar y se recorta el margen, y
+            // se prueba de kVentanaMinima hacia abajo. Lo que necesita el prefill (y la
+            // visión) se respeta siempre. Con HELIOS_VRAM_RESERVA_MB manda esa reserva.
+            const uint64_t apurada = kReservaPrefill + (s.multimodal ? kReservaVision : 0) + kMargenApurado;
+            if (!elegida && !reserva_fija) {
+                for (uint32_t n = std::min(techo, kVentanaMinima); n >= kVentanaApurada; n -= kPasoVentana) {
+                    if (kv_bytes(n) + apurada <= libre) {
+                        elegida = n;
+                        reserva = apurada;
+                        std::cerr << "[modelo] AVISO: la VRAM va justa; ventana reducida a " << n
+                                  << " tokens sin reserva para la ventana auxiliar" << std::endl;
+                        break;
+                    }
+                }
+            }
             if (!elegida) {
-                *error = "no cabe una ventana de " + std::to_string(kVentanaMinima) +
+                *error = "no cabe una ventana de " + std::to_string(reserva_fija ? kVentanaMinima : kVentanaApurada) +
                          " tokens: quedan " + std::to_string(libre / kMiB) +
                          " MiB libres con el modelo cargado y la reserva es de " +
-                         std::to_string(reserva / kMiB) + " MiB";
+                         std::to_string((reserva_fija ? reserva : apurada) / kMiB) + " MiB";
                 return nullptr;
             }
             s.max_seq_len = elegida;
