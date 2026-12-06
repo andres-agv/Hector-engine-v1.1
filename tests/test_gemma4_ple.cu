@@ -38,7 +38,7 @@ float read_fp16(const std::vector<uint8_t>& bytes, size_t index) {
     return __half2float(value);
 }
 
-float decode_hq51k_element(const uint8_t* block, int in_block) {
+float decode_hq51_element(const uint8_t* block, int in_block) {
     half d_scale_h{}, d_min_h{}, min_base_h{};
     std::memcpy(&d_scale_h, block, 2);
     std::memcpy(&d_min_h, block + 2, 2);
@@ -136,11 +136,11 @@ void test_command_contract() {
 
 void test_real_rows(const std::string& path, const helios::HnfLoader& loader) {
     const auto& ple = tensor_named(loader, "text.ple.token_embedding.weight");
-    require(ple.dtype == "hq51k" && ple.shape.size() == 2,
-            "real PLE table must be HQ51K rank 2");
+    require(ple.dtype == "hq51" && ple.shape.size() == 2,
+            "real PLE table must be HQ51 rank 2");
     const int vocab = static_cast<int>(ple.shape[0]);
     const int width = static_cast<int>(ple.shape[1]);
-    require(width % 256 == 0, "PLE width must contain whole HQ51K blocks");
+    require(width % 256 == 0, "PLE width must contain whole HQ51 blocks");
     const size_t row_bytes = size_t(width / 256) * 200;
     const std::vector<int> token_ids{0, 42, vocab - 1};
     std::vector<uint8_t> rows(row_bytes * token_ids.size());
@@ -165,7 +165,7 @@ void test_real_rows(const std::string& path, const helios::HnfLoader& loader) {
     cuda_require(cudaMemcpy(device_ids, compact_ids.data(),
                             compact_ids.size() * sizeof(int32_t), cudaMemcpyHostToDevice),
                  "copy compact PLE ids");
-    helios::kernels::launch_embedding_hq51k(
+    helios::kernels::launch_embedding_hq51(
         device_ids, device_rows, device_output, 1, compact_ids.size(),
         compact_ids.size(), width);
     cuda_require(cudaDeviceSynchronize(), "real PLE row lookup");
@@ -180,7 +180,7 @@ void test_real_rows(const std::string& path, const helios::HnfLoader& loader) {
     for (size_t row = 0; row < token_ids.size(); ++row) {
         for (int d = 0; d < width; ++d) {
             const uint8_t* block = rows.data() + row * row_bytes + size_t(d / 256) * 200;
-            const float expected = fp16(decode_hq51k_element(block, d % 256));
+            const float expected = fp16(decode_hq51_element(block, d % 256));
             require(std::fabs(__half2float(output[row * width + d]) - expected) < 0.003f,
                     "real PLE lookup differs from CPU decoder");
         }
@@ -214,7 +214,7 @@ std::vector<float> cpu_ple_reference(
     std::vector<float> identity(width);
     for (uint32_t d = 0; d < width; ++d) {
         const uint8_t* block = ple_row.data() + size_t(d / 256) * 200;
-        identity[d] = fp16(fp16(decode_hq51k_element(block, d % 256)) *
+        identity[d] = fp16(fp16(decode_hq51_element(block, d % 256)) *
                            std::sqrt(float(ple_hidden)));
     }
 
@@ -225,7 +225,7 @@ std::vector<float> cpu_ple_reference(
         const uint8_t* row = projection.data() +
                              size_t(n) * blocks_per_projection_row * 200;
         for (uint32_t k = 0; k < hidden; ++k) {
-            const float weight = decode_hq51k_element(
+            const float weight = decode_hq51_element(
                 row + size_t(k / 256) * 200, k % 256);
             sum += main[k] * weight;
         }
@@ -254,20 +254,20 @@ std::vector<float> cpu_ple_reference(
     return result;
 }
 
-std::vector<float> cpu_hq51k_matmul(const std::vector<float>& input,
+std::vector<float> cpu_hq51_matmul(const std::vector<float>& input,
                                      const std::vector<uint8_t>& weights,
                                      uint32_t output_width) {
-    require(input.size() % 256 == 0, "CPU HQ51K matmul input alignment");
+    require(input.size() % 256 == 0, "CPU HQ51 matmul input alignment");
     const uint32_t input_width = static_cast<uint32_t>(input.size());
     const size_t row_bytes = size_t(input_width / 256) * 200;
     require(weights.size() == size_t(output_width) * row_bytes,
-            "CPU HQ51K matmul storage size");
+            "CPU HQ51 matmul storage size");
     std::vector<float> output(output_width);
     for (uint32_t n = 0; n < output_width; ++n) {
         float sum = 0.0f;
         const uint8_t* row = weights.data() + size_t(n) * row_bytes;
         for (uint32_t k = 0; k < input_width; ++k) {
-            const float weight = decode_hq51k_element(
+            const float weight = decode_hq51_element(
                 row + size_t(k / 256) * 200, k % 256);
             sum += input[k] * weight;
         }
@@ -284,7 +284,7 @@ std::vector<float> cpu_ple_layer_reference(
     const std::vector<uint8_t>& norm_bytes,
     const std::vector<uint8_t>& scalar_bytes,
     float eps) {
-    std::vector<float> gate = cpu_hq51k_matmul(
+    std::vector<float> gate = cpu_hq51_matmul(
         hidden, gate_weight, static_cast<uint32_t>(ple_segment.size()));
     for (size_t i = 0; i < gate.size(); ++i) {
         const float x = gate[i];
@@ -294,7 +294,7 @@ std::vector<float> cpu_ple_layer_reference(
         gate[i] = fp16(fp16(activated) * ple_segment[i]);
     }
 
-    std::vector<float> projected = cpu_hq51k_matmul(
+    std::vector<float> projected = cpu_hq51_matmul(
         gate, projection_weight, static_cast<uint32_t>(hidden.size()));
     float sum_squares = 0.0f;
     for (float value : projected) sum_squares += value * value;
@@ -324,7 +324,7 @@ void test_real_complete_path(const std::string& path,
     const uint32_t ple_hidden = gemma.ple_hidden_size;
     const uint32_t width = layers * ple_hidden;
     require(hidden % 256 == 0 && width % 256 == 0,
-            "real PLE dimensions must align to HQ51K blocks");
+            "real PLE dimensions must align to HQ51 blocks");
 
     const size_t main_row_bytes = size_t(hidden) * sizeof(half);
     const size_t ple_row_bytes = size_t(width / 256) * 200;
@@ -348,9 +348,9 @@ void test_real_complete_path(const std::string& path,
     engine.tensors().allocate_and_register(
         "_scratch.gemma4_ple_context", {1, 1, width}, helios::dtype::FP16());
     upload(engine.tensors(), "text.ple.token_embedding.weight", {1, width},
-           helios::dtype::HQ51K(), ple_row.data(), ple_row.size());
+           helios::dtype::HQ51(), ple_row.data(), ple_row.size());
     upload(engine.tensors(), "text.ple.model_projection.weight", {width, hidden},
-           helios::dtype::HQ51K(), projection.data(), projection.size());
+           helios::dtype::HQ51(), projection.data(), projection.size());
     upload(engine.tensors(), "text.ple.projection_norm.weight", {ple_hidden},
            helios::dtype::FP16(), norm.data(), norm.size());
 
@@ -421,9 +421,9 @@ void test_real_complete_path(const std::string& path,
         const auto scalar_weight = read_bytes(path, scalar_entry.offset,
                                               scalar_entry.size);
         upload(engine.tensors(), gate_entry.name, gate_entry.shape,
-               helios::dtype::HQ51K(), gate_weight.data(), gate_weight.size());
+               helios::dtype::HQ51(), gate_weight.data(), gate_weight.size());
         upload(engine.tensors(), projection_layer_entry.name,
-               projection_layer_entry.shape, helios::dtype::HQ51K(),
+               projection_layer_entry.shape, helios::dtype::HQ51(),
                projection_weight.data(), projection_weight.size());
         upload(engine.tensors(), norm_layer_entry.name, norm_layer_entry.shape,
                helios::dtype::FP16(), norm_weight.data(), norm_weight.size());

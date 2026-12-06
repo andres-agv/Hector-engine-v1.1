@@ -43,11 +43,11 @@ std::vector<uint8_t> make_table(int vocab, int dim) {
     using namespace helios::hqs;
     const int blocks_per_row = (dim + SUPER_BLOCK_SIZE - 1) / SUPER_BLOCK_SIZE;
     std::vector<uint8_t> table(size_t(vocab) * blocks_per_row *
-                               HQ62K_BLOCK_SIZE, 0);
+                               HQ62_BLOCK_SIZE, 0);
     for (int row = 0; row < vocab; ++row) {
         for (int sb = 0; sb < blocks_per_row; ++sb) {
             uint8_t* block = table.data() +
-                (size_t(row) * blocks_per_row + sb) * HQ62K_BLOCK_SIZE;
+                (size_t(row) * blocks_per_row + sb) * HQ62_BLOCK_SIZE;
             write_half(block + 0, 63.0f);
             write_half(block + 2, 2.0f);
             write_half(block + 4, -4.0f);
@@ -59,7 +59,7 @@ std::vector<uint8_t> make_table(int vocab, int dim) {
                     packed |= uint64_t(q_value(row, sb, group, i)) << (i * 6);
                 }
                 for (int byte = 0; byte < 6; ++byte) {
-                    block[HQ62K_HEADER_SIZE + group * 6 + byte] =
+                    block[HQ62_HEADER_SIZE + group * 6 + byte] =
                         uint8_t(packed >> (byte * 8));
                 }
             }
@@ -86,9 +86,9 @@ int main() {
     using namespace helios::hqs;
     using namespace helios::kernels;
 
-    require(dtype::HQ62K() != DTYPE_INVALID, "HQ6.2K dtype not registered");
-    require(dtype_size(dtype::HQ62K(), 256) == 264, "HQ6.2K one-block size");
-    require(dtype_size(dtype::HQ62K(), 257) == 528, "HQ6.2K padded size");
+    require(dtype::HQ62() != DTYPE_INVALID, "HQ6.2 dtype not registered");
+    require(dtype_size(dtype::HQ62(), 256) == 264, "HQ6.2 one-block size");
+    require(dtype_size(dtype::HQ62(), 257) == 528, "HQ6.2 padded size");
 
     constexpr int vocab = 3;
     constexpr int dim = 512;
@@ -109,9 +109,9 @@ int main() {
     cuda_require(cudaMemcpy(device_ids, ids.data(), ids.size() * sizeof(int32_t),
                             cudaMemcpyHostToDevice), "id copy");
 
-    launch_embedding_hq62k(device_ids, device_table, device_output,
+    launch_embedding_hq62(device_ids, device_table, device_output,
                            1, int(ids.size()), vocab, dim);
-    cuda_require(cudaDeviceSynchronize(), "HQ6.2K embedding synchronize");
+    cuda_require(cudaDeviceSynchronize(), "HQ6.2 embedding synchronize");
     cuda_require(cudaMemcpy(output.data(), device_output,
                             output.size() * sizeof(half), cudaMemcpyDeviceToHost),
                  "output copy");
@@ -124,7 +124,7 @@ int main() {
             } else {
                 const float expected = expected_value(ids[token], d);
                 require(std::fabs(got - expected) < 0.04f,
-                        "HQ6.2K CUDA decode differs from CPU reference");
+                        "HQ6.2 CUDA decode differs from CPU reference");
             }
         }
     }
@@ -132,7 +132,7 @@ int main() {
     cudaFree(device_table);
     cudaFree(device_ids);
     cudaFree(device_output);
-    std::cout << "PASS: HQ6.2K dtype, 264-byte layout and CUDA embedding lookup"
+    std::cout << "PASS: HQ6.2 dtype, 264-byte layout and CUDA embedding lookup"
               << std::endl;
     return 0;
 }

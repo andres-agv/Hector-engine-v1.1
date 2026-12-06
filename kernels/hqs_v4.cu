@@ -1,4 +1,4 @@
-// HQS v4 (hq44k_g16) prefill: dequantize to FP16 and use cuBLAS. GEMV lives beside the tuner.
+// HQS v4 (hq44) prefill: dequantize to FP16 and use cuBLAS. GEMV lives beside the tuner.
 #include "kernels.hpp"
 #include "cublas_context.hpp"
 #include "hqs_v4_gemv.cuh"
@@ -49,14 +49,14 @@ __global__ void embedding_hq44(const int32_t* indices, const uint8_t* table, hal
 }
 } // anonymous namespace
 
-void launch_dequant_hq44k(const uint8_t* w, half* y, int K, int N, cudaStream_t s) {
+void launch_dequant_hq44(const uint8_t* w, half* y, int K, int N, cudaStream_t s) {
     if (K <= 0 || N <= 0) return;
-    if (K % 256) throw std::runtime_error("hq44k requires K divisible by 256");
+    if (K % 256) throw std::runtime_error("hq44 requires K divisible by 256");
     dim3 grid(N, (K / 8 + 255) / 256);
     dequant_hq44<<<grid, 256, 0, s>>>(w, y, K, N);
 }
 
-void launch_matmul_hq44k_cublas(const half* x, const uint8_t* w, half* y, int M, int K, int N, cudaStream_t s) {
+void launch_matmul_hq44_cublas(const half* x, const uint8_t* w, half* y, int M, int K, int N, cudaStream_t s) {
     struct Scratch { half* data = nullptr; size_t capacity = 0; };
     static PerDevice<Scratch> scratches;
     Scratch& current = scratches.current();
@@ -69,15 +69,15 @@ void launch_matmul_hq44k_cublas(const half* x, const uint8_t* w, half* y, int M,
         checked(cudaMalloc(&scratch, count * sizeof(half))); capacity = count;
     }
     const auto handle = cublas_handle_for_stream(s);
-    if (!handle) throw std::runtime_error("hq44k cuBLAS handle unavailable");
-    launch_dequant_hq44k(w, scratch, K, N, s);
+    if (!handle) throw std::runtime_error("hq44 cuBLAS handle unavailable");
+    launch_dequant_hq44(w, scratch, K, N, s);
     const half alpha = __float2half(1.f), beta = __float2half(0.f);
     const auto result = cublasHgemm(handle, CUBLAS_OP_T, CUBLAS_OP_N, N, M, K, &alpha, scratch, K, x, K, &beta, y, N);
-    if (result != CUBLAS_STATUS_SUCCESS) throw std::runtime_error("hq44k cublasHgemm failed");
+    if (result != CUBLAS_STATUS_SUCCESS) throw std::runtime_error("hq44 cublasHgemm failed");
 }
-void launch_embedding_hq44k(const int32_t* indices, const uint8_t* table, half* output,
+void launch_embedding_hq44(const int32_t* indices, const uint8_t* table, half* output,
                             int batch_size, int seq_len, int vocab_size, int dim, cudaStream_t stream) {
-    if (dim % 256) throw std::runtime_error("hq44k embedding requires dim divisible by 256");
+    if (dim % 256) throw std::runtime_error("hq44 embedding requires dim divisible by 256");
     const int tokens = batch_size * seq_len;
     if (tokens <= 0) return;
     dim3 grid(tokens, (dim / 8 + 255) / 256);

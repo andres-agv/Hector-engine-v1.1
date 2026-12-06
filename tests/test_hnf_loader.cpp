@@ -146,11 +146,11 @@ void test_embedding_offload_policy() {
     std::cout << "Test: Shared embedding offload policy... ";
 
     TensorEntry main_embedding{
-        "text.token_embedding.weight", "hq51k", "text_model", {100, 8}, 0, 400};
+        "text.token_embedding.weight", "hq51", "text_model", {100, 8}, 0, 400};
     TensorEntry ple_embedding{
-        "text.ple.token_embedding.weight", "hq51k", "text_model", {100, 8}, 400, 400};
+        "text.ple.token_embedding.weight", "hq51", "text_model", {100, 8}, 400, 400};
     TensorEntry lm_head{
-        "text.lm_head.weight", "hq51k", "text_model", {100, 8}, 800, 400};
+        "text.lm_head.weight", "hq51", "text_model", {100, 8}, 800, 400};
 
     std::vector<TensorEntry> shared_manifest{main_embedding, ple_embedding};
     assert(!detail::embedding_is_lookup_only(main_embedding, shared_manifest));
@@ -161,7 +161,7 @@ void test_embedding_offload_policy() {
     assert(detail::embedding_is_lookup_only(ple_embedding, legacy_manifest));
 
     TensorEntry unrelated{
-        "text.layer0.mlp.up.weight", "hq51k", "text_model", {8, 8}, 1200, 200};
+        "text.layer0.mlp.up.weight", "hq51", "text_model", {8, 8}, 1200, 200};
     assert(!detail::embedding_is_lookup_only(unrelated, legacy_manifest));
 
     std::cout << "PASSED" << std::endl;

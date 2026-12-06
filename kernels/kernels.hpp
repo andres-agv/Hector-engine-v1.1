@@ -36,7 +36,7 @@ void register_memory_kernels(Engine& engine);    // copy, embedding
 
 
 
-void launch_matmul_hq31k(
+void launch_matmul_hq31(
     const half* input,
     const uint8_t* weights,
     half* output,
@@ -44,7 +44,7 @@ void launch_matmul_hq31k(
     cudaStream_t stream = nullptr
 );
 
-void launch_matmul_hq41k(
+void launch_matmul_hq41(
     const half* input,
     const uint8_t* weights,
     half* output,
@@ -52,7 +52,7 @@ void launch_matmul_hq41k(
     cudaStream_t stream = nullptr
 );
 
-void launch_matmul_hq51k(
+void launch_matmul_hq51(
     const half* input,
     const uint8_t* weights,
     half* output,
@@ -60,12 +60,12 @@ void launch_matmul_hq51k(
     cudaStream_t stream = nullptr
 );
 
-void launch_matmul_hq42k(
+void launch_matmul_hq42(
     const half* input, const uint8_t* weights, half* output,
     int M, int K, int N, cudaStream_t stream = nullptr
 );
 
-void launch_matmul_hq52k(
+void launch_matmul_hq52(
     const half* input, const uint8_t* weights, half* output,
     int M, int K, int N, cudaStream_t stream = nullptr
 );
@@ -78,15 +78,15 @@ void launch_embedding_hqs_v3(const int32_t*, const uint8_t*, half*, int batch, i
 void launch_dequant_hqs_v3(const uint8_t*, half*, int K, int N,
                            int bits, int group, cudaStream_t stream = nullptr);
 
-// HQS v4 (hq44k_g16): affine 4-bit with 5-bit group scales and mins, 152 B per 256 weights.
-void launch_matmul_hq44k(const half*, const uint8_t*, half*, int M, int K, int N, cudaStream_t stream = nullptr);
-void launch_dequant_hq44k(const uint8_t*, half*, int K, int N, cudaStream_t stream = nullptr);
-void launch_embedding_hq44k(const int32_t* indices, const uint8_t* table, half* output,
+// HQS v4 (hq44): affine 4-bit with 5-bit group scales and mins, 152 B per 256 weights.
+void launch_matmul_hq44(const half*, const uint8_t*, half*, int M, int K, int N, cudaStream_t stream = nullptr);
+void launch_dequant_hq44(const uint8_t*, half*, int K, int N, cudaStream_t stream = nullptr);
+void launch_embedding_hq44(const int32_t* indices, const uint8_t* table, half* output,
                             int batch_size, int seq_len, int vocab_size, int dim, cudaStream_t stream = nullptr);
-// HQ8K: symmetric 8-bit HQS (kernels/hq8_gemv.cuh).
-void launch_matmul_hq8k(const half*, const uint8_t*, half*, int M, int K, int N, cudaStream_t stream = nullptr);
-void launch_dequant_hq8k(const uint8_t*, half*, int K, int N, cudaStream_t stream = nullptr);
-void launch_embedding_hq8k(const int32_t* indices, const uint8_t* table, half* output,
+// HQ8: symmetric 8-bit HQS (kernels/hq8_gemv.cuh).
+void launch_matmul_hq8(const half*, const uint8_t*, half*, int M, int K, int N, cudaStream_t stream = nullptr);
+void launch_dequant_hq8(const uint8_t*, half*, int K, int N, cudaStream_t stream = nullptr);
+void launch_embedding_hq8(const int32_t* indices, const uint8_t* table, half* output,
                            int batch_size, int seq_len, int vocab_size, int dim, cudaStream_t stream = nullptr);
 
 // FP16 x FP16 matmul (for activations, non-quantized weights)
@@ -634,7 +634,7 @@ void launch_embedding_fp16(
 );
 
 
-void launch_embedding_hq51k(
+void launch_embedding_hq51(
     const int32_t* indices,
     const uint8_t* table,
     half* output,
@@ -645,19 +645,19 @@ void launch_embedding_hq51k(
     cudaStream_t stream = nullptr
 );
 
-void launch_embedding_hq42k(
+void launch_embedding_hq42(
     const int32_t* indices, const uint8_t* table, half* output,
     int batch_size, int seq_len, int vocab_size, int dim,
     cudaStream_t stream = nullptr
 );
 
-void launch_embedding_hq52k(
+void launch_embedding_hq52(
     const int32_t* indices, const uint8_t* table, half* output,
     int batch_size, int seq_len, int vocab_size, int dim,
     cudaStream_t stream = nullptr
 );
 
-void launch_embedding_hq62k(
+void launch_embedding_hq62(
     const int32_t* indices,
     const uint8_t* table,
     half* output,

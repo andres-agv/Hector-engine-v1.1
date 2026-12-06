@@ -174,7 +174,7 @@ ctest --test-dir build --output-on-failure -j 1
   turnos y rebobinado por `helios_runtime`.
   Paso 2 hecho (2026-12-05): el checkpoint está en `Nuevo vol/Qwen4-35B-A3B` y el
   HNF en `../helios_convert_v10/output/qwen4-35b-a3b-sh8-iq4nl-vision.v10.hnf`
-  (`--escalones todo=hq8k,head=hq44,experts=hq44,ple=iq4nl --vision`, 34,7 GB, 33 min).
+  (`--escalones todo=hq8,head=hq44,experts=hq44,ple=iq4nl --vision`, 34,7 GB, 33 min).
   - La tabla de n-gramas se llama `ple.ngram_table`, va en `iq4nl_b32` o `q8_b32`
     (formatos de bloques de 32, como los GGUF) y el cargador la mapea del fichero
     si la GPU lee memoria paginable; si no, a RAM anclada.
@@ -205,6 +205,15 @@ ctest --test-dir build --output-on-failure -j 1
   214 de 256 expertos por capa en VRAM); la visión está escrita pero sin probar.
   Las proyecciones de los mezcladores van sin fusionar (siete operaciones por
   mezclador); fusionarlas es trabajo de velocidad pendiente, no de corrección.
+- **Los formatos se llaman sin K** (2026-12-06): `hq44`, `hq52`, `hq8`, `hq31`…, en el motor,
+  el conversor y las docs. La K venía de v9.1, imitaba a las K-quants de llama.cpp y solo
+  decía «superbloque de 256». Los HNF de antes la llevan escrita en cada tensor
+  (`hq44k_g16`, `hq52k`, `hq8k`); `DTypeRegistry::canonical_name` los traduce al leer
+  (`hnf10.cpp` y el lector v9) y el conversor hace lo mismo con `canonical_dtype` donde
+  interpreta un dtype, sin tocar lo leído (la identidad del fichero se calcula con lo
+  escrito). Comprobado: mismo HNF sintético del Qwen4 convertido con los dos nombres, tensores
+  idénticos y mismos volcados en el motor. Orden al publicar: primero el motor (Hex-core lo
+  actualiza desde GitHub) y después los modelos convertidos con los nombres nuevos.
 - **El servidor no lleva herramientas**: se quitaron las de búsqueda web
   (2026-12-04), que iban escritas a mano solo para Gemma 4. Declarar y ejecutar
   herramientas es cosa del cliente (Hexos). No volver a meterlas en

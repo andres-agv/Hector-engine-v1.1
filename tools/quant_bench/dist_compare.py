@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Por que Gemma 4 se cuantiza peor que Qwen3 con el mismo formato.
 
-Descompone el error de reconstruccion de HQ4.1K/HQ5.1K en sus dos fuentes:
+Descompone el error de reconstruccion de HQ4.1/HQ5.1 en sus dos fuentes:
 
   1. cuantizar los PESOS a q_max niveles dentro de cada grupo de 8
   2. cuantizar la ESCALA y el MINIMO de cada grupo a 4 bits dentro del

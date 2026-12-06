@@ -49,7 +49,7 @@ private:
     int* info_ = nullptr;
 };
 
-// HQ44 (hq44k_g16, kernels/hqs_v4_gemv.cuh): bloques de 256 pesos y 152 bytes.
+// HQ44 (hq44, kernels/hqs_v4_gemv.cuh): bloques de 256 pesos y 152 bytes.
 constexpr int HQ44_BLOCK_BYTES = 152;
 // a y m de cada peso de una matriz [rows, physical] de bloques.
 void hq44_grid(const uint8_t* blocks, int rows, int physical, float* a, float* m);

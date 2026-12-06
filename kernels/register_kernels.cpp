@@ -462,38 +462,38 @@ void register_linear_kernels(Engine& engine) {
         if (row_offset > 0) in_ptr += (size_t)row_offset * K;
 
         // Select kernel based on weight dtype
-        if (weight->dtype == dtype::HQ31K()) {
-            launch_matmul_hq31k(
+        if (weight->dtype == dtype::HQ31()) {
+            launch_matmul_hq31(
                 in_ptr, as_u8_const(weight), as_fp16(output),
                 M, K, N,
                 ctx.stream
             );
-        } else if (weight->dtype == dtype::HQ41K()) {
-            launch_matmul_hq41k(
+        } else if (weight->dtype == dtype::HQ41()) {
+            launch_matmul_hq41(
                 in_ptr, as_u8_const(weight), as_fp16(output),
                 M, K, N,
                 ctx.stream
             );
-        } else if (weight->dtype == dtype::HQ51K()) {
-            launch_matmul_hq51k(
+        } else if (weight->dtype == dtype::HQ51()) {
+            launch_matmul_hq51(
                 in_ptr, as_u8_const(weight), as_fp16(output),
                 M, K, N,
                 ctx.stream
             );
-        } else if (weight->dtype == dtype::HQ42K()) {
-            launch_matmul_hq42k(
+        } else if (weight->dtype == dtype::HQ42()) {
+            launch_matmul_hq42(
                 in_ptr, as_u8_const(weight), as_fp16(output),
                 M, K, N, ctx.stream
             );
-        } else if (weight->dtype == dtype::HQ52K()) {
-            launch_matmul_hq52k(
+        } else if (weight->dtype == dtype::HQ52()) {
+            launch_matmul_hq52(
                 in_ptr, as_u8_const(weight), as_fp16(output),
                 M, K, N, ctx.stream
             );
-        } else if (weight->dtype == dtype::HQ44K()) {
-            launch_matmul_hq44k(in_ptr, as_u8_const(weight), as_fp16(output), M, K, N, ctx.stream);
-        } else if (weight->dtype == dtype::HQ8K()) {
-            launch_matmul_hq8k(in_ptr, as_u8_const(weight), as_fp16(output), M, K, N, ctx.stream);
+        } else if (weight->dtype == dtype::HQ44()) {
+            launch_matmul_hq44(in_ptr, as_u8_const(weight), as_fp16(output), M, K, N, ctx.stream);
+        } else if (weight->dtype == dtype::HQ8()) {
+            launch_matmul_hq8(in_ptr, as_u8_const(weight), as_fp16(output), M, K, N, ctx.stream);
         } else if (const auto* format = dtype::hqs_v3(weight->dtype)) {
             launch_matmul_hqs_v3(in_ptr, as_u8_const(weight), as_fp16(output),
                                 M, K, N, format->bits, format->group, ctx.stream);
@@ -515,7 +515,7 @@ void register_linear_kernels(Engine& engine) {
 // ============================================================================
 
 static bool moe_expert_dtype(const TensorInfo& tensor) {
-    return tensor.dtype == dtype::FP16() || tensor.dtype == dtype::HQ44K();
+    return tensor.dtype == dtype::FP16() || tensor.dtype == dtype::HQ44();
 }
 
 // La caché de expertos, si la orden la trae: a partir de `first`, los expertos de la
@@ -576,32 +576,32 @@ void register_memory_kernels(Engine& engine) {
                 as_i32(indices), as_fp16_const(table), as_fp16(output),
                 batch, seq, vocab, dim, ctx.stream
             );
-        } else if (table->dtype == dtype::HQ51K()) {
-            launch_embedding_hq51k(
+        } else if (table->dtype == dtype::HQ51()) {
+            launch_embedding_hq51(
                 as_i32(indices), as_u8_const(table), as_fp16(output),
                 batch, seq, vocab, dim, ctx.stream
             );
-        } else if (table->dtype == dtype::HQ42K()) {
-            launch_embedding_hq42k(
+        } else if (table->dtype == dtype::HQ42()) {
+            launch_embedding_hq42(
                 as_i32(indices), as_u8_const(table), as_fp16(output),
                 batch, seq, vocab, dim, ctx.stream
             );
-        } else if (table->dtype == dtype::HQ52K()) {
-            launch_embedding_hq52k(
+        } else if (table->dtype == dtype::HQ52()) {
+            launch_embedding_hq52(
                 as_i32(indices), as_u8_const(table), as_fp16(output),
                 batch, seq, vocab, dim, ctx.stream
             );
         } else if (const auto* format = dtype::hqs_v3(table->dtype)) {
             launch_embedding_hqs_v3(as_i32(indices), as_u8_const(table), as_fp16(output),
                                    batch, seq, vocab, dim, format->bits, format->group, ctx.stream);
-        } else if (table->dtype == dtype::HQ8K()) {
-            launch_embedding_hq8k(as_i32(indices), as_u8_const(table), as_fp16(output),
+        } else if (table->dtype == dtype::HQ8()) {
+            launch_embedding_hq8(as_i32(indices), as_u8_const(table), as_fp16(output),
                                   batch, seq, vocab, dim, ctx.stream);
-        } else if (table->dtype == dtype::HQ44K()) {
-            launch_embedding_hq44k(as_i32(indices), as_u8_const(table), as_fp16(output),
+        } else if (table->dtype == dtype::HQ44()) {
+            launch_embedding_hq44(as_i32(indices), as_u8_const(table), as_fp16(output),
                                    batch, seq, vocab, dim, ctx.stream);
-        } else if (table->dtype == dtype::HQ62K()) {
-            launch_embedding_hq62k(
+        } else if (table->dtype == dtype::HQ62()) {
+            launch_embedding_hq62(
                 as_i32(indices), as_u8_const(table), as_fp16(output),
                 batch, seq, vocab, dim, ctx.stream
             );
@@ -725,7 +725,7 @@ void register_memory_kernels(Engine& engine) {
         }
         run_moe_experts_reference(
             as_fp16_const(input), as_i32(indices), static_cast<const float*>(weights->ptr),
-            gate_up->ptr, gate_up->dtype == dtype::HQ44K(), down->ptr, down->dtype == dtype::HQ44K(),
+            gate_up->ptr, gate_up->dtype == dtype::HQ44(), down->ptr, down->dtype == dtype::HQ44(),
             as_fp16(output), static_cast<int>(tokens), static_cast<int>(shape.experts),
             static_cast<int>(indices->numel() / tokens), static_cast<int>(hidden),
             static_cast<int>(shape.inner), static_cast<int>(shape.physical), ctx.stream,
@@ -762,7 +762,7 @@ void register_memory_kernels(Engine& engine) {
         }
         launch_moe_experts_decode(
             as_fp16_const(input), as_i32(indices), static_cast<const float*>(weights->ptr),
-            gate_up->ptr, gate_up->dtype == dtype::HQ44K(), down->ptr, down->dtype == dtype::HQ44K(),
+            gate_up->ptr, gate_up->dtype == dtype::HQ44(), down->ptr, down->dtype == dtype::HQ44(),
             as_fp16(gate_up_scratch), as_fp16(hidden_scratch), as_fp16(rows_scratch), as_fp16(output),
             static_cast<int>(top_k), static_cast<int>(shape.hidden), static_cast<int>(shape.inner),
             static_cast<int>(shape.physical), ctx.stream, cmd.get<uint32_t>("silu", 0) != 0,

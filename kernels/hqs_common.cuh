@@ -3,7 +3,7 @@
 // HQS COMMON - Constantes y tipos para kernels CUDA
 // ============================================================================
 // Matching HQS v6 NUCLEAR format from Rust converter
-// + HQ3.1K/HQ4.1K/HQ5.1K compact header formats
+// + HQ3.1/HQ4.1/HQ5.1 compact header formats
 //
 
 #pragma once
@@ -36,7 +36,7 @@ constexpr float Q_MAX_3BIT = 7.0f;
 constexpr float EPS = 1e-7f;
 
 // ============================================================================
-// HQ4.1K / HQ5.1K COMPACT HEADER
+// HQ4.1 / HQ5.1 COMPACT HEADER
 // ============================================================================
 // Layout (40 bytes):
 //   [0..2)   d_scale:  fp16
@@ -48,21 +48,21 @@ constexpr float EPS = 1e-7f;
 
 constexpr int COMPACT_HEADER_SIZE = 40;
 
-constexpr int HQ31K_PAYLOAD = 96;
-constexpr int HQ31K_BLOCK_SIZE = COMPACT_HEADER_SIZE + HQ31K_PAYLOAD;  // 136
-constexpr int HQ41K_BLOCK_SIZE = COMPACT_HEADER_SIZE + PAYLOAD_4BIT;  // 168
-constexpr int HQ51K_BLOCK_SIZE = COMPACT_HEADER_SIZE + PAYLOAD_5BIT;  // 200
+constexpr int HQ31_PAYLOAD = 96;
+constexpr int HQ31_BLOCK_SIZE = COMPACT_HEADER_SIZE + HQ31_PAYLOAD;  // 136
+constexpr int HQ41_BLOCK_SIZE = COMPACT_HEADER_SIZE + PAYLOAD_4BIT;  // 168
+constexpr int HQ51_BLOCK_SIZE = COMPACT_HEADER_SIZE + PAYLOAD_5BIT;  // 200
 
 constexpr int SYMMETRIC_HEADER_SIZE = 24;
-constexpr int HQ42K_BLOCK_SIZE = SYMMETRIC_HEADER_SIZE + PAYLOAD_4BIT;  // 152
-constexpr int HQ52K_BLOCK_SIZE = SYMMETRIC_HEADER_SIZE + PAYLOAD_5BIT;  // 184
+constexpr int HQ42_BLOCK_SIZE = SYMMETRIC_HEADER_SIZE + PAYLOAD_4BIT;  // 152
+constexpr int HQ52_BLOCK_SIZE = SYMMETRIC_HEADER_SIZE + PAYLOAD_5BIT;  // 184
 
-// HQ6.2K layout (264 bytes): fp16 d_scale/d_min/min_base, two padding
+// HQ6.2 layout (264 bytes): fp16 d_scale/d_min/min_base, two padding
 // bytes, 32 byte-aligned q_scale values, 32 byte-aligned q_min values and
 // 192 bytes of 6-bit payload.
-constexpr int HQ62K_HEADER_SIZE = 72;
-constexpr int HQ62K_PAYLOAD = 192;
-constexpr int HQ62K_BLOCK_SIZE = HQ62K_HEADER_SIZE + HQ62K_PAYLOAD;  // 264
+constexpr int HQ62_HEADER_SIZE = 72;
+constexpr int HQ62_PAYLOAD = 192;
+constexpr int HQ62_BLOCK_SIZE = HQ62_HEADER_SIZE + HQ62_PAYLOAD;  // 264
 
 // ============================================================================
 // DEVICE FUNCTIONS - Compact Header decoding (40-byte)
@@ -110,7 +110,7 @@ float decode_symmetric_step(const uint8_t* block_ptr, int group_idx) {
 }
 
 __device__ __forceinline__
-void decode_hq62k_group(
+void decode_hq62_group(
     const uint8_t* block_ptr,
     int group_idx,
     float& min_f,

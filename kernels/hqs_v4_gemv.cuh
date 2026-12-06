@@ -1,4 +1,4 @@
-// HQS v4 (hq44k_g16): affine 4-bit blocks with 5-bit group scales and mins.
+// HQS v4 (hq44): affine 4-bit blocks with 5-bit group scales and mins.
 // Superblock of 256 weights, 152 bytes:
 //   [0..1] d (FP16)  [2..3] dmin (FP16)
 //   [4..23] little-endian bitstream: scale g at bit 5g, min g at bit 80+5g

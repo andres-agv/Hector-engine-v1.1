@@ -51,7 +51,7 @@ Los programas en C++/CUDA se compilan con el resto del proyecto y quedan en
 | `ref_qwen3.py` | Referencia fp32 de Qwen3 en numpy sobre el safetensors. No comparte código con el motor. |
 | `ref_gemma4.py` | Lo mismo para Gemma 4. Con `REF_ALL_POSITIONS=1` vuelca el token más probable de cada posición; con `REF_DUMP_LAYERS=<dir>`, los valores intermedios por capa. |
 | `ref_transformers.py` | Ejecuta la implementación oficial (`transformers`, fp32). Es el árbitro cuando dos referencias discrepan. Necesita `torch`. Con `REF_BF16_ALMACEN=1` guarda las capas en bf16 y calcula cada una en fp32: el Qwen3.5 9B cabe en unos 25 GB de RAM. |
-| `hqs_sim.py` | Simulador de los formatos HQ4.1K y HQ5.1K: permite probar variantes sobre los pesos reales sin tocar el conversor ni los kernels. |
+| `hqs_sim.py` | Simulador de los formatos HQ4.1 y HQ5.1: permite probar variantes sobre los pesos reales sin tocar el conversor ni los kernels. |
 | `mcnemar_argmax.py` | Compara dos candidatos contra una referencia común con McNemar exacto. Sin numpy. |
 | `compare_logits.py` | Compara dos volcados de logits: error, correlación, KL y solapamiento top-k. |
 | `dist_compare.py` | Descompone el error de reconstrucción del formato en dos checkpoints, para ver si uno es más difícil de cuantizar que otro. |

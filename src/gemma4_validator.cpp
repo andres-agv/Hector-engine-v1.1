@@ -52,8 +52,8 @@ bool expected_storage_bytes(const TensorEntry& tensor, uint64_t& bytes) {
     if (tensor.dtype == "fp32") {
         return checked_mul(numel, 4, bytes);
     }
-    if (tensor.dtype == "hq41k" || tensor.dtype == "hq51k") {
-        const uint64_t block_bytes = tensor.dtype == "hq41k" ? 168 : 200;
+    if (tensor.dtype == "hq41" || tensor.dtype == "hq51") {
+        const uint64_t block_bytes = tensor.dtype == "hq41" ? 168 : 200;
         const uint64_t blocks = (numel + 255) / 256;
         return checked_mul(blocks, block_bytes, bytes);
     }
@@ -101,8 +101,8 @@ std::vector<std::string> validate_gemma4_moe_tensors(
             errors.push_back("unsupported MoE storage for " + name);
             return;
         }
-        const char* dtype = matrix.storage == GEMMA4_MOE_STORAGE_HQ44 ? "hq44k_g16" :
-                            matrix.storage == GEMMA4_MOE_STORAGE_HQ8 ? "hq8k" : "fp16";
+        const char* dtype = matrix.storage == GEMMA4_MOE_STORAGE_HQ44 ? "hq44" :
+                            matrix.storage == GEMMA4_MOE_STORAGE_HQ8 ? "hq8" : "fp16";
         expect(name, shape, dtype, matrix.expert_stride * matrix.experts);
     };
 
@@ -184,7 +184,7 @@ Gemma4ValidationReport validate_gemma4_tensors(
         text_tensors.push_back(&tensor);
         report.tensor_count++;
         report.dtype_counts[tensor.dtype]++;
-        compact_profile |= tensor.dtype == "hq41k" || tensor.dtype == "hq51k";
+        compact_profile |= tensor.dtype == "hq41" || tensor.dtype == "hq51";
 
         if (!by_name.emplace(tensor.name, &tensor).second) {
             add_error(report, "duplicate tensor name: " + tensor.name);
@@ -260,13 +260,13 @@ Gemma4ValidationReport validate_gemma4_tensors(
         by_name.find("text.lm_head.weight") == by_name.end();
 
     expect("text.token_embedding.weight", {vocab, hidden},
-           shared_embedding ? "hq51k" : "fp16");
-    expect("text.ple.token_embedding.weight", {vocab, ple_width}, "hq51k");
-    expect("text.ple.model_projection.weight", {ple_width, hidden}, "hq51k");
+           shared_embedding ? "hq51" : "fp16");
+    expect("text.ple.token_embedding.weight", {vocab, ple_width}, "hq51");
+    expect("text.ple.model_projection.weight", {ple_width, hidden}, "hq51");
     expect("text.ple.projection_norm.weight", {ple_hidden}, "fp16");
     expect("text.final_norm.weight", {hidden}, "fp16");
     if (!shared_embedding) {
-        expect("text.lm_head.weight", {vocab, hidden}, "hq51k");
+        expect("text.lm_head.weight", {vocab, hidden}, "hq51");
     }
 
     for (uint32_t layer_index = 0; layer_index < layers; ++layer_index) {
@@ -287,26 +287,26 @@ Gemma4ValidationReport validate_gemma4_tensors(
         const uint32_t kv_width = static_cast<uint32_t>(kv_width64);
         const uint32_t intermediate = layer.intermediate_size;
 
-        expect(prefix + "attn.q_proj.weight", {q_width, hidden}, "hq51k");
-        expect(prefix + "attn.k_proj.weight", {kv_width, hidden}, "hq51k");
+        expect(prefix + "attn.q_proj.weight", {q_width, hidden}, "hq51");
+        expect(prefix + "attn.k_proj.weight", {kv_width, hidden}, "hq51");
         // Una capa con attention_k_eq_v no tiene v_proj: exigirlo la marcaria
         // como incompleta cuando en realidad esta bien formada.
         if (!layer.k_eq_v()) {
-            expect(prefix + "attn.v_proj.weight", {kv_width, hidden}, "hq51k");
+            expect(prefix + "attn.v_proj.weight", {kv_width, hidden}, "hq51");
         }
-        expect(prefix + "attn.o_proj.weight", {hidden, q_width}, "hq51k");
+        expect(prefix + "attn.o_proj.weight", {hidden, q_width}, "hq51");
         expect(prefix + "attn.q_norm.weight", {layer.head_dim}, "fp16");
         expect(prefix + "attn.k_norm.weight", {layer.head_dim}, "fp16");
-        expect(prefix + "mlp.gate.weight", {intermediate, hidden}, "hq41k");
-        expect(prefix + "mlp.up.weight", {intermediate, hidden}, "hq41k");
-        expect(prefix + "mlp.down.weight", {hidden, intermediate}, "hq41k");
+        expect(prefix + "mlp.gate.weight", {intermediate, hidden}, "hq41");
+        expect(prefix + "mlp.up.weight", {intermediate, hidden}, "hq41");
+        expect(prefix + "mlp.down.weight", {hidden, intermediate}, "hq41");
         expect(prefix + "ln_attn_in.weight", {hidden}, "fp16");
         expect(prefix + "ln_attn_post.weight", {hidden}, "fp16");
         expect(prefix + "ln_mlp_in.weight", {hidden}, "fp16");
         expect(prefix + "ln_mlp_post.weight", {hidden}, "fp16");
         expect(prefix + "ln_ple_post.weight", {hidden}, "fp16");
-        expect(prefix + "ple.input_gate.weight", {ple_hidden, hidden}, "hq51k");
-        expect(prefix + "ple.projection.weight", {hidden, ple_hidden}, "hq51k");
+        expect(prefix + "ple.input_gate.weight", {ple_hidden, hidden}, "hq51");
+        expect(prefix + "ple.projection.weight", {hidden, ple_hidden}, "hq51");
         expect(prefix + "layer_scalar", {1}, "fp16");
     }
 

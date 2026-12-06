@@ -347,7 +347,7 @@ int main(int argc, char** argv) try {
         const std::string name = "text.layer" + std::to_string(layer) + "." + part + ".weight";
         Matrix m;
         for (const auto& t : index.tensors) {
-            if (t.name != name || t.dtype != "hq44k_g16") continue;
+            if (t.name != name || t.dtype != "hq44") continue;
             const bool packed = t.shape.size() == 3;
             if (!packed && t.shape.size() != 2) throw std::runtime_error(name + ": forma inesperada");
             m.name = name; m.source = t.source; m.offset = t.offset; m.size = t.size;

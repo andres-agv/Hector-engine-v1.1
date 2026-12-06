@@ -22,8 +22,8 @@ struct Format {
     const char* name; int block; bool symmetric;
     void (*launch)(const half*, const uint8_t*, half*, int, int, int, cudaStream_t);
 };
-const Format kFormats[] = {{"hq41k", 168, false, launch_matmul_hq41k}, {"hq51k", 200, false, launch_matmul_hq51k},
-                           {"hq42k", 152, true, launch_matmul_hq42k}, {"hq52k", 184, true, launch_matmul_hq52k}};
+const Format kFormats[] = {{"hq41", 168, false, launch_matmul_hq41}, {"hq51", 200, false, launch_matmul_hq51},
+                           {"hq42", 152, true, launch_matmul_hq42}, {"hq52", 184, true, launch_matmul_hq52}};
 // Odd/even superblock counts, a partial last superblock and several input chunks.
 const int kK[] = {256, 1000, 2560, 3840, 4096, 15360, 16384, 16640, 17152, 33000};
 const int kN[] = {1, 3, 64, 513};

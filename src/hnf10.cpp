@@ -1,6 +1,7 @@
 // HNFv10: lector del contenedor. Ver hnf10.hpp.
 #include "hnf10.hpp"
 #include "crc32.hpp"
+#include "dtype.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -75,10 +76,10 @@ uint64_t bytes_for(const std::string& dtype, uint64_t elements) {
     if (dtype == "fp32" || dtype == "int32") return elements * 4;
     if (dtype == "fp16" || dtype == "bf16") return elements * 2;
     if (dtype == "int8") return elements;
-    if (dtype == "hq44k_g16") return block(152);
-    if (dtype == "hq52k") return block(184);
-    if (dtype == "hq62k") return block(264);
-    if (dtype == "hq8k") return block(272);
+    if (dtype == "hq44") return block(152);
+    if (dtype == "hq52") return block(184);
+    if (dtype == "hq62") return block(264);
+    if (dtype == "hq8") return block(272);
     // Por bloques de 32 (la tabla de n-gramas del Qwen4): Q8_0 e IQ4_NL.
     if (dtype == "q8_b32") return elements % 32 == 0 ? elements / 32 * 34 : 0;
     if (dtype == "iq4nl_b32") return elements % 32 == 0 ? elements / 32 * 18 : 0;
@@ -183,7 +184,7 @@ bool read(std::ifstream& file, Contents& out, std::string& error, bool allow_in_
     std::vector<Hash> hashes;
     for (uint32_t n = t.u32(), i = 0; i < n && t.ok; ++i) {
         Tensor x;
-        x.name = t.s(); x.component = t.u32(); x.layer = int32_t(t.u32()); x.dtype = t.s();
+        x.name = t.s(); x.component = t.u32(); x.layer = int32_t(t.u32()); x.dtype = DTypeRegistry::canonical_name(t.s());
         const uint32_t rank = t.u32(); t.u32();
         for (uint32_t d = 0; d < 4; ++d) { const uint64_t v = t.u64(); if (d < rank) x.shape.push_back(uint32_t(v)); }
         x.logical_last = t.u64();

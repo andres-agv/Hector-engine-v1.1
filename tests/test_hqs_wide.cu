@@ -101,11 +101,11 @@ int main() {
     using namespace helios;
     using namespace helios::hqs;
 
-    test_wide_k(HQ41K_BLOCK_SIZE, kernels::launch_matmul_hq41k,
-                "HQ4.1K wide-K synchronize");
-    test_wide_k(HQ51K_BLOCK_SIZE, kernels::launch_matmul_hq51k,
-                "HQ5.1K wide-K synchronize");
+    test_wide_k(HQ41_BLOCK_SIZE, kernels::launch_matmul_hq41,
+                "HQ4.1 wide-K synchronize");
+    test_wide_k(HQ51_BLOCK_SIZE, kernels::launch_matmul_hq51,
+                "HQ5.1 wide-K synchronize");
 
-    std::cout << "PASS: HQ4.1K/HQ5.1K chunked wide-K GEMV (K=18944)" << std::endl;
+    std::cout << "PASS: HQ4.1/HQ5.1 chunked wide-K GEMV (K=18944)" << std::endl;
     return 0;
 }

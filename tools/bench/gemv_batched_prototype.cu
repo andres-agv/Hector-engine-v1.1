@@ -35,14 +35,14 @@ __global__ void gemv_batch(const half* __restrict__ input,
 
     float* s_part = reinterpret_cast<float*>(s_in + K * M);
     const int total_sb = (K + SUPER_BLOCK_SIZE - 1) / SUPER_BLOCK_SIZE;
-    const uint8_t* rw = weights + (size_t)row * total_sb * HQ41K_BLOCK_SIZE;
+    const uint8_t* rw = weights + (size_t)row * total_sb * HQ41_BLOCK_SIZE;
     float acc[M];
     #pragma unroll
     for (int m = 0; m < M; m++) acc[m] = 0.0f;
 
     for (int sb = warp_in; sb < total_sb; sb += WPR) {
         const int base_k = sb * SUPER_BLOCK_SIZE;
-        const uint32_t* b32 = reinterpret_cast<const uint32_t*>(rw + (size_t)sb * HQ41K_BLOCK_SIZE);
+        const uint32_t* b32 = reinterpret_cast<const uint32_t*>(rw + (size_t)sb * HQ41_BLOCK_SIZE);
         uint32_t h0 = b32[0], h1 = b32[1];
         float d_scale = __half2float(__ushort_as_half(h0 & 0xFFFF));
         float d_min   = __half2float(__ushort_as_half(h0 >> 16));

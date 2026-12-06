@@ -286,12 +286,14 @@ Python; su lanzador está en `hexos-core/runtime/run-helios-native`.
 
 ## Cuantización
 
-Los tipos compactos registrados incluyen HQ31K, HQ41K, HQ51K, HQ42K, HQ52K y
-HQ62K. Las formas y bytes reales están en [dtype.cpp](src/dtype.cpp); el nombre
-no indica el tamaño completo del HNF ni todos sus metadatos. HQ62K está
+Los tipos compactos registrados incluyen HQ31, HQ41, HQ51, HQ42, HQ52 y
+HQ62. Las formas y bytes reales están en [dtype.cpp](src/dtype.cpp); el nombre
+no indica el tamaño completo del HNF ni todos sus metadatos. HQ62 está
 descartado desde el 2026-11-02 y solo se lee en HNF antiguos, como tabla de
-embeddings. Lo sustituye HQ8K, que es la parte densa del 26B MoE. HQ42K/HQ52K se
+embeddings. Lo sustituye HQ8, que es la parte densa del 26B MoE. HQ42/HQ52 se
 usan en el 12B probado. Qué formatos valen: `docs/HQS_FORMATOS.md` del conversor.
+Hasta el 2026-12-06 los nombres llevaban una K (`hq52k`, `hq8k`, `hq44k_g16`); los HNF
+de antes la traen escrita y el motor los lee como los de hoy.
 El conversor produce los pesos; Héctor los consume.
 
 El prefill cuantizado puede descuantizar a FP16 y usar cuBLAS; no todas las

@@ -170,7 +170,7 @@ def main():
 
     print()
     print_summary("baseline", summaries["baseline"])
-    print_summary("HQ3.1K", summaries["candidate"])
+    print_summary("HQ3.1", summaries["candidate"])
     print(f"JSON: {args.json_out}")
     if failures:
         print("VEREDICTO: NO PASA — " + "; ".join(failures))

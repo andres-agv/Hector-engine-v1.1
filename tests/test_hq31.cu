@@ -29,9 +29,9 @@ void write_half(uint8_t* dst, float value) {
 
 std::vector<uint8_t> make_weights(int rows) {
     using namespace helios::hqs;
-    std::vector<uint8_t> weights(size_t(rows) * HQ31K_BLOCK_SIZE, 0);
+    std::vector<uint8_t> weights(size_t(rows) * HQ31_BLOCK_SIZE, 0);
     for (int row = 0; row < rows; row++) {
-        uint8_t* block = weights.data() + size_t(row) * HQ31K_BLOCK_SIZE;
+        uint8_t* block = weights.data() + size_t(row) * HQ31_BLOCK_SIZE;
         write_half(block + 0, 1.0f);   // d_scale
         write_half(block + 2, 0.0f);   // d_min
         write_half(block + 4, -0.5f);  // min_base
@@ -87,21 +87,21 @@ void test_matmul(int M) {
     cuda_require(cudaMemcpy(d_weights, weights.data(), weights.size(),
                             cudaMemcpyHostToDevice), "copy weights");
 
-    kernels::launch_matmul_hq31k(d_input, d_weights, d_output, M, K, N);
-    cuda_require(cudaDeviceSynchronize(), "HQ3.1K matmul");
+    kernels::launch_matmul_hq31(d_input, d_weights, d_output, M, K, N);
+    cuda_require(cudaDeviceSynchronize(), "HQ3.1 matmul");
     cuda_require(cudaMemcpy(output.data(), d_output, output.size() * sizeof(half),
                             cudaMemcpyDeviceToHost), "copy output");
 
     for (int m = 0; m < M; m++) {
         for (int row = 0; row < N; row++) {
-            const uint8_t* block = weights.data() + size_t(row) * HQ31K_BLOCK_SIZE;
+            const uint8_t* block = weights.data() + size_t(row) * HQ31_BLOCK_SIZE;
             float expected = 0.0f;
             for (int k = 0; k < K; k++)
                 expected = std::fma(__half2float(input[size_t(m) * K + k]),
                                     cpu_weight(block, k), expected);
             float got = __half2float(output[size_t(m) * N + row]);
             require(std::fabs(got - expected) < 0.08f,
-                    "HQ3.1K CUDA output differs from CPU decode");
+                    "HQ3.1 CUDA output differs from CPU decode");
         }
     }
 
@@ -114,11 +114,11 @@ void test_matmul(int M) {
 
 int main() {
     using namespace helios;
-    require(dtype::HQ31K() != DTYPE_INVALID, "HQ3.1K dtype not registered");
-    require(dtype_size(dtype::HQ31K(), 256) == 136, "HQ3.1K one-block size");
-    require(dtype_size(dtype::HQ31K(), 257) == 272, "HQ3.1K padded size");
+    require(dtype::HQ31() != DTYPE_INVALID, "HQ3.1 dtype not registered");
+    require(dtype_size(dtype::HQ31(), 256) == 136, "HQ3.1 one-block size");
+    require(dtype_size(dtype::HQ31(), 257) == 272, "HQ3.1 padded size");
     test_matmul(1);
     test_matmul(2);
-    std::cout << "PASS: HQ3.1K dtype, 136-byte layout and CUDA matmul" << std::endl;
+    std::cout << "PASS: HQ3.1 dtype, 136-byte layout and CUDA matmul" << std::endl;
     return 0;
 }

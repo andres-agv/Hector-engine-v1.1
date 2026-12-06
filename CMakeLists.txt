@@ -146,7 +146,7 @@ set(KERNEL_SOURCES
     kernels/activations.cu
     kernels/normalization.cu
     kernels/linear.cu
-    kernels/matmul_hq31k.cu
+    kernels/matmul_hq31.cu
     kernels/matmul_hqs_compact.cu
     kernels/matmul_cublas.cu
     kernels/hqs_v3.cu
@@ -272,11 +272,11 @@ target_link_libraries(test_engine PRIVATE helios-engine)
 add_executable(test_kernels tests/test_kernels.cu)
 target_link_libraries(test_kernels PRIVATE helios-engine)
 
-# HQ3.1K additive dtype/layout and CUDA GEMV
-add_executable(test_hq31k tests/test_hq31k.cu)
-target_link_libraries(test_hq31k PRIVATE helios-engine)
+# HQ3.1 additive dtype/layout and CUDA GEMV
+add_executable(test_hq31 tests/test_hq31.cu)
+target_link_libraries(test_hq31 PRIVATE helios-engine)
 
-# Experimental HQ6.2K input-embedding lookup (no general matmul contract)
+# Experimental HQ6.2 input-embedding lookup (no general matmul contract)
 add_executable(test_hq62_embedding tests/test_hq62_embedding.cu)
 target_link_libraries(test_hq62_embedding PRIVATE helios-engine)
 
@@ -285,7 +285,7 @@ target_link_libraries(test_hq62_embedding PRIVATE helios-engine)
 add_executable(test_hqs_wide tests/test_hqs_wide.cu)
 target_link_libraries(test_hqs_wide PRIVATE helios-engine)
 
-# Symmetric HQ4.2K/HQ5.2K CPU/CUDA parity for decode, prefill and embedding.
+# Symmetric HQ4.2/HQ5.2 CPU/CUDA parity for decode, prefill and embedding.
 add_executable(test_hqs_symmetric tests/test_hqs_symmetric.cu)
 target_link_libraries(test_hqs_symmetric PRIVATE helios-engine)
 
@@ -419,7 +419,7 @@ add_test(NAME MemoryPoolTest COMMAND test_memory)
 add_test(NAME CommandBufferTest COMMAND test_command)
 add_test(NAME EngineTest COMMAND test_engine)
 add_test(NAME KernelTest COMMAND test_kernels)
-add_test(NAME HQ31KTest COMMAND test_hq31k)
+add_test(NAME HQ31Test COMMAND test_hq31)
 add_test(NAME HQ62EmbeddingTest COMMAND test_hq62_embedding)
 add_test(NAME HqsWideKTest COMMAND test_hqs_wide)
 add_test(NAME HqsSymmetricTest COMMAND test_hqs_symmetric)

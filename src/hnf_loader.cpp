@@ -769,7 +769,7 @@ bool HnfLoader::concat_tensors(Engine& engine, BlockState& state,
 // exactamente el tensor [Nq+Nk+Nv, K] que espera el kernel.
 //
 // Motivo: k y v son matrices pequenas (N=1024) que no llegan a llenar la GPU y
-// se quedan limitadas por ocupacion. Medido en aislamiento sobre HQ4.1K:
+// se quedan limitadas por ocupacion. Medido en aislamiento sobre HQ4.1:
 // 3 matmuls 38,63 us frente a 33,04 us fusionados, un -14,5%.
 // ============================================================================
 // LOADING (legacy all-at-once)
@@ -1492,7 +1492,8 @@ void HnfLoader::apply_vision_config_bin(const VisionModelConfigBin& cfg) {
 // DTYPE CONVERSION
 // ============================================================================
 
-DTypeID HnfLoader::dtype_from_string(const std::string& s) const {
+DTypeID HnfLoader::dtype_from_string(const std::string& name) const {
+    const std::string s = DTypeRegistry::canonical_name(name);
     if (s == "fp32") return dtype::FP32();
     if (s == "fp16") return dtype::FP16();
     if (s == "bf16") return dtype::BF16();
@@ -1500,16 +1501,16 @@ DTypeID HnfLoader::dtype_from_string(const std::string& s) const {
     // 2026-08-01: ningun HNF los usaba y obligaban a duplicar cada mejora del
     // cuantizador. Un fichero antiguo que los traiga da DTYPE_INVALID y el
     // loader lo rechaza con mensaje claro, en vez de malinterpretar los bytes.
-    if (s == "hq31k") return dtype::HQ31K();
-    if (s == "hq41k") return dtype::HQ41K();
-    if (s == "hq51k") return dtype::HQ51K();
-    if (s == "hq62k") return dtype::HQ62K();
-    if (s == "hq42k") return dtype::HQ42K();
-    if (s == "hq52k") return dtype::HQ52K();
+    if (s == "hq31") return dtype::HQ31();
+    if (s == "hq41") return dtype::HQ41();
+    if (s == "hq51") return dtype::HQ51();
+    if (s == "hq62") return dtype::HQ62();
+    if (s == "hq42") return dtype::HQ42();
+    if (s == "hq52") return dtype::HQ52();
     const auto candidate = DTypeRegistry::instance().get_id(s);
     if (dtype::hqs_v3(candidate)) return candidate;
-    if (s == "hq44k_g16") return dtype::HQ44K();
-    if (s == "hq8k") return dtype::HQ8K();
+    if (s == "hq44") return dtype::HQ44();
+    if (s == "hq8") return dtype::HQ8();
     if (s == "q8_b32") return dtype::Q8B32();
     if (s == "iq4nl_b32") return dtype::IQ4NLB32();
     if (s == "int8") return dtype::INT8();
@@ -1548,8 +1549,8 @@ bool HnfLoader::load_tensor(std::ifstream& f, const TensorEntry& entry,
         numel *= dim;
     }
     // Rango 3 solo para los expertos MoE HQ44 empaquetados: [E, filas, columnas].
-    const bool packed_experts = dtype == helios::dtype::HQ44K() && entry.shape.size() == 3;
-    if ((helios::dtype::hqs_v3(dtype) || dtype == helios::dtype::HQ44K() || dtype == helios::dtype::HQ8K()) &&
+    const bool packed_experts = dtype == helios::dtype::HQ44() && entry.shape.size() == 3;
+    if ((helios::dtype::hqs_v3(dtype) || dtype == helios::dtype::HQ44() || dtype == helios::dtype::HQ8()) &&
         ((entry.shape.size() != 2 && !packed_experts) || entry.shape.back() % 256 != 0)) {
         std::cerr << "HnfLoader: x.3 requires a matrix with complete row blocks: " << entry.name << std::endl;
         return false;
