@@ -292,8 +292,22 @@ Si cambia el protocolo de `helios_runtime` (`ready.protocol`), sube también
   `hex-community/flux2-klein-4b` (subidos el 2026-12-06). `Flux2PipelineTest` (CTest,
   `HELIOS_TEST_FLUX2_HNF`) prueba la preparación de fotos, la ida y vuelta del VAE, texto a imagen
   (misma semilla, mismos bytes) y una edición a blanco y negro.
-  Pendiente: petición en `helios_runtime` (la lleva la instancia de Hex), PNG comprimido (ahora
-  sin comprimir) y probar en Windows y en una tarjeta de 8 GB de verdad. Checkpoint en `~/Documentos/modelos/FLUX.2-klein-4B`; plan en
+  **Windows, 8 GB de verdad (RTX 5070 Laptop, 2026-12-06)**: HQ44 a 1024² en 9,5 s (pasos 3,2 s,
+  tres cargas), 2048² en 27 s, edición con fotos (JPEG, PNG con alfa, gris, CMYK, 4000×3000,
+  panorámicas, tres referencias) bien. El fallo era la VRAM de **otros procesos**: en Windows
+  `cudaMemGetInfo` (y el presupuesto de DXGI) solo ven el proceso propio, así que con 2,5-3 GB
+  ocupados por otro programa el pipeline creía tener 7 GB, dejaba el codificador y el DiT juntos y
+  WDDM ponía lo que no cabía en la RAM del sistema sin dar error: 150-280 s por imagen en vez de 10.
+  Ahora `free_vram()` resta `platform::gpu_vram_used_by_others` (contadores «GPU Adapter Memory» y
+  «GPU Process Memory»), las piezas cuentan lo que ocupan al trabajar (`kEncoderExtra`,
+  `kDitExtra`, medidos), `check_fits` se niega al empezar con un mensaje claro si ni cargando de una
+  en una cabe, y `Flux2Image::spilled_bytes` dice si aun así algo cayó a la RAM
+  (`flux2_generate` avisa). Con un modelo de texto parado en otro proceso, WDDM a veces lo aparta y
+  FLUX va bien, y a veces no (con un proceso de prueba parado, no): no se cuenta con ello, Hex tiene
+  que soltar el modelo de texto antes de generar. `HELIOS_FLUX_TRAZA=1` imprime la VRAM libre en
+  cada fase.
+  Pendiente: petición en `helios_runtime` (la lleva la instancia de Hex) y PNG comprimido (ahora
+  sin comprimir). Checkpoint en `~/Documentos/modelos/FLUX.2-klein-4B`; plan en
   `informes/PLAN_FLUX2_KLEIN_2026-12-06.md` (no se publica).
 - **El servidor no lleva herramientas**: se quitaron las de búsqueda web
   (2026-12-04), que iban escritas a mano solo para Gemma 4. Declarar y ejecutar

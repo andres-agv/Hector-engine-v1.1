@@ -1,10 +1,15 @@
 #include "flux2_pipeline.hpp"
 
 #include "gemma4_vision_preprocess.hpp"
+#include "platform.hpp"
 
 #include <cuda_runtime.h>
 
 #include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <string>
 #include <cmath>
 #include <random>
 #include <stdexcept>
@@ -19,11 +24,46 @@ double ms_since(std::chrono::steady_clock::time_point start) {
 // ¿Caben `bytes` en la VRAM libre con `margin` de sobra? El margen cubre lo que reservan aparte
 // cuBLAS, la descompresión de pesos y la atención por GEMM del VAE (256 MB a 1024², la primera vez).
 constexpr uint64_t kMargin = uint64_t(384) << 20;
+// Lo que cada pieza ocupa al trabajar además de sus pesos y de lo que ya cuentan sus búferes
+// (medido el 2026-12-06 en una 5070 Laptop con el HQ44 a 1024²): el codificador, ~430 MB al
+// cargar, prepararse y codificar; el DiT, ~490 MB entre la carga y los pasos.
+constexpr uint64_t kEncoderExtra = uint64_t(448) << 20;
+constexpr uint64_t kDitExtra = uint64_t(512) << 20;
 
-bool fits(uint64_t bytes, uint64_t margin = kMargin) {
+const unsigned char* device_luid() {
+    static unsigned char luid[8] = {};
+    static const bool read = [] {
+        int device = 0;
+        cudaDeviceProp prop{};
+        if (cudaGetDevice(&device) == cudaSuccess && cudaGetDeviceProperties(&prop, device) == cudaSuccess)
+            std::memcpy(luid, prop.luid, sizeof(luid));
+        return true;
+    }();
+    (void)read;
+    return luid;
+}
+
+// VRAM libre de verdad: la que ve CUDA menos la que ocupan otros procesos, que en Windows
+// cudaMemGetInfo no descuenta (ver platform::gpu_vram_used_by_others).
+uint64_t free_vram() {
     size_t free = 0, total = 0;
-    if (cudaMemGetInfo(&free, &total) != cudaSuccess) return false;
-    return free > bytes + margin;
+    if (cudaMemGetInfo(&free, &total) != cudaSuccess) return 0;
+    const uint64_t others = platform::gpu_vram_used_by_others(device_luid());
+    return free > others ? free - others : 0;
+}
+
+bool fits(uint64_t bytes, uint64_t margin = kMargin) { return free_vram() > bytes + margin; }
+
+std::string mib(uint64_t bytes) { return std::to_string((bytes + (uint64_t(1) << 19)) >> 20) + " MiB"; }
+
+// HELIOS_FLUX_TRAZA=1: VRAM libre en cada fase, para comparar con lo estimado.
+uint64_t traza_libre(const char* fase, uint64_t estimado = 0) {
+    static const bool on = getenv("HELIOS_FLUX_TRAZA") != nullptr;
+    cudaDeviceSynchronize();
+    const uint64_t free = on ? free_vram() : 0;
+    if (on) std::fprintf(stderr, "[TRAZA] %-28s libre %6llu MiB  estimado %6llu MiB\n", fase,
+                         (unsigned long long)(free >> 20), (unsigned long long)(estimado >> 20));
+    return free;
 }
 
 }  // namespace
@@ -95,6 +135,33 @@ Flux2Picture Flux2Pipeline::prepare_reference(const Flux2Picture& picture) {
     return out;
 }
 
+void Flux2Pipeline::check_fits(Engine& engine, uint64_t dit_work, uint64_t vae_work) const {
+    (void)engine;
+    // Lo que se puede soltar para hacer sitio: el codificador, el DiT y sus búferes. El VAE no
+    // se suelta (ya está cargado al llegar aquí).
+    uint64_t droppable = 0;
+    if (loader_.is_block_loaded(BLOCK_TEXT_MODEL)) droppable += loader_.block_vram_bytes(BLOCK_TEXT_MODEL);
+    if (loader_.is_block_loaded(BLOCK_DIFFUSION)) droppable += loader_.block_vram_bytes(BLOCK_DIFFUSION);
+    if (!dit_grids_.empty()) {
+        const std::vector<std::pair<uint32_t, uint32_t>> refs(dit_grids_.begin() + 1, dit_grids_.end());
+        droppable += Flux2Dit::working_bytes(config_, dit_grids_[0].first, dit_grids_[0].second, refs);
+    }
+    // Cargando las piezas de una en una, el pico es la mayor de las tres fases.
+    const uint64_t encoder = loader_.block_vram_bytes(BLOCK_TEXT_MODEL) + kEncoderExtra;
+    const uint64_t dit = loader_.block_vram_bytes(BLOCK_DIFFUSION) + dit_work + kDitExtra;
+    const uint64_t need = std::max({encoder, dit, vae_work}) + kMargin;
+    size_t cuda_free = 0, total = 0;
+    (void)cudaMemGetInfo(&cuda_free, &total);
+    const uint64_t others = platform::gpu_vram_used_by_others(device_luid());
+    const uint64_t have = free_vram() + droppable;
+    if (have >= need) return;
+    std::string message = "FLUX.2 no cabe en la tarjeta: hacen falta " + mib(need) + " de VRAM, aun cargando las piezas de una en una, y hay " +
+                          mib(have) + " libres";
+    if (others > (uint64_t(256) << 20)) message += " (otros programas ocupan " + mib(others) + ")";
+    message += ". Prueba un tamaño menor o cierra lo que esté usando la tarjeta.";
+    throw std::runtime_error(message);
+}
+
 Flux2Image Flux2Pipeline::generate(Engine& engine, const Flux2Request& request) {
     std::vector<Flux2Picture> references;
     for (const Flux2Picture& picture : request.references) references.push_back(prepare_reference(picture));
@@ -108,15 +175,32 @@ Flux2Image Flux2Pipeline::generate(Engine& engine, const Flux2Request& request) 
     for (const Flux2Picture& r : references) grids.push_back({r.height / 16, r.width / 16});
     const std::vector<std::pair<uint32_t, uint32_t>> ref_grids(grids.begin() + 1, grids.end());
 
+    // 0. Antes de nada, si cabe. El VAE se carga primero: es pequeño, no se suelta nunca y sin él
+    // no se sabe lo que pide al decodificar. Si no cabe, se dice ahora y no a mitad de la imagen.
+    const uint64_t shared_start = platform::gpu_process_shared_usage(device_luid());
+    const auto spill_check = [&] {
+        const uint64_t shared = platform::gpu_process_shared_usage(device_luid());
+        if (shared > shared_start) out.spilled_bytes = std::max(out.spilled_bytes, shared - shared_start);
+    };
+    ensure(engine, BLOCK_AUTOENCODER);
+    if (!vae_ready_) { vae_.prepare(engine, config_); vae_ready_ = true; }
+    uint64_t vae_work = vae_.decode_bytes(out.height, out.width);
+    for (const Flux2Picture& r : references) vae_work = std::max(vae_work, vae_.encode_bytes(r.height, r.width));
+    check_fits(engine, Flux2Dit::working_bytes(config_, grids[0].first, grids[0].second, ref_grids), vae_work);
+
     // 1. El prompt, por el codificador. Si no cabe con el DiT (FP16 en 12 GB), el DiT se libera.
     auto start = std::chrono::steady_clock::now();
     const HTFTokenizer* tokenizer = loader_.tokenizer();
     if (!tokenizer) throw std::runtime_error("el HNF no trae tokenizer");
     const std::vector<int32_t> ids = tokenizer->encode(templated(request.prompt));
-    if (!loader_.is_block_loaded(BLOCK_TEXT_MODEL) && !fits(loader_.block_vram_bytes(BLOCK_TEXT_MODEL))) drop(engine, BLOCK_DIFFUSION);
+    traza_libre("inicio");
+    if (!loader_.is_block_loaded(BLOCK_TEXT_MODEL) && !fits(loader_.block_vram_bytes(BLOCK_TEXT_MODEL) + kEncoderExtra)) drop(engine, BLOCK_DIFFUSION);
     ensure(engine, BLOCK_TEXT_MODEL);
+    traza_libre("codificador cargado", loader_.block_vram_bytes(BLOCK_TEXT_MODEL));
     if (!encoder_ready_) { encoder_.prepare(engine, config_); encoder_ready_ = true; }
+    traza_libre("codificador preparado");
     out.prompt_tokens = encoder_.encode(engine, config_, ids);
+    traza_libre("prompt codificado");
     out.encode_ms = ms_since(start);
 
     // 2. Las referencias, por el codificador del VAE.
@@ -143,12 +227,16 @@ Flux2Image Flux2Pipeline::generate(Engine& engine, const Flux2Request& request) 
     if (dit_grids_ != grids) release_dit(engine);
     const uint64_t dit_work = dit_grids_.empty() ? Flux2Dit::working_bytes(config_, grids[0].first, grids[0].second, ref_grids) : 0;
     const uint64_t dit_weights = loader_.is_block_loaded(BLOCK_DIFFUSION) ? 0 : loader_.block_vram_bytes(BLOCK_DIFFUSION);
-    if (!fits(dit_weights + dit_work)) drop(engine, BLOCK_TEXT_MODEL);
+    traza_libre("antes del DiT", dit_weights + dit_work);
+    if (!fits(dit_weights + dit_work + kDitExtra)) drop(engine, BLOCK_TEXT_MODEL);
+    traza_libre("tras decidir");
     ensure(engine, BLOCK_DIFFUSION);
+    traza_libre("DiT cargado", dit_weights);
     if (dit_grids_.empty()) {
         dit_.prepare(engine, config_, grids[0].first, grids[0].second, ref_grids);
         dit_grids_ = grids;
     }
+    traza_libre("DiT preparado", dit_work);
     dit_.set_prompt(engine, encoder_.output());
     if (!ref_latents.empty()) dit_.set_references(engine, ref_latents);
     out.reference_tokens = dit_.reference_tokens();
@@ -163,6 +251,10 @@ Flux2Image Flux2Pipeline::generate(Engine& engine, const Flux2Request& request) 
     for (uint32_t i = 0; i < out.steps; ++i) {
         for (CommandBuffer& cb : dit_.step(engine, sigmas[i])) engine.execute(cb);
         engine.execute(dit_.euler(sigmas[i + 1] - sigmas[i]));
+        if (i == 0) {
+            traza_libre("tras el primer paso");
+            spill_check();
+        }
     }
     const std::vector<float> latents = dit_.latents(engine);
     out.steps_ms = ms_since(steps_start);
@@ -174,11 +266,14 @@ Flux2Image Flux2Pipeline::generate(Engine& engine, const Flux2Request& request) 
     ensure(engine, BLOCK_AUTOENCODER);
     if (!vae_ready_) { vae_.prepare(engine, config_); vae_ready_ = true; }
     const uint64_t need = vae_.decode_bytes(out.height, out.width);
+    traza_libre("antes del VAE", need);
     if (!fits(need)) release_dit(engine);
     if (!fits(need)) drop(engine, BLOCK_TEXT_MODEL);
     if (!fits(need)) drop(engine, BLOCK_DIFFUSION);
     out.rgb = Flux2Vae::to_rgb8(vae_.decode(engine, vae_.unpack(latents, out.height, out.width), out.height, out.width), out.height,
                                 out.width);
+    traza_libre("VAE hecho");
+    spill_check();
     vae_.release_work(engine);
     out.decode_ms = ms_since(start);
     out.loads = loads_;

@@ -66,6 +66,20 @@ uint64_t total_ram_bytes();
 // (Linux) o no se puede saber.
 uint64_t gpu_shared_budget_bytes(const unsigned char luid[8]);
 
+// VRAM de la tarjeta con este LUID que ocupan OTROS procesos. En Windows cudaMemGetInfo
+// y el presupuesto de DXGI solo ven el proceso propio: con 3 GB en manos de otro programa
+// siguen diciendo 7 GB libres en una tarjeta de 8, el motor reserva de más y WDDM manda
+// lo que no cabe a la RAM del sistema sin dar error (medido el 2026-12-06 con FLUX.2:
+// 280 s en vez de 3 s por imagen). Sale de los contadores de rendimiento «GPU Adapter
+// Memory» y «GPU Process Memory» (uso dedicado de la tarjeta menos el del proceso).
+// 0 en Linux, donde cudaMemGetInfo ya descuenta a los demás, o si no se puede saber.
+uint64_t gpu_vram_used_by_others(const unsigned char luid[8]);
+
+// Memoria del sistema que el proceso usa como memoria de la tarjeta («Shared Usage» en
+// Windows): la RAM anclada y, si WDDM se quedó sin VRAM, lo que desalojó a la RAM.
+// Comparada antes y después de reservar dice si algo cayó fuera de la VRAM. 0 en Linux.
+uint64_t gpu_process_shared_usage(const unsigned char luid[8]);
+
 // Directorio personal ($HOME; en Windows %USERPROFILE%). Vacío si no hay.
 std::string home_dir();
 

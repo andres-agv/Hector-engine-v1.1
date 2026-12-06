@@ -84,6 +84,9 @@ int main(int argc, char** argv) {
                         " DiT %.0f ms (pasos %.0f), VAE %.0f ms; %u cargas\n", image.width, image.height, image.steps,
                         image.prompt_tokens, image.reference_tokens, image.encode_ms, image.reference_ms, image.denoise_ms,
                         image.steps_ms, image.decode_ms, image.loads);
+            if (image.spilled_bytes > (uint64_t(64) << 20))
+                std::printf("AVISO: la tarjeta se quedó sin VRAM y Windows puso %llu MiB en la RAM del sistema: va mucho más lento\n",
+                            (unsigned long long)(image.spilled_bytes >> 20));
             if (r + 1 == repeat && !write_png_rgb(out, image.rgb, image.width, image.height)) throw std::runtime_error("no escribo " + out);
         }
         std::printf("imagen en %s\n", out.c_str());
