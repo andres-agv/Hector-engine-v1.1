@@ -5,12 +5,15 @@
 //
 // Por defecto 1024×1024 (múltiplos de 32), los pasos del HNF (8 en el Turbo) y semilla 0. Con
 // --ref se edita a partir de las fotos (PNG o JPEG; el tamaño por defecto es el de la última con
-// 1024² de área). Con --repite N se ve lo que cuesta cada imagen con lo que ya esté cargado.
+// 1024² de área; un PNG con transparencia la conserva). Si la imagen sale con transparencia (se
+// pide en el prompt: «transparent background»), el PNG va en RGBA. Con --repite N se ve lo que
+// cuesta cada imagen con lo que ya esté cargado.
 #include "engine.hpp"
 #include "kernels.hpp"
 #include "png_write.hpp"
 #include "qimage21_pipeline.hpp"
 
+#include <algorithm>
 #include <climits>
 #include <cstdio>
 #include <cstdlib>
@@ -35,13 +38,20 @@ QImage21Picture read_picture(const std::string& path) {
     const std::string bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
     int width = 0, height = 0, channels = 0;
     unsigned char* pixels = bytes.empty() || bytes.size() > size_t(INT_MAX) ? nullptr
-        : stbi_load_from_memory(reinterpret_cast<const unsigned char*>(bytes.data()), int(bytes.size()), &width, &height, &channels, 3);
+        : stbi_load_from_memory(reinterpret_cast<const unsigned char*>(bytes.data()), int(bytes.size()), &width, &height, &channels, 4);
     if (!pixels) throw std::runtime_error("no puedo leer " + path + " (PNG o JPEG)");
     QImage21Picture picture;
     picture.width = uint32_t(width);
     picture.height = uint32_t(height);
-    picture.rgb.assign(pixels, pixels + size_t(width) * height * 3);
+    const size_t n = size_t(width) * height;
+    picture.rgb.resize(n * 3);
+    picture.alpha.resize(n);
+    for (size_t p = 0; p < n; ++p) {
+        for (int c = 0; c < 3; ++c) picture.rgb[3 * p + c] = pixels[4 * p + c];
+        picture.alpha[p] = pixels[4 * p + 3];
+    }
     stbi_image_free(pixels);
+    if (std::all_of(picture.alpha.begin(), picture.alpha.end(), [](uint8_t a) { return a == 255; })) picture.alpha.clear();
     return picture;
 }
 
@@ -89,7 +99,19 @@ int main(int argc, char** argv) {
                 std::printf("AVISO: la tarjeta se quedó sin VRAM y Windows puso %llu MiB en la RAM del sistema; la imagen ha tardado"
                             " mucho más de lo normal. Cierra lo que esté usando la tarjeta.\n",
                             (unsigned long long)(image.spilled_bytes >> 20));
-            if (r + 1 == repeat && !write_png_rgb(out, image.rgb, image.width, image.height)) throw std::runtime_error("no escribo " + out);
+            if (r + 1 == repeat) {
+                // Con transparencia, RGBA; si no, el alfa es ruido (252-255) y se guarda RGB.
+                std::vector<uint8_t> pixels = image.rgb;
+                if (image.transparent) {
+                    pixels.resize(image.alpha.size() * 4);
+                    for (size_t p = 0; p < image.alpha.size(); ++p) {
+                        for (int c = 0; c < 3; ++c) pixels[4 * p + c] = image.rgb[3 * p + c];
+                        pixels[4 * p + 3] = image.alpha[p];
+                    }
+                    std::printf("con transparencia: se guarda RGBA\n");
+                }
+                if (!write_png(out, pixels, image.width, image.height, image.transparent ? 4 : 3)) throw std::runtime_error("no escribo " + out);
+            }
         }
         std::printf("imagen en %s\n", out.c_str());
         return 0;

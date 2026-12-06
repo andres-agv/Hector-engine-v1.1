@@ -35,7 +35,8 @@ ctest --test-dir build --output-on-failure -j 1
   `Qwen35SessionTest`). Sin `HELIOS_TEST_GEMMA4_HNF` se saltan seis más. Esa cuenta
   es de antes de FLUX.2, que añadió `Flux2KernelsTest` y `Flux2PipelineTest` (esta
   pide `HELIOS_TEST_FLUX2_HNF`), y de Qwen-Image (`QImage21PipelineTest`, con
-  `HELIOS_TEST_QIMAGE21_HNF`): en Linux son 54, 52 pasan y 2 se saltan. Sin repasar
+  `HELIOS_TEST_QIMAGE21_HNF`), `PngWriteTest` y `RuntimeImageTest` (Python 3, también con
+  `HELIOS_TEST_QIMAGE21_HNF`): en Linux son 56, 54 pasan y 2 se saltan (2026-12-06). Sin repasar
   aún en Windows.
 - Las pruebas con pesos reales cargan un modelo en la GPU: para antes cualquier
   `helios_server` que esté corriendo (con 8 GB no caben dos).
@@ -363,8 +364,9 @@ Si cambia el protocolo de `helios_runtime` (`ready.protocol`), sube también
   trabajo), no el VAE. `HELIOS_QIMAGE_DIT_RAM=1` y
   `HELIOS_QIMAGE_ENCODER_RAM=1` fuerzan el modo por fases para probarlo con la tarjeta libre, y
   `HELIOS_QIMAGE_VAE_TILE=N` los trozos del VAE (N latentes de 16 px).
-  Pendiente: petición en `helios_runtime` (la lleva la instancia de Hex) y PNG comprimido (ahora
-  sin comprimir). Checkpoint en `~/Documentos/modelos/FLUX.2-klein-4B`; plan en
+  Petición `image` en `helios_runtime` hecha (2026-12-06, la instancia de Windows). PNG comprimido
+  con un deflate propio (`src/png_write.cpp`, sin zlib): un 1024² fotográfico ocupa 1,4 MB (antes
+  3,1), a un 2-5 % de zlib nivel 6; `PngWriteTest` lo lee con stb_image. Checkpoint en `~/Documentos/modelos/FLUX.2-klein-4B`; plan en
   `informes/PLAN_FLUX2_KLEIN_2026-12-06.md` (no se publica).
 - **Qwen-Image-2.1-Turbo como «hex-image», en curso** (empezado el 2026-12-06). El modelo más capaz
   para el ecosistema, decidido con el usuario aunque su licencia es la Qwen Research License (solo
@@ -443,9 +445,22 @@ Si cambia el protocolo de `helios_runtime` (`ready.protocol`), sube también
     (7,6 GB) más sus búferes con la foto (unos 5 GB, sobre todo la caché K/V del prefijo) dan un error
     de memoria limpio. Que funcione aunque no quepa es el reparto VRAM/RAM que lleva la sesión del
     portátil.
-  - **Pendiente:**
-    - perfilar el DiT a 1024² (0,66 s por paso en HQ44);
-    - varias referencias, escrito pero sin probar.
+  - **Transparencia** (2026-12-06): el cuarto canal del VAE es alfa de verdad. Una foto opaca sale
+    con el alfa entre 252 y 255; pidiendo «transparent background», recortes limpios.
+    `QImage21Image::transparent` (más de un píxel de cada mil por debajo de 250) decide si se guarda
+    RGBA. Referencias con alfa como en diffusers: Pillow redimensiona RGBA en premultiplicado (con
+    la división truncada al volver), la torre ve la foto sobre blanco (BLEND de Pillow) y el VAE los
+    cuatro canales; comprobado a 70-82 dB de Pillow. En `helios_runtime`: adjuntos `rgba8` (un modelo
+    de texto los recibe sobre blanco, como `convert_to_rgb` de transformers; FLUX.2 tira el alfa, como
+    su `convert("RGB")`), `alpha: true` en `image` y `transparent` en `image_result`;
+    `RuntimeImageTest` lo prueba de punta a punta.
+  - **Perfil del DiT a 1024²** (4070 Ti, HQ44, 0,68 s por paso): GEMM de cuBLAS 62 % a ~135 TFLOPS
+    (85 % del pico FP16 con acumulación en FP16; `cublasHgemm` elige `h1688` para q/k/v/o y
+    gate/up y `h16816` para down, y van igual de rápidas), atención flash 21 % (~62 TFLOPS, 77 % del
+    pico con acumulación FP32), descuantizar HQ44 6 % (al límite del ancho de banda: los pesos FP16
+    no caben residentes) y elemento a elemento 11 %. Sin huecos entre kernels. No hay arreglo
+    barato: FP8 en Ada/Blackwell sería lo grande; fusionar elementales, un 5-10 %. No se ha hecho.
+  - **Pendiente:** varias referencias, escrito pero sin probar.
 
   Plan en `informes/PLAN_QWEN_IMAGE21_2026-12-06.md` (no se publica).
 - **El servidor no lleva herramientas**: se quitaron las de búsqueda web

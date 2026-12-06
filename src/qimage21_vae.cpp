@@ -313,12 +313,14 @@ std::vector<float> QImage21Vae::encode(Engine& engine, const std::vector<float>&
     return packed;
 }
 
-std::vector<float> QImage21Vae::from_rgb8(const std::vector<uint8_t>& rgb, uint32_t height, uint32_t width) {
+std::vector<float> QImage21Vae::from_rgb8(const std::vector<uint8_t>& rgb, uint32_t height, uint32_t width,
+                                          const std::vector<uint8_t>& alpha) {
     const size_t P = size_t(height) * width;
-    if (rgb.size() != 3 * P) throw std::runtime_error("imagen de otro tamaño");
-    std::vector<float> image(4 * P, 1.0f);   // alfa: 255 → 1
+    if (rgb.size() != 3 * P || (!alpha.empty() && alpha.size() != P)) throw std::runtime_error("imagen de otro tamaño");
+    std::vector<float> image(4 * P, 1.0f);   // sin alfa: 255 → 1
     for (size_t p = 0; p < P; ++p)
         for (int c = 0; c < 3; ++c) image[c * P + p] = float(rgb[3 * p + c]) / 127.5f - 1.0f;
+    for (size_t p = 0; p < alpha.size(); ++p) image[3 * P + p] = float(alpha[p]) / 127.5f - 1.0f;
     return image;
 }
 
@@ -418,6 +420,14 @@ std::vector<float> QImage21Vae::decode_tiled(Engine& engine, const std::vector<f
     for (size_t i = 0; i < plane; ++i)
         for (uint32_t c = 0; c < 4; ++c) image[c * plane + i] /= weight[i];
     return image;
+}
+
+std::vector<uint8_t> QImage21Vae::to_alpha8(const std::vector<float>& image, uint32_t height, uint32_t width) {
+    const size_t P = size_t(height) * width;
+    if (image.size() < 4 * P) throw std::runtime_error("imagen de otro tamaño");
+    std::vector<uint8_t> alpha(P);
+    for (size_t p = 0; p < P; ++p) alpha[p] = uint8_t(std::lround(std::clamp(image[3 * P + p] * 0.5f + 0.5f, 0.0f, 1.0f) * 255.0f));
+    return alpha;
 }
 
 std::vector<uint8_t> QImage21Vae::to_rgb8(const std::vector<float>& image, uint32_t height, uint32_t width) {

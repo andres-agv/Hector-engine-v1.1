@@ -8,7 +8,7 @@ los eventos/campos opt-in posteriores amplían el contrato inicial.
 
 Una petición JSON por línea en stdin, un evento JSON por línea en stdout;
 stderr contiene diagnóstico. Cada petición del cliente lleva un `request_id`
-único. El proceso no ofrece HTTP. Un `attachment` añade bytes RGB8 después de
+único. El proceso no ofrece HTTP. Un `attachment` añade bytes RGB8 (o RGBA8) después de
 su cabecera y un salto de línea; el escritor debe enviar el frame sin intercalar
 otras peticiones. Un salto de línea tras el payload es opcional: el runtime ya
 no lo espera (antes se quedaba esperándolo y el adjunto no se confirmaba).
@@ -61,7 +61,7 @@ mismos pesos; solo una genera a la vez. Hay eventos de sesión sin `request_id`
 | `session_close` | `session` (no se elimina `0`) | `result` o `error` |
 | `reset`, `status` | `session` opcional | `result` o `error` |
 | `chat_template` | — | `result` con `chat_template`, o `error: no_chat_template` |
-| `attachment` | `kind: rgb8`, `width`, `height`, `stride`, `bytes` + payload | `result` o `error` |
+| `attachment` | `kind: rgb8` o `rgba8`, `width`, `height`, `stride`, `bytes` + payload | `result` o `error` |
 | `attachment_drop` | `attachment_id` | `result`; eliminación idempotente |
 | `cancel` | `target`: ID de turno activo | `result` o `error: not_active` |
 | `shutdown` | — | `result` y cierre |
@@ -153,7 +153,9 @@ Por eso es incorrecto exigir que el KV solo disminuya por `reset` o por un event
 ## Adjuntos
 
 RGB8 requiere dimensiones positivas, `stride >= width*3`, `bytes == stride*height`
-y tamaño máximo de 300 MiB en esta frontera. Los límites HTTP/Python pueden ser
+y tamaño máximo de 300 MiB en esta frontera. RGBA8 (desde el 2026-12-06), lo mismo con
+`stride >= width*4`. Un modelo de texto recibe un RGBA8 compuesto sobre blanco, como el
+`convert_to_rgb` de transformers; en modo imagen, hex-image usa el alfa (abajo). Los límites HTTP/Python pueden ser
 menores. El ID del adjunto es el `request_id` de su subida. Tras uso correcto se
 consume; una cancelación sin generación permite reintentar. `attachment_drop`
 permite descartarlo explícitamente. La capacidad visual depende del HNF y su
@@ -198,12 +200,12 @@ viejo que no lo mire verá `max_seq_len: 0`.
 ```json
 {"type":"ready","protocol":2,"model":{"kind":"image","architecture":"qimage21","max_seq_len":0, …,
  "image":{"default_width":1024,"default_height":1024,"size_multiple":32,"max_pixels":4194304,
-          "default_steps":8,"steps_fixed":true,"references":true}}}
+          "default_steps":8,"steps_fixed":true,"references":true,"alpha":true}}}
 ```
 
 | Petición | Campos | Terminal |
 |---|---|---|
-| `image` | `prompt`, `width`, `height`, `steps`, `seed`, `attachment_ids` (todos opcionales salvo `prompt`) | `image_result` o `error` |
+| `image` | `prompt`, `width`, `height`, `steps`, `seed`, `attachment_ids`, `alpha` (todos opcionales salvo `prompt`) | `image_result` o `error` |
 | `attachment`, `attachment_drop`, `cancel`, `status`, `shutdown` | como en texto | como en texto |
 | `turn` | — | `error: not_text_model` |
 
@@ -216,16 +218,26 @@ viejo que no lo mire verá `max_seq_len: 0`.
 - `attachment_ids`: fotos de referencia para editar («hazlo de noche» sobre la imagen anterior:
   se sube la imagen como `attachment` y se pide con su id). Se consumen si la imagen sale; si
   falla o se cancela se pueden reutilizar.
+- `alpha: true`: la imagen vuelve en RGBA8 (`kind: "rgba8"`, `stride = width*4`); sin él, RGB8 como
+  siempre. `ready.image.alpha` dice si el modelo sabe hacer transparencia: hex-image sí (se pide en
+  el prompt, «on a transparent background»); FLUX.2 no, y con `alpha` devuelve el alfa a 255.
+  `image_result.transparent` va siempre y dice si el alfa trae algo (más de un píxel de cada mil
+  por debajo de 250): una foto opaca de hex-image sale con el alfa entre 252 y 255, así que un
+  cliente puede pedir siempre el alfa y guardar RGB cuando `transparent` es false.
+- Referencias con transparencia: se suben como `rgba8`. hex-image hace lo que diffusers: la torre
+  de visión las ve sobre blanco y su VAE lee el alfa, así que editar una imagen transparente («hazlo
+  azul, sin fondo») la deja transparente si el prompt lo pide. FLUX.2 se queda con los tres
+  canales (el `convert("RGB")` de diffusers).
 - Progreso: `{"type":"progress","request_id":"i1","phase":"encode|denoise|decode","step":2,"steps":8}`
   al empezar cada fase y tras cada paso del DiT.
 - `cancel` con `target` igual al id de la imagen: se para en la siguiente fase o paso; la
   confirmación (`result`) llega antes que el `error: cancelled` de la imagen.
-- Resultado, el espejo de `attachment`: una línea y, pegados detrás, `bytes` bytes RGB8 fila a
-  fila y un salto de línea.
+- Resultado, el espejo de `attachment`: una línea y, pegados detrás, `bytes` bytes RGB8 (o RGBA8)
+  fila a fila y un salto de línea.
 
 ```json
 {"type":"image_result","request_id":"i1","width":1024,"height":1024,"kind":"rgb8","stride":3072,
- "bytes":3145728,"seed":7,"steps":8,"references":0,
+ "transparent":false,"bytes":3145728,"seed":7,"steps":8,"references":0,
  "timings":{"encode_ms":5050,"reference_ms":0,"denoise_ms":13934,"decode_ms":1253,"total_ms":21181},
  "loads":3,"spilled_mib":0}
 ```
@@ -242,7 +254,8 @@ Medido en una RTX 5070 Laptop de 8 GB, 1024²: hex-image 21 s la primera imagen 
 
 ## Evidencia
 
-[Test de protocolo real](../tests/test_runtime_cancellation.py) y
-[test de sesiones](../tests/test_inference_session_gemma4.cpp).
+[Test de protocolo real](../tests/test_runtime_cancellation.py),
+[test de sesiones](../tests/test_inference_session_gemma4.cpp) y, para el modo imagen,
+[RuntimeImageTest](../tests/test_runtime_image.py) (hex-image: alfa, adjuntos RGBA8).
 Las fixtures iniciales de `hexos-core/tools/protocolo_test.py` describen un
 esquema anterior; no certifican por sí solas estas extensiones.

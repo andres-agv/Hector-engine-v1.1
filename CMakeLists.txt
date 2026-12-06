@@ -556,6 +556,11 @@ target_link_libraries(helios_chat PRIVATE helios-engine)
 add_executable(test_mini_json tests/test_mini_json.cpp)
 add_test(NAME mini_json COMMAND test_mini_json)
 
+# PNG propio (deflate sin zlib): RGB y RGBA vuelven idénticos al leerlos con stb_image.
+add_executable(test_png_write tests/test_png_write.cpp tools/stb_image_impl.cpp)
+target_link_libraries(test_png_write PRIVATE helios-engine)
+add_test(NAME PngWriteTest COMMAND test_png_write)
+
 # Volcador de referencia del CK (E2): no toca CUDA, solo la politica.
 add_executable(ck_dump heredado/ck_dump.cpp heredado/ck_policy.cpp)
 target_include_directories(ck_dump PRIVATE src tools)
@@ -670,6 +675,14 @@ helios_model_test(SessionIsolationTest sesiones_test "${HELIOS_TEST_GEMMA4_HNF}"
 helios_model_test(HostRamModelTest test_host_ram "${HELIOS_TEST_GEMMA4_HNF}")
 helios_model_test(Flux2PipelineTest test_flux2_pipeline "${HELIOS_TEST_FLUX2_HNF}")
 helios_model_test(QImage21PipelineTest test_qimage21_pipeline "${HELIOS_TEST_QIMAGE21_HNF}")
+# helios_runtime en modo imagen (alfa, adjuntos RGBA), con Python sin paquetes de fuera.
+find_package(Python3 COMPONENTS Interpreter QUIET)
+if(Python3_Interpreter_FOUND)
+    add_test(NAME RuntimeImageTest COMMAND ${CMAKE_COMMAND} -DEXE=${Python3_EXECUTABLE}
+             "-DPRE=${CMAKE_CURRENT_SOURCE_DIR}/tests/test_runtime_image.py;$<TARGET_FILE:helios_runtime>"
+             "-DMODEL=${HELIOS_TEST_QIMAGE21_HNF}" -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_with_model.cmake)
+    set_tests_properties(RuntimeImageTest PROPERTIES SKIP_REGULAR_EXPRESSION "SALTADA:" TIMEOUT 900)
+endif()
 
 # ============================================================================
 # Info

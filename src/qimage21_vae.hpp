@@ -56,10 +56,14 @@ public:
     // normalizados ((media − mean) / std), como _encode_vae_image y _pack_latents del pipeline.
     std::vector<float> encode(Engine& engine, const std::vector<float>& image, uint32_t height, uint32_t width);
     uint64_t encode_bytes(uint32_t height, uint32_t width);
-    // RGB de 8 bits → RGBA [4, H, W] en [−1, 1] con alfa 1 (una foto opaca, como la convierte el pipeline).
-    static std::vector<float> from_rgb8(const std::vector<uint8_t>& rgb, uint32_t height, uint32_t width);
+    // RGB de 8 bits y su alfa → RGBA [4, H, W] en [−1, 1]; sin alfa, 1 (una foto opaca, como la
+    // convierte el pipeline).
+    static std::vector<float> from_rgb8(const std::vector<uint8_t>& rgb, uint32_t height, uint32_t width,
+                                        const std::vector<uint8_t>& alpha = {});
     // Los tres primeros canales a RGB de 8 bits (x/2 + 0.5, recortado), fila a fila.
     static std::vector<uint8_t> to_rgb8(const std::vector<float>& image, uint32_t height, uint32_t width);
+    // El canal alfa de esa imagen, alto × ancho bytes (255: opaco).
+    static std::vector<uint8_t> to_alpha8(const std::vector<float>& image, uint32_t height, uint32_t width);
 
 private:
     struct Act {

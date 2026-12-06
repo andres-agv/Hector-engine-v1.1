@@ -1,5 +1,5 @@
 // Qwen-Image-2.1 (hex-image) de principio a fin con un HNF real (QImage21PipelineTest): texto a
-// imagen a 512², con contenido; la misma semilla da los mismos bytes y otra semilla, otra imagen;
+// imagen a 512², con contenido y opaca; la misma semilla da los mismos bytes y otra semilla, otra imagen;
 // editar esa imagen («pásala a blanco y negro») conserva su estructura y le quita el color; un
 // tamaño por debajo de 32 se rechaza.
 //
@@ -85,6 +85,7 @@ int main(int argc, char** argv) {
         const QImage21Image first = pipeline.generate(engine, request);
         require(first.width == 512 && first.height == 512 && first.rgb.size() == 512u * 512u * 3, "imagen de otro tamaño");
         require(first.prompt_tokens > 5 && first.steps == 8, "estadísticas de la imagen");
+        require(first.alpha.size() == 512u * 512u && !first.transparent, "una foto opaca no sale transparente");
         const double spread = luma_stddev(first.rgb);
         require(spread > 20.0, "la imagen no tiene contenido (desviación " + std::to_string(spread) + ")");
         const QImage21Image again = pipeline.generate(engine, request);

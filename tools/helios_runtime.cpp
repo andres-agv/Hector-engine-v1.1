@@ -214,12 +214,32 @@ void anunciar_pausa(const std::string& sesion) {
          json_escape(sesion) + "\",\"reason\":\"switch\"}");
 }
 struct Adjunto {
-    std::vector<unsigned char> pixels;   // RGB8, o PCM float32 si audio
+    std::vector<unsigned char> pixels;   // RGB8 o RGBA8, o PCM float32 si audio
     uint32_t width = 0, height = 0;
     size_t stride = 0;
     bool audio = false;
     uint32_t sample_rate = 0, channels = 0;
+    bool alfa = false;                   // rgba8: cuatro bytes por píxel
 };
+
+// Un adjunto RGBA8 en RGB8 compuesto sobre blanco (lo que hace convert_to_rgb de transformers),
+// sin relleno de fila. Uno RGB8 se devuelve tal cual, también sin relleno.
+std::vector<uint8_t> rgb_sobre_blanco(const Adjunto& a) {
+    const uint32_t bpp = a.alfa ? 4 : 3;
+    std::vector<uint8_t> rgb(size_t(a.width) * a.height * 3);
+    for (uint32_t y = 0; y < a.height; ++y) {
+        const unsigned char* fila = a.pixels.data() + size_t(y) * a.stride;
+        for (uint32_t x = 0; x < a.width; ++x) {
+            const unsigned char* px = fila + size_t(x) * bpp;
+            const uint32_t al = a.alfa ? px[3] : 255;
+            for (int c = 0; c < 3; ++c) {
+                const uint32_t t = px[c] * al + 255 * (255 - al) + 128;
+                rgb[(size_t(y) * a.width + x) * 3 + c] = uint8_t(((t >> 8) + t) >> 8);
+            }
+        }
+    }
+    return rgb;
+}
 std::map<std::string, Adjunto> g_adjuntos;   // protegido por g_cola_mtx
 
 struct CancelPend { std::string id, objetivo; };
@@ -265,12 +285,13 @@ void hilo_lector() {
                             st = num("stride"), by = num("bytes"),
                             rate = num("sample_rate"), ch = num("channels");
             constexpr long long kTope = 300LL * 1024 * 1024;
-            // rgb8: píxeles con su geometría. pcm_f32: audio mono en float32;
-            // el adaptador comprueba que la frecuencia sea la del modelo.
+            // rgb8 / rgba8: píxeles con su geometría. pcm_f32: audio mono en
+            // float32; el adaptador comprueba que la frecuencia sea la del modelo.
             const bool audio = kind == "pcm_f32";
+            const bool alfa = kind == "rgba8";
             const bool geo_ok = audio
                 ? rate > 0 && ch == 1 && by > 0 && by % 4 == 0 && by <= kTope
-                : kind == "rgb8" && w > 0 && h > 0 && st >= w * 3 && by == st * h && by <= kTope;
+                : (kind == "rgb8" || alfa) && w > 0 && h > 0 && st >= w * (alfa ? 4 : 3) && by == st * h && by <= kTope;
             std::vector<unsigned char> buf;
             if (by > 0 && by <= kTope) {
                 buf.resize((size_t)by);
@@ -282,7 +303,7 @@ void hilo_lector() {
             if (!geo_ok || (long long)buf.size() != by) {
                 emit_error(p.id, "invalid_attachment",
                            audio ? "audio PCM float32 mono incoherente o payload incompleto"
-                                 : "geometría RGB8 incoherente o payload incompleto",
+                                 : "geometría RGB8/RGBA8 incoherente o payload incompleto",
                            0, 0, 0);
                 continue;
             }
@@ -290,7 +311,7 @@ void hilo_lector() {
                 std::lock_guard<std::mutex> l(g_cola_mtx);
                 g_adjuntos[p.id] = Adjunto{std::move(buf), (uint32_t)w,
                                            (uint32_t)h, (size_t)st, audio,
-                                           (uint32_t)rate, (uint32_t)ch};
+                                           (uint32_t)rate, (uint32_t)ch, alfa};
             }
             emit_result(p.id, true, 0, 0, 0);
             continue;
@@ -435,7 +456,7 @@ int modo_imagen(const std::string& hnf, const std::string& familia) {
          "\"image\":{\"default_width\":" + std::to_string(lado) + ",\"default_height\":" + std::to_string(lado) +
          ",\"size_multiple\":" + std::to_string(multiplo) + ",\"max_pixels\":" + std::to_string(kMaxPixeles) +
          ",\"default_steps\":" + std::to_string(pasos) + ",\"steps_fixed\":" + (pasos_fijos ? "true" : "false") +
-         ",\"references\":true}}}");
+         ",\"references\":true,\"alpha\":" + (familia == "qimage21" ? "true" : "false") + "}}}");
 
     std::thread lector(hilo_lector);
     while (!g_cerrar.load()) {
@@ -505,13 +526,27 @@ int modo_imagen(const std::string& hnf, const std::string& familia) {
             emit(json_imagen_error(q.id, "unknown_attachment", "adjunto inexistente, ya consumido o que no es una imagen"));
             continue;
         }
-        // Las referencias sin el relleno de fila (stride) que pueda traer el adjunto.
+        // Las referencias sin el relleno de fila (stride) que pueda traer el adjunto. RGBA8: hex-image
+        // recibe el alfa aparte (su VAE lo lee); FLUX.2 se queda con los tres canales, como el
+        // convert("RGB") de diffusers.
         const auto rgb_de = [](const Adjunto& a) {
+            const uint32_t bpp = a.alfa ? 4 : 3;
             std::vector<uint8_t> rgb(size_t(a.width) * a.height * 3);
             for (uint32_t y = 0; y < a.height; ++y)
-                std::copy_n(a.pixels.data() + size_t(y) * a.stride, size_t(a.width) * 3, rgb.data() + size_t(y) * a.width * 3);
+                for (uint32_t x = 0; x < a.width; ++x)
+                    std::copy_n(a.pixels.data() + size_t(y) * a.stride + size_t(x) * bpp, 3, rgb.data() + (size_t(y) * a.width + x) * 3);
             return rgb;
         };
+        const auto alfa_de = [](const Adjunto& a) {
+            std::vector<uint8_t> alfa;
+            if (!a.alfa) return alfa;
+            alfa.resize(size_t(a.width) * a.height);
+            for (uint32_t y = 0; y < a.height; ++y)
+                for (uint32_t x = 0; x < a.width; ++x) alfa[size_t(y) * a.width + x] = a.pixels[size_t(y) * a.stride + size_t(x) * 4 + 3];
+            return alfa;
+        };
+        // `alpha: true`: la imagen vuelve en RGBA8 (FLUX.2, opaca). Sin él, RGB8 como siempre.
+        const bool con_alfa = q.doc.get("alpha") && q.doc.get("alpha")->boo(false);
 
         {
             std::lock_guard<std::mutex> l(g_cola_mtx);
@@ -525,8 +560,8 @@ int modo_imagen(const std::string& hnf, const std::string& familia) {
         };
         const auto t0 = std::chrono::steady_clock::now();
         std::string error_code, error_msg, cabecera;
-        std::vector<uint8_t> rgb;
-        bool cancelada = false;
+        std::vector<uint8_t> rgb, alfa;
+        bool cancelada = false, transparente = false;
         try {
             uint32_t iw = 0, ih = 0, ip = 0, cargas = 0;
             double enc = 0, ref = 0, den = 0, dec = 0;
@@ -551,17 +586,29 @@ int modo_imagen(const std::string& hnf, const std::string& familia) {
                 r.width = ancho;
                 r.height = alto;
                 r.seed = semilla;
-                for (const Adjunto& a : fotos) r.references.push_back({a.width, a.height, rgb_de(a)});
+                for (const Adjunto& a : fotos) r.references.push_back({a.width, a.height, rgb_de(a), alfa_de(a)});
                 r.progress = progreso;
                 QImage21Image img = p.qimage.generate(*engine, r);
+                transparente = img.transparent;
+                alfa = std::move(img.alpha);
                 iw = img.width; ih = img.height; ip = img.steps; cargas = img.loads;
                 enc = img.encode_ms; ref = img.reference_ms; den = img.denoise_ms; dec = img.decode_ms;
                 desbordado = img.spilled_bytes;
                 rgb = std::move(img.rgb);
             }
+            if (con_alfa) {
+                std::vector<uint8_t> rgba(size_t(iw) * ih * 4);
+                for (size_t i = 0; i < size_t(iw) * ih; ++i) {
+                    std::copy_n(rgb.data() + 3 * i, 3, rgba.data() + 4 * i);
+                    rgba[4 * i + 3] = alfa.empty() ? 255 : alfa[i];
+                }
+                rgb.swap(rgba);
+            }
             const double total = ms_desde(t0);
             cabecera = "{\"type\":\"image_result\",\"request_id\":\"" + json_escape(q.id) + "\",\"width\":" + std::to_string(iw) +
-                       ",\"height\":" + std::to_string(ih) + ",\"kind\":\"rgb8\",\"stride\":" + std::to_string(size_t(iw) * 3) +
+                       ",\"height\":" + std::to_string(ih) + ",\"kind\":\"" + (con_alfa ? "rgba8" : "rgb8") +
+                       "\",\"stride\":" + std::to_string(size_t(iw) * (con_alfa ? 4 : 3)) +
+                       ",\"transparent\":" + (transparente ? "true" : "false") +
                        ",\"bytes\":" + std::to_string(rgb.size()) + ",\"seed\":" + std::to_string(semilla) +
                        ",\"steps\":" + std::to_string(ip) + ",\"references\":" + std::to_string(fotos.size()) +
                        ",\"timings\":{\"encode_ms\":" + std::to_string(enc) + ",\"reference_ms\":" + std::to_string(ref) +
@@ -842,6 +889,8 @@ int main(int argc, char** argv) {
         // no puede cambiar el muestreo.
         std::vector<InferenceSession::ImageAttachment> adjuntos;
         std::vector<std::string> ids_usados;
+        // Los RGBA8 pasan a RGB8 sobre blanco: los adaptadores de visión leen tres bytes por píxel.
+        std::deque<std::vector<uint8_t>> aplanados;
         bool adjunto_malo = false;
         if (const auto* arr = p.doc.get("attachment_ids");
             arr && arr->is_array()) {
@@ -849,6 +898,13 @@ int main(int argc, char** argv) {
             for (const auto& v : *arr->array) {
                 auto it = g_adjuntos.find(v.str());
                 if (it == g_adjuntos.end()) { adjunto_malo = true; break; }
+                if (it->second.alfa) {
+                    const std::vector<uint8_t>& rgb = aplanados.emplace_back(rgb_sobre_blanco(it->second));
+                    adjuntos.push_back({rgb.data(), rgb.size(), it->second.width, it->second.height,
+                                        size_t(it->second.width) * 3, false, 0, 0});
+                    ids_usados.push_back(v.str());
+                    continue;
+                }
                 adjuntos.push_back({it->second.pixels.data(),
                                     it->second.pixels.size(),
                                     it->second.width, it->second.height,

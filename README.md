@@ -59,7 +59,6 @@ safetensors; los convierte [Hector-convert-v10](https://github.com/andres-agv/He
     editar una foto de 1376×592, 3,9 s en la 4070 Ti. Para 8 GB, la variante HQ44
     (4,4 GB): 1024² en 2,1-3,4 s con 7,3 GB libres. Los dos HNF están en
     [hex-community/flux2-klein-4b](https://huggingface.co/hex-community/flux2-klein-4b).
-    Falta la petición en `helios_runtime`.
 - **Generación de imagen de más calidad: Qwen-Image-2.1-Turbo («hex-image»).** Licencia Qwen
   Research (uso no comercial). Texto a imagen y edición a partir de fotos en 8 pasos; escribe
   texto legible en la imagen.
@@ -79,6 +78,21 @@ safetensors; los convierte [Hector-convert-v10](https://github.com/andres-agv/He
   En la 4070 Ti a 1024²: HQ44 (10,6 GB), unos 7 s por imagen; HQ8 (17,5 GB), unos 18 s, porque
   el codificador y el DiT no caben juntos y se turnan. Editar una foto (salida de 1568×672) con
   HQ44, unos 10 s.
+
+  **Transparencia.** El VAE saca RGBA: pidiendo en el prompt un fondo transparente («isolated on a
+  transparent background») el modelo hace recortes limpios, y `qimage21_generate` guarda entonces
+  el PNG en RGBA (una foto normal sale con el alfa entre 252 y 255 y se guarda en RGB). Las
+  referencias pueden traer alfa: como en diffusers, la torre de visión las ve sobre blanco y el VAE
+  lee los cuatro canales, así que editar una imagen transparente la deja transparente.
+
+  **Velocidad.** Perfil a 1024² en la 4070 Ti, HQ44: cada paso del DiT (0,68 s) es en un 62 % GEMM
+  de cuBLAS a unos 135 TFLOPS, el 85 % del máximo en FP16 de la tarjeta; un 21 % la atención flash
+  (unos 62 TFLOPS, el 77 % del máximo con acumulación en FP32); un 6 % descuantizar los pesos HQ44,
+  que va al límite del ancho de banda; y un 11 % las operaciones elemento a elemento. Ganar de
+  verdad pediría GEMM en FP8 (Ada y Blackwell); fusionar lo demás daría en torno a un 5-10 %.
+- **Generación de imagen por `helios_runtime`.** Con un HNF de imagen arranca en modo imagen:
+  petición `image`, fotos de referencia como adjuntos (también RGBA8) y la imagen de vuelta en RGB8,
+  o en RGBA8 con `alpha: true` ([contrato](tools/RUNTIME_PROTOCOL.md)).
 - **Visión.** Gemma 4 con torre (E2B/E4B y 26B). Por `helios_runtime` un turno
   admite varias imágenes y las ya procesadas se reaprovechan del KV (comprobado
   con el E4B); `helios_server` admite una por turno. La torre
@@ -172,7 +186,7 @@ está, CTest las lista como no ejecutadas en vez de darlas por buenas:
 | `HELIOS_TEST_GEMMA4_16H_HNF` | Gemma 4 con 16 cabezas de consulta | `AttentionSplitModelTest` |
 | `HELIOS_TEST_QWEN35_HNF` | Familia Qwen3.5 | `Qwen35SessionTest` |
 | `HELIOS_TEST_FLUX2_HNF` | FLUX.2 [klein] (HQ8 o HQ44) | `Flux2PipelineTest` |
-| `HELIOS_TEST_QIMAGE21_HNF` | Qwen-Image-2.1 en HQ44 (en HQ8, la edición a 1024² no cabe en 12 GB) | `QImage21PipelineTest` |
+| `HELIOS_TEST_QIMAGE21_HNF` | Qwen-Image-2.1 en HQ44 (en HQ8, la edición a 1024² no cabe en 12 GB) | `QImage21PipelineTest`, `RuntimeImageTest` (este con Python 3) |
 | `HELIOS_26B_VISION_HNF`, `HELIOS_26B_VISION_ORACLE` | 26B con visión y su oráculo FP32 | `Gemma4VisionRunner26BTest` |
 
 ```bash

@@ -25,10 +25,11 @@
 
 namespace helios {
 
-// Una foto RGB de 8 bits, fila a fila.
+// Una foto RGB de 8 bits, fila a fila, con su transparencia si la tiene.
 struct QImage21Picture {
     uint32_t width = 0, height = 0;
     std::vector<uint8_t> rgb;
+    std::vector<uint8_t> alpha;   // alto × ancho (255 opaco); vacío: la foto es opaca
 };
 
 struct QImage21Request {
@@ -44,6 +45,8 @@ struct QImage21Request {
 struct QImage21Image {
     uint32_t width = 0, height = 0;
     std::vector<uint8_t> rgb;         // alto × ancho × 3, fila a fila
+    std::vector<uint8_t> alpha;       // alto × ancho, 255 opaco: el cuarto canal del VAE
+    bool transparent = false;         // el alfa dice algo: más de un píxel de cada mil por debajo de 250
     uint32_t prompt_tokens = 0, steps = 0, reference_tokens = 0;
     double encode_ms = 0, reference_ms = 0, denoise_ms = 0, decode_ms = 0, steps_ms = 0;
     uint32_t loads = 0;
@@ -62,8 +65,11 @@ public:
     // El tamaño que da el pipeline a una imagen de este aspecto: el área de la resolución de salida,
     // redondeada a múltiplos de 32 (calculate_dimensions; round de Python, a par).
     static void dimensions(uint32_t resolution, double aspect, uint32_t& width, uint32_t& height);
-    // Una referencia al tamaño que le da el pipeline (Lanczos, como Pillow).
+    // Una referencia al tamaño que le da el pipeline (Lanczos, como Pillow; con alfa, en premultiplicado).
     QImage21Picture prepare_reference(const QImage21Picture& picture) const;
+    // Lo que ve la torre de visión: la foto compuesta sobre blanco, como en diffusers (el VAE, en
+    // cambio, recibe los cuatro canales).
+    static std::vector<uint8_t> over_white(const QImage21Picture& picture);
 
 private:
     void ensure(Engine& engine, BlockID block);

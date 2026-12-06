@@ -7,6 +7,7 @@
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -164,18 +165,78 @@ void QImage21Pipeline::dimensions(uint32_t resolution, double aspect, uint32_t& 
     if (!width || !height) throw std::runtime_error("referencia demasiado alargada");
 }
 
+namespace {
+
+// a·b/255 con el redondeo de Pillow (MULDIV255).
+inline uint8_t mul_div255(uint32_t a, uint32_t b) {
+    const uint32_t t = a * b + 128;
+    return uint8_t(((t >> 8) + t) >> 8);
+}
+
+std::vector<uint8_t> resize_lanczos(const std::vector<uint8_t>& rgb, uint32_t width, uint32_t height, uint32_t to_w, uint32_t to_h) {
+    Gemma4RgbView view;
+    view.data = rgb.data();
+    view.width = width;
+    view.height = height;
+    std::vector<uint8_t> out;
+    if (!resize_rgb_lanczos(view, to_w, to_h, out)) throw std::runtime_error("no puedo redimensionar la referencia");
+    return out;
+}
+
+}  // namespace
+
 QImage21Picture QImage21Pipeline::prepare_reference(const QImage21Picture& picture) const {
-    if (!picture.width || !picture.height || picture.rgb.size() != size_t(picture.width) * picture.height * 3)
+    const size_t pixels = size_t(picture.width) * picture.height;
+    if (!picture.width || !picture.height || picture.rgb.size() != pixels * 3 || (!picture.alpha.empty() && picture.alpha.size() != pixels))
         throw std::runtime_error("foto de referencia vacía o de otro tamaño");
     QImage21Picture out;
     dimensions(uint32_t(config_.get<int64_t>("image_output_resolution", 1024)), double(picture.width) / picture.height, out.width,
                out.height);
-    Gemma4RgbView view;
-    view.data = picture.rgb.data();
-    view.width = picture.width;
-    view.height = picture.height;
-    if (!resize_rgb_lanczos(view, out.width, out.height, out.rgb)) throw std::runtime_error("no puedo redimensionar la referencia");
+    const bool opaque = std::all_of(picture.alpha.begin(), picture.alpha.end(), [](uint8_t a) { return a == 255; });
+    if (opaque || (out.width == picture.width && out.height == picture.height)) {
+        // Pillow devuelve una copia si el tamaño no cambia, y sin alfa no hay nada que premultiplicar.
+        out.rgb = resize_lanczos(picture.rgb, picture.width, picture.height, out.width, out.height);
+        if (!opaque) out.alpha = picture.alpha;
+        return out;
+    }
+    // Pillow redimensiona RGBA en premultiplicado (RGBa): cada canal por su alfa, el mismo filtro a los
+    // cuatro y vuelta, con la división truncada.
+    std::vector<uint8_t> premultiplied(pixels * 3), alpha3(pixels * 3);
+    for (size_t p = 0; p < pixels; ++p) {
+        const uint8_t a = picture.alpha[p];
+        for (int c = 0; c < 3; ++c) {
+            premultiplied[3 * p + c] = mul_div255(picture.rgb[3 * p + c], a);
+            alpha3[3 * p + c] = a;
+        }
+    }
+    const std::vector<uint8_t> color = resize_lanczos(premultiplied, picture.width, picture.height, out.width, out.height);
+    const std::vector<uint8_t> alpha = resize_lanczos(alpha3, picture.width, picture.height, out.width, out.height);
+    const size_t n = size_t(out.width) * out.height;
+    out.rgb.resize(n * 3);
+    out.alpha.resize(n);
+    for (size_t p = 0; p < n; ++p) {
+        const uint32_t a = alpha[3 * p];
+        out.alpha[p] = uint8_t(a);
+        for (int c = 0; c < 3; ++c) {
+            const uint32_t v = color[3 * p + c];
+            out.rgb[3 * p + c] = a == 0 || a == 255 ? uint8_t(v) : uint8_t(std::min<uint32_t>(255, 255 * v / a));
+        }
+    }
     return out;
+}
+
+std::vector<uint8_t> QImage21Pipeline::over_white(const QImage21Picture& picture) {
+    if (picture.alpha.empty()) return picture.rgb;
+    std::vector<uint8_t> rgb(picture.rgb.size());
+    for (size_t p = 0; p < picture.alpha.size(); ++p) {
+        const uint32_t a = picture.alpha[p];
+        for (int c = 0; c < 3; ++c) {
+            // Image.paste con máscara: BLEND de Pillow sobre el blanco.
+            const uint32_t t = picture.rgb[3 * p + c] * a + 255 * (255 - a) + 128;
+            rgb[3 * p + c] = uint8_t(((t >> 8) + t) >> 8);
+        }
+    }
+    return rgb;
 }
 
 QImage21Image QImage21Pipeline::generate(Engine& engine, const QImage21Request& request) {
@@ -229,8 +290,9 @@ QImage21Image QImage21Pipeline::generate(Engine& engine, const QImage21Request& 
             half* base = vision_out + r * per;
             std::vector<half*> stacks;
             for (size_t j = 0; j < vision.deepstack.size(); ++j) stacks.push_back(base + (j + 1) * most);
+            const std::vector<uint8_t> flat = over_white(references[r]);
             Gemma4RgbView view;
-            view.data = references[r].rgb.data();
+            view.data = flat.data();
             view.width = references[r].width;
             view.height = references[r].height;
             Qwen35ImageGrid grid;
@@ -333,7 +395,7 @@ QImage21Image QImage21Pipeline::generate(Engine& engine, const QImage21Request& 
             if (!fits(need)) drop(engine, BLOCK_TEXT_MODEL);
             if (!fits(need)) drop(engine, BLOCK_DIFFUSION);
             require(need, "el VAE con esta foto de referencia");
-            const std::vector<float> packed = vae_.encode(engine, QImage21Vae::from_rgb8(r.rgb, r.height, r.width), r.height, r.width);
+            const std::vector<float> packed = vae_.encode(engine, QImage21Vae::from_rgb8(r.rgb, r.height, r.width, r.alpha), r.height, r.width);
             reference_latents.insert(reference_latents.end(), packed.begin(), packed.end());
         }
         vae_.release_work(engine);
@@ -420,8 +482,11 @@ QImage21Image QImage21Pipeline::generate(Engine& engine, const QImage21Request& 
         tile = std::min<uint32_t>(tile, uint32_t(std::atoi(forced)));
     if (tile < full) out.vae_tile = tile * vae_.scale();
     traza("VAE", vae_.decode_tiled_bytes(out.height, out.width, tile));
-    out.rgb = QImage21Vae::to_rgb8(vae_.decode_tiled(engine, vae_.unpack(latents, out.height, out.width), out.height, out.width, tile),
-                                   out.height, out.width);
+    const std::vector<float> decoded = vae_.decode_tiled(engine, vae_.unpack(latents, out.height, out.width), out.height, out.width, tile);
+    out.rgb = QImage21Vae::to_rgb8(decoded, out.height, out.width);
+    out.alpha = QImage21Vae::to_alpha8(decoded, out.height, out.width);
+    // Una imagen opaca sale con el alfa entre 252 y 255; se pide algo más que ruido suelto.
+    out.transparent = size_t(std::count_if(out.alpha.begin(), out.alpha.end(), [](uint8_t a) { return a < 250; })) * 1000 > out.alpha.size();
     engine.sync();
     out.spilled_bytes = spill.check();
     vae_.release_work(engine);
