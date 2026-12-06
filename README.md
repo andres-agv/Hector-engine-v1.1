@@ -127,6 +127,10 @@ Para repartirlo en Windows van junto al ejecutable `cublas64_13.dll` y
 solo necesita un driver de NVIDIA que admita CUDA 13. Compilado y probado así en
 una RTX 5070; en las series 2000, 3000 y 4000 está sin probar.
 
+`tools/package_engine_windows.py` reúne esos ficheros y escribe el manifiesto que
+Hex usa para descargar el motor. Hex solo ve las releases de GitHub, no los
+commits: los pasos para publicar una versión están en `CLAUDE.md`.
+
 ## Pruebas
 
 ```bash

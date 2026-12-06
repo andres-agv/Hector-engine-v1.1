@@ -55,6 +55,37 @@ ctest --test-dir build --output-on-failure -j 1
   desaparecería del todo.
 - Binario para varias series de RTX: `-DHELIOS_CUDA_ARCHITECTURES="75;86;89;120"`.
 
+## Publicar una versión del motor para Hex
+
+Hex no mira los commits: descarga `engine-windows-x64.json` de la **última
+release** de este repositorio (`releases/latest`) e instala el motor si su
+versión es más nueva que la que tiene. Un cambio en `main` no llega a nadie hasta
+que se publica una release; pasó el 2026-12-06 con el commit que quitó la K de
+los formatos HQS.
+
+1. Fusiona en `main` lo que va a salir y súbelo. La release sale de un commit
+   publicado; el script se niega si hay cambios sin commit.
+2. Compila `helios_runtime` en Release para las cuatro series, en una carpeta
+   aparte (un worktree en ese commit sirve):
+   `cmake -S . -B build-rel -G Ninja -DCMAKE_BUILD_TYPE=Release "-DHELIOS_CUDA_ARCHITECTURES=75;86;89;120"`
+   y `cmake --build build-rel --target helios_runtime` (unos 10 minutos).
+3. Pruébalo con un modelo real antes de publicar: que cargue con `--ctx auto` y
+   responda a un turno de texto y a uno con imagen.
+4. Empaqueta: `python tools/package_engine_windows.py build-rel <salida> <versión>`.
+   La versión es la fecha con puntos (`2026.12.06`); si ese día ya hay una, se
+   añade un número (`2026.12.06.1`). Hex compara por números, así que la nueva
+   tiene que ser mayor que todas las anteriores.
+5. Publica con la etiqueta `engine-<versión>`, como release normal marcada como
+   la última (no prerelease), con todos los ficheros de `<salida>`:
+   `gh release create engine-<versión> --target <commit completo> --title "Héctor engine <versión> (Windows x64)" --notes-file <notas> --latest <salida>/*`.
+   Las notas llevan una parte en inglés y otra en español.
+6. Comprueba que `https://github.com/andres-agv/Hector-engine-v1.1/releases/latest/download/engine-windows-x64.json`
+   ya da la versión nueva: GitHub tarda unos minutos en mover `latest`. En Hex,
+   Ajustes › Motor y modelo la ofrece entonces.
+
+Si cambia el protocolo de `helios_runtime` (`ready.protocol`), sube también
+`PROTOCOL` en el script: Hex no carga un motor de otro protocolo.
+
 ## Estructura
 
 - `src/`, `kernels/`: el motor. `src/inference_session.*` es la ruta única de
