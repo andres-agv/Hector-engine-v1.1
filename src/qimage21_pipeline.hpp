@@ -1,0 +1,74 @@
+// Generación de imagen con Qwen-Image-2.1 (hex-image) de principio a fin: prompt → codificador →
+// DiT (Euler de flujo con los sigmas fijos del HNF) → VAE → RGB. Es lo que hace QwenImage21Pipeline
+// de diffusers para texto a imagen y para editar a partir de fotos de referencia: cada foto pasa
+// por la torre de visión (dentro del prompt) y por el codificador del VAE (dentro del prefijo del DiT).
+//
+// Memoria: los pesos se quedan cargados si caben. Si no, se turnan: el contexto del prompt se copia
+// aparte y el codificador se suelta antes de subir el DiT; antes del VAE se sueltan los búferes del
+// DiT y, si aún falta, el DiT. Los búferes del DiT se rehacen en cada imagen (su prefijo depende
+// del prompt).
+#pragma once
+
+#include "engine.hpp"
+#include "hnf_loader.hpp"
+#include "qimage21_dit.hpp"
+#include "qimage21_text_encoder.hpp"
+#include "qimage21_vae.hpp"
+
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace helios {
+
+// Una foto RGB de 8 bits, fila a fila.
+struct QImage21Picture {
+    uint32_t width = 0, height = 0;
+    std::vector<uint8_t> rgb;
+};
+
+struct QImage21Request {
+    std::string prompt;
+    // 0: la resolución de salida (1024² de área) con el aspecto de la última referencia, o
+    // cuadrada sin referencias; se redondean a múltiplos de 32.
+    uint32_t width = 0, height = 0;
+    uint64_t seed = 0;
+    std::vector<QImage21Picture> references;   // fotos de referencia (editar); vacío: texto a imagen
+};
+
+struct QImage21Image {
+    uint32_t width = 0, height = 0;
+    std::vector<uint8_t> rgb;         // alto × ancho × 3, fila a fila
+    uint32_t prompt_tokens = 0, steps = 0, reference_tokens = 0;
+    double encode_ms = 0, reference_ms = 0, denoise_ms = 0, decode_ms = 0, steps_ms = 0;
+    uint32_t loads = 0;
+};
+
+class QImage21Pipeline {
+public:
+    void open(Engine& engine, const std::string& path);
+    QImage21Image generate(Engine& engine, const QImage21Request& request);
+    // El prompt con la plantilla del HNF: de texto a imagen, o de edición con `images` fotos.
+    std::string templated(const std::string& prompt, size_t images = 0) const;
+    // El tamaño que da el pipeline a una imagen de este aspecto: el área de la resolución de salida,
+    // redondeada a múltiplos de 32 (calculate_dimensions; round de Python, a par).
+    static void dimensions(uint32_t resolution, double aspect, uint32_t& width, uint32_t& height);
+    // Una referencia al tamaño que le da el pipeline (Lanczos, como Pillow).
+    QImage21Picture prepare_reference(const QImage21Picture& picture) const;
+
+private:
+    void ensure(Engine& engine, BlockID block);
+    void drop(Engine& engine, BlockID block);
+    void release_dit(Engine& engine);
+
+    HnfLoader loader_;
+    ModelConfig config_;
+    QImage21TextEncoder encoder_;
+    QImage21Dit dit_;
+    QImage21Vae vae_;
+    bool vae_ready_ = false;
+    uint32_t loads_ = 0;
+    std::vector<uint32_t> dit_shape_;   // prefijo, alto y ancho con los que está preparado el DiT
+};
+
+}  // namespace helios

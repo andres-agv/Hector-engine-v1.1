@@ -189,6 +189,18 @@ ArchDescriptor GraphBuilder::detect_architecture(
         }
     }
     arch.rope_axes3 = config.get<std::string>("vision_family", "") == "qwen3_5";
+    // Qwen-Image-2.1: el texto de su Qwen3-VL, con RoPE 3D intercalado por secciones (t, h, w).
+    if (config.get<std::string>("image_family", "") == "qimage21") {
+        const std::string sections = config.get<std::string>("text_mrope_section", "");
+        const size_t first = sections.find(','), second = sections.find(',', first + 1);
+        if (first == std::string::npos || second == std::string::npos)
+            throw std::runtime_error("el HNF de Qwen-Image-2.1 no trae text_mrope_section");
+        const uint32_t h = uint32_t(std::stod(sections.substr(first + 1, second - first - 1)));
+        const uint32_t w = uint32_t(std::stod(sections.substr(second + 1)));
+        if (h != w) throw std::runtime_error("text_mrope_section con alto y ancho distintos: no se conoce");
+        arch.rope_axes3 = true;
+        arch.rope_axes3_limit = 3 * h;
+    }
     arch.moe_experts = (uint32_t)config.get<int64_t>("moe_experts", 0);
     if (arch.has_moe()) {
         arch.moe_top_k = (uint32_t)config.get<int64_t>("moe_top_k", 0);
@@ -1665,7 +1677,7 @@ void GraphBuilder::build_attention_block(
         c.set("partial_rotary", arch.partial_rotary_factor);
         c.set("rope_scaling_factor", arch.rope_scaling_factor);
         if (device_pos) c.set("device_pos", (uint32_t)1);
-        if (arch.rope_axes3) c.set("axes3", (uint32_t)1);
+        if (arch.rope_axes3) c.set("axes3", (uint32_t)1).set("axes3_limit", arch.rope_axes3_limit);
     }
     // 2b. QK-norm sin RoPE (poco común): RMSNorm por-head separada
     else if (arch.use_qk_norm) {

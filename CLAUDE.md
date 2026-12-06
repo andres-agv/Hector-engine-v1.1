@@ -34,8 +34,9 @@ ctest --test-dir build --output-on-failure -j 1
   de modelo (`Gemma4VisionRunner26BTest`, `AttentionSplitModelTest`,
   `Qwen35SessionTest`). Sin `HELIOS_TEST_GEMMA4_HNF` se saltan seis más. Esa cuenta
   es de antes de FLUX.2, que añadió `Flux2KernelsTest` y `Flux2PipelineTest` (esta
-  pide `HELIOS_TEST_FLUX2_HNF`); en Linux son 53, 51 pasan y 2 se saltan. Sin
-  repasar aún en Windows.
+  pide `HELIOS_TEST_FLUX2_HNF`), y de Qwen-Image (`QImage21PipelineTest`, con
+  `HELIOS_TEST_QIMAGE21_HNF`): en Linux son 54, 52 pasan y 2 se saltan. Sin repasar
+  aún en Windows.
 - Las pruebas con pesos reales cargan un modelo en la GPU: para antes cualquier
   `helios_server` que esté corriendo (con 8 GB no caben dos).
 - Una prueba que no está en CTest se queda atrás sin que nadie lo note: las que
@@ -309,6 +310,88 @@ Si cambia el protocolo de `helios_runtime` (`ready.protocol`), sube también
   Pendiente: petición en `helios_runtime` (la lleva la instancia de Hex) y PNG comprimido (ahora
   sin comprimir). Checkpoint en `~/Documentos/modelos/FLUX.2-klein-4B`; plan en
   `informes/PLAN_FLUX2_KLEIN_2026-12-06.md` (no se publica).
+- **Qwen-Image-2.1-Turbo como «hex-image», en curso** (empezado el 2026-12-06). El modelo más capaz
+  para el ecosistema, decidido con el usuario aunque su licencia es la Qwen Research License (solo
+  investigación o evaluación, sin uso comercial).
+  - **Al redistribuir:** licencia, aviso de cambios y el NOTICE que pide, y nunca «Qwen» como nombre
+    principal (por eso «hex-image»). Hex no cobra; si algún día cobrara, este modelo no valdría.
+  - **Checkpoint y referencia:**
+    - checkpoint en `Nuevo vol/Qwen-Image-2.1-Turbo`;
+    - referencia en `tools/qimage/qimage21_ref.py`: pesos bf16 y cálculo FP32 capa a capa con
+      ganchos; pide torchvision en el entorno;
+    - volcados en `~/Documentos/ref_qimage/`.
+  - **Conversor (`src/qimage21.rs`, §19 de `docs/HNFV10.md`):**
+    - el texto del Qwen3-VL (36 capas sin norma final), la torre de visión con nombres de Qwen3.5 y
+      deepstack, el DiT y el VAE;
+    - las plantillas del prompt van en crudo en propiedades.
+  - **Motor:**
+    - codificador: `src/qimage21_text_encoder.*`;
+    - DiT: `src/qimage21_dit.*`;
+    - VAE: `src/qimage21_vae.*`;
+    - pipeline: `src/qimage21_pipeline.*`;
+    - herramientas: `qimage21_generate` y `qimage21_dump` (modos texto/dit/vae).
+  - **Medido a 512² contra la referencia, en HQ8:**
+    - ids iguales;
+    - codificador: 0,5 % tras la capa 0 y 3 % al final; crece por capas, es cuantización acumulada
+      con el residuo en FP16;
+    - DiT: 0,08-4 % por bloque y 2,4 % en los latentes finales;
+    - VAE: 75 dB;
+    - DiT y VAE juntos: 40,6 dB.
+
+    Las piezas de FP16 (codificador 16,6 GB, DiT 14,2) no caben en 12 GB: se compara en HQ8.
+  - **El DiT:**
+    - el prefijo (el texto, con la modulación de t = 0) pasa una vez por los 32 bloques y guarda su
+      K/V por bloque;
+    - cada paso solo corre la imagen, con la atención flash sin máscara sobre [prefijo | imagen];
+    - los sigmas son los 8 fijos del HNF: el programador del checkpoint no los desplaza.
+  - **El VAE:**
+    - es 2D: con un cuadro, las convoluciones temporales no corren y el DupUp se queda con la última
+      copia temporal;
+    - la norma RMS por píxel va dentro del im2col (`VaeConvNorm::pixel_scale`);
+    - la atención del bloque medio (1152 canales) va en FP32 con cuBLAS;
+    - arena con asignador de primer hueco y pasada en seco.
+  - **Variantes:**
+
+    | Variante | Escalones | Tamaño | 1024² en la 4070 Ti |
+    |---|---|---|---|
+    | HQ8 | `todo=hq8` | 17,5 GB | ~18 s: codificador y DiT se turnan |
+    | HQ44 | `todo=hq8,text=hq44,dit=hq44` | 10,6 GB | ~7 s, pasos 5,3 s |
+
+    A ojo, las dos dan la misma calidad. Por eso en `hex-community/hex-image` solo se publica la
+    HQ44 (decidido con el usuario el 2026-12-06, para ahorrar espacio; la HQ8 se borró del repo).
+  - **Edición (etapa B, hecha el mismo día):**
+    - la torre es la de Qwen3.5 (`Qwen35VisionRunner`) con deepstack: tras las capas 8, 16 y 24,
+      su fusionador (norma tras juntar 2×2) da una salida que el codificador suma a los puestos de
+      la imagen tras sus capas 0, 1 y 2;
+    - `Qwen35VisionConfig::read` lee también las claves de hex-image (el HNF ya publicado usa las
+      suyas), con un tope de parches de 1,25 × (resolución / 16)² para no reducir lo que diffusers
+      no reduce;
+    - el RoPE 3D del codificador usa `axes3_limit`: en Qwen3-VL, las frecuencias desde 3 × la sección
+      de alto (60 de 64) son del eje temporal; Qwen3.5 las repartía todas por turnos;
+    - el DiT recibe el prefijo en tramos (`QImage21Segment`): texto causal y cada foto como bloque
+      bidireccional, con atención tramo a tramo; cada puesto de la torre son 2×2 latentes;
+    - el codificador del VAE suma el AvgDown3D, que promedia también el cuadro de ceros con que se
+      rellena el tiempo;
+    - las referencias van a la resolución de salida con su aspecto (`calculate_dimensions`, round de
+      Python) con Lanczos, y la salida toma por defecto el tamaño de la última. Con otro tamaño de
+      salida, el modelo recompone la escena: no es un fallo.
+  - **Medido en la edición (E30 a 512, HQ8):**
+    - ids iguales;
+    - torre: 3 % en la salida y 0,4-1,5 % en el deepstack;
+    - texto del codificador: 3 %;
+    - codificador del VAE: 0,05 %;
+    - DiT con la foto: 2 % en los latentes;
+    - imagen: 37 dB.
+  - **`QImage21PipelineTest`:** en CTest, con `HELIOS_TEST_QIMAGE21_HNF` apuntando a la HQ44; texto
+    a imagen y una edición a blanco y negro. Con la HQ8, la edición a 1024² no cabe en 12 GB: el DiT
+    (7,6 GB) más sus búferes con la foto (unos 5 GB, sobre todo la caché K/V del prefijo) dan un error
+    de memoria limpio. Que funcione aunque no quepa es el reparto VRAM/RAM que lleva la sesión del
+    portátil.
+  - **Pendiente:**
+    - perfilar el DiT a 1024² (0,66 s por paso en HQ44);
+    - varias referencias, escrito pero sin probar.
+
+  Plan en `informes/PLAN_QWEN_IMAGE21_2026-12-06.md` (no se publica).
 - **El servidor no lleva herramientas**: se quitaron las de búsqueda web
   (2026-12-04), que iban escritas a mano solo para Gemma 4. Declarar y ejecutar
   herramientas es cosa del cliente (Hexos). No volver a meterlas en

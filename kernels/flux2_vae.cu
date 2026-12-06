@@ -64,15 +64,30 @@ __global__ void group_apply_kernel(const float* __restrict__ x, float* __restric
     }
 }
 
-// GroupNorm como afín por canal: y = x·a + b, con a = γ/σ y b = β − μ·γ/σ (en FP32).
+// GroupNorm como afín por canal: y = x·a + b, con a = γ/σ y b = β − μ·γ/σ (en FP32). Sin
+// estadísticas (la norma RMS por píxel, que va aparte en un factor por píxel), a = γ y b = β o 0.
 __global__ void norm_affine_kernel(const double* __restrict__ stats, const half* __restrict__ gamma, const half* __restrict__ beta,
                                    int channels, int channels_per_group, float* __restrict__ affine) {
     const int c = blockIdx.x * blockDim.x + threadIdx.x;
     if (c >= channels) return;
+    if (!stats) {
+        affine[2 * c] = __half2float(gamma[c]);
+        affine[2 * c + 1] = beta ? __half2float(beta[c]) : 0.0f;
+        return;
+    }
     const int g = c / channels_per_group;
     const double a = stats[2 * g + 1] * double(__half2float(gamma[c]));
     affine[2 * c] = float(a);
     affine[2 * c + 1] = float(double(__half2float(beta[c])) - stats[2 * g] * a);
+}
+
+// Norma RMS de cada píxel sobre los canales (F.normalize · √C): scale[p] = √C / max(‖x[:, p]‖, 1e-12).
+__global__ void rms_scale_kernel(const float* __restrict__ x, int channels, size_t hw, float* __restrict__ scale) {
+    for (size_t p = blockIdx.x * size_t(blockDim.x) + threadIdx.x; p < hw; p += size_t(gridDim.x) * blockDim.x) {
+        float sum = 0.0f;
+        for (int c = 0; c < channels; ++c) { const float v = x[size_t(c) * hw + p]; sum += v * v; }
+        scale[p] = sqrtf(float(channels)) / fmaxf(sqrtf(sum), 1e-12f);
+    }
 }
 
 // col[(c·9 + ky·3 + kx), p] para los píxeles p de la franja, salida de H×W; cada bloque, una fila
@@ -84,7 +99,7 @@ __global__ void norm_affine_kernel(const double* __restrict__ stats, const half*
 // FP16 (valores normalizados: el mismo redondeo que TF32).
 template <bool NORM, typename T>
 __global__ void im2col_kernel(const float* __restrict__ x, T* __restrict__ col, int H, int W, int mode, size_t p0, size_t band,
-                              const float* __restrict__ affine, bool silu) {
+                              const float* __restrict__ affine, bool silu, const float* __restrict__ pixel_scale) {
     const int row = blockIdx.y, k = row % 9, c = row / 9;
     const int in_h = mode == 1 ? H / 2 : mode == 2 ? H * 2 : H, in_w = mode == 1 ? W / 2 : mode == 2 ? W * 2 : W;
     const float* plane = x + size_t(c) * in_h * in_w;
@@ -108,6 +123,7 @@ __global__ void im2col_kernel(const float* __restrict__ x, T* __restrict__ col, 
         if (inside) {
             v = plane[size_t(sy) * in_w + sx];
             if (NORM) {
+                if (pixel_scale) v *= pixel_scale[size_t(sy) * in_w + sx];
                 v = v * a + b;
                 if (silu) v = v / (1.0f + __expf(-v));
             }
@@ -165,7 +181,116 @@ void gemm(cudaStream_t stream, int m, int n, int k, const T* a, int lda, const T
         throw std::runtime_error("VAE FLUX.2: cublasGemmEx");
 }
 
+// out[c, Y, X] += in[k / repeats, Y/2, X/2] con k = ((c·ft + ft − 1)·2 + Y%2)·2 + X%2: el DupUp3D del
+// decodificador de Qwen-Image-2.1 en el primer cuadro (de las ft copias temporales, la última).
+__global__ void dup_up_add_kernel(const float* __restrict__ in, float* __restrict__ out, int out_channels, int H, int W, int ft,
+                                  int repeats) {
+    const size_t hw = size_t(H) * W, count = size_t(out_channels) * hw;
+    const size_t in_hw = size_t(H / 2) * (W / 2);
+    for (size_t i = blockIdx.x * size_t(blockDim.x) + threadIdx.x; i < count; i += size_t(gridDim.x) * blockDim.x) {
+        const int c = int(i / hw);
+        const int p = int(i % hw), y = p / W, x = p % W;
+        const int k = ((c * ft + ft - 1) * 2 + (y & 1)) * 2 + (x & 1);
+        out[i] += in[size_t(k / repeats) * in_hw + size_t(y / 2) * (W / 2) + x / 2];
+    }
+}
+
+// out[o, Y, X] += media de los `group` valores k ∈ [o·group, (o+1)·group), con k = ((c·ft + t)·fs + dy)·fs
+// + dx sobre la entrada [Cin, H·fs, W·fs]: el AvgDown3D del codificador de Qwen-Image-2.1 en el primer
+// cuadro. Con ft = 2, la copia temporal t = 0 es el cuadro de ceros con que se rellena.
+__global__ void avg_down_add_kernel(const float* __restrict__ in, float* __restrict__ out, int out_channels, int H, int W, int ft,
+                                    int fs, int group) {
+    const size_t hw = size_t(H) * W, count = size_t(out_channels) * hw;
+    const int in_h = H * fs, in_w = W * fs;
+    for (size_t i = blockIdx.x * size_t(blockDim.x) + threadIdx.x; i < count; i += size_t(gridDim.x) * blockDim.x) {
+        const int o = int(i / hw);
+        const int p = int(i % hw), y = p / W, x = p % W;
+        float sum = 0.0f;
+        for (int g = 0; g < group; ++g) {
+            int k = o * group + g;
+            const int dx = k % fs; k /= fs;
+            const int dy = k % fs; k /= fs;
+            const int t = k % ft, c = k / ft;
+            if (ft == 2 && t == 0) continue;   // el cuadro de relleno
+            sum += in[(size_t(c) * in_h + y * fs + dy) * in_w + x * fs + dx];
+        }
+        out[i] += sum / float(group);
+    }
+}
+
+// Softmax de cada columna de [n, columnas] en orden de columnas (una columna por bloque, contigua).
+__global__ void softmax_columns_kernel(float* __restrict__ s, int n) {
+    float* col = s + size_t(blockIdx.x) * n;
+    __shared__ float shared[32];
+    float top = -INFINITY;
+    for (int i = threadIdx.x; i < n; i += blockDim.x) top = fmaxf(top, col[i]);
+    for (int o = 16; o > 0; o >>= 1) top = fmaxf(top, __shfl_xor_sync(0xffffffff, top, o));
+    if (threadIdx.x % 32 == 0) shared[threadIdx.x / 32] = top;
+    __syncthreads();
+    top = -INFINITY;
+    for (int w = 0; w < int(blockDim.x / 32); ++w) top = fmaxf(top, shared[w]);
+    __syncthreads();
+    float sum = 0.0f;
+    for (int i = threadIdx.x; i < n; i += blockDim.x) { const float e = __expf(col[i] - top); col[i] = e; sum += e; }
+    for (int o = 16; o > 0; o >>= 1) sum += __shfl_xor_sync(0xffffffff, sum, o);
+    if (threadIdx.x % 32 == 0) shared[threadIdx.x / 32] = sum;
+    __syncthreads();
+    sum = 0.0f;
+    for (int w = 0; w < int(blockDim.x / 32); ++w) sum += shared[w];
+    const float inv = 1.0f / sum;
+    for (int i = threadIdx.x; i < n; i += blockDim.x) col[i] *= inv;
+}
+
+__global__ void rms_apply_kernel(const float* __restrict__ x, const float* __restrict__ scale, const half* __restrict__ gamma,
+                                 float* __restrict__ out, size_t hw, size_t count) {
+    for (size_t i = blockIdx.x * size_t(blockDim.x) + threadIdx.x; i < count; i += size_t(gridDim.x) * blockDim.x)
+        out[i] = x[i] * scale[i % hw] * __half2float(gamma[i / hw]);
+}
+
 }  // namespace
+
+void launch_vae_rms_apply(const float* x, const float* scale, const half* gamma, float* out, int channels, size_t hw,
+                          cudaStream_t stream) {
+    const size_t count = size_t(channels) * hw;
+    rms_apply_kernel<<<grid_for(count), kThreads, 0, stream>>>(x, scale, gamma, out, hw, count);
+}
+
+void launch_vae_rms_scale(const float* x, int channels, size_t hw, float* scale, cudaStream_t stream) {
+    rms_scale_kernel<<<grid_for(hw), kThreads, 0, stream>>>(x, channels, hw, scale);
+}
+
+void launch_vae_dup_up_add(const float* in, float* out, int in_channels, int out_channels, int H, int W, int ft, cudaStream_t stream) {
+    const int factor = ft * 4;
+    if ((out_channels * factor) % in_channels != 0) throw std::runtime_error("VAE: DupUp con canales que no encajan");
+    const size_t count = size_t(out_channels) * H * W;
+    dup_up_add_kernel<<<grid_for(count), kThreads, 0, stream>>>(in, out, out_channels, H, W, ft, out_channels * factor / in_channels);
+}
+
+void launch_vae_avg_down_add(const float* in, float* out, int in_channels, int out_channels, int H, int W, int ft, int fs,
+                             cudaStream_t stream) {
+    const int factor = ft * fs * fs;
+    if ((in_channels * factor) % out_channels != 0) throw std::runtime_error("VAE: AvgDown con canales que no encajan");
+    const size_t count = size_t(out_channels) * H * W;
+    avg_down_add_kernel<<<grid_for(count), kThreads, 0, stream>>>(in, out, out_channels, H, W, ft, fs,
+                                                                  in_channels * factor / out_channels);
+}
+
+void launch_vae_attention_f32(const float* q, const float* k, const float* v, float* out, int tokens, int dim, float* scores,
+                              cudaStream_t stream) {
+    cublasHandle_t handle = cublas_handle_for_stream(stream);
+    const float scale = 1.0f / sqrtf(float(dim)), one = 1.0f, zero = 0.0f;
+    // q, k, v y out son [dim, tokens] (planos por canal): en columnas, matrices tokens × dim.
+    // S' (tokens_k × tokens_q) = K · Qᵀ, cada columna las claves de una consulta.
+    if (!handle || cublasGemmEx(handle, CUBLAS_OP_N, CUBLAS_OP_T, tokens, tokens, dim, &scale, k, CUDA_R_32F, tokens, q, CUDA_R_32F,
+                                tokens, &zero, scores, CUDA_R_32F, tokens, CUBLAS_COMPUTE_32F_FAST_TF32, CUBLAS_GEMM_DEFAULT) !=
+                       CUBLAS_STATUS_SUCCESS)
+        throw std::runtime_error("VAE: atención, puntuaciones");
+    softmax_columns_kernel<<<tokens, 256, 0, stream>>>(scores, tokens);
+    // O (tokens × dim) = S'ᵀ · V.
+    if (cublasGemmEx(handle, CUBLAS_OP_T, CUBLAS_OP_N, tokens, dim, tokens, &one, scores, CUDA_R_32F, tokens, v, CUDA_R_32F, tokens,
+                     &zero, out, CUDA_R_32F, tokens, CUBLAS_COMPUTE_32F_FAST_TF32, CUBLAS_GEMM_DEFAULT) != CUBLAS_STATUS_SUCCESS)
+        throw std::runtime_error("VAE: atención, salida");
+}
 
 const double* launch_vae_group_stats(const float* x, int channels, size_t hw, int groups, float eps, double* partial, int chunks,
                                      cudaStream_t stream) {
@@ -209,11 +334,12 @@ void launch_vae_conv(const float* x, const half* weight, const half* bias, float
             const dim3 grid(unsigned(std::min<size_t>((n + kThreads - 1) / kThreads, 64)), unsigned(K));
             if (norm) {
                 half* col = static_cast<half*>(workspace);
-                im2col_kernel<true, half><<<grid, kThreads, 0, stream>>>(x, col, H, W, mode, p0, n, norm->affine, norm->silu);
+                im2col_kernel<true, half><<<grid, kThreads, 0, stream>>>(x, col, H, W, mode, p0, n, norm->affine, norm->silu,
+                                                                        norm->pixel_scale);
                 gemm<half>(stream, int(n), out_channels, int(K), col, int(n), weight, int(K), out + p0, int(pixels), accumulate);
             } else {
                 float* col = static_cast<float*>(workspace);
-                im2col_kernel<false, float><<<grid, kThreads, 0, stream>>>(x, col, H, W, mode, p0, n, nullptr, false);
+                im2col_kernel<false, float><<<grid, kThreads, 0, stream>>>(x, col, H, W, mode, p0, n, nullptr, false, nullptr);
                 gemm<float>(stream, int(n), out_channels, int(K), col, int(n), weight32, int(K), out + p0, int(pixels), accumulate);
             }
         }

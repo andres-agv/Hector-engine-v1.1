@@ -1073,6 +1073,7 @@ void register_attention_kernels(Engine& engine) {
                 }
                 positions3 = static_cast<const int32_t*>(table->ptr);
             }
+            const int axes3_limit = int(cmd.get<uint32_t>("axes3_limit", 1u << 30));
 
             // Variante fusionada: si el comando trae v/k_cache/v_cache como
             // entradas extra, esta op escribe tambien el cache y el grafo se
@@ -1091,19 +1092,19 @@ void register_attention_kernels(Engine& engine) {
                     1, seq_len, H, KVH, HD, rotary_dim,
                     offset, dev_pos ? engine.device_cache_pos() : nullptr,
                     (int)cmd.get<uint32_t>("max_seq_len", 4096),
-                    eps, theta, scaling_factor, ctx.stream, positions3);
+                    eps, theta, scaling_factor, ctx.stream, positions3, axes3_limit);
             } else if (dev_pos) {
                 launch_qk_norm_rope_fp16_dp(
                     as_fp16(q), as_fp16(k), as_fp16_const(qw), as_fp16_const(kw),
                     1, seq_len, H, KVH, HD, rotary_dim,
                     engine.device_cache_pos(), eps, theta, scaling_factor,
-                    ctx.stream, positions3);
+                    ctx.stream, positions3, axes3_limit);
             } else {
                 launch_qk_norm_rope_fp16(
                     as_fp16(q), as_fp16(k), as_fp16_const(qw), as_fp16_const(kw),
                     1, seq_len, H, KVH, HD, rotary_dim,
                     offset, eps, theta, scaling_factor,
-                    ctx.stream, positions3);
+                    ctx.stream, positions3, axes3_limit);
             }
         });
     }
@@ -1458,7 +1459,8 @@ void register_flux2_kernels(Engine& engine) {
         need({x, mod, out}, "FLUX2_LN_MOD");
         const int width = int(cmd.get<uint32_t>("width", 0));
         const half* m = as_fp16_const(mod);
-        launch_flux2_ln_mod(f32(x), m + size_t(cmd.get<uint32_t>("shift_at", 0)) * width,
+        // "no_shift": solo escala (la norma de Qwen-Image-2.1).
+        launch_flux2_ln_mod(f32(x), cmd.get<uint32_t>("no_shift", 0) ? nullptr : m + size_t(cmd.get<uint32_t>("shift_at", 0)) * width,
                             m + size_t(cmd.get<uint32_t>("scale_at", 0)) * width, as_fp16(out), int(x->numel() / width), width,
                             cmd.get<float>("eps", 1e-6f), ctx.stream);
     });
@@ -1467,7 +1469,7 @@ void register_flux2_kernels(Engine& engine) {
         need({mod, y, h}, "FLUX2_GATED_ADD");
         const int width = int(cmd.get<uint32_t>("width", 0));
         launch_flux2_gated_add(f32(h), as_fp16_const(mod) + size_t(cmd.get<uint32_t>("gate_at", 0)) * width, as_fp16_const(y),
-                               int(h->numel() / width), width, ctx.stream);
+                               int(h->numel() / width), width, ctx.stream, cmd.get<uint32_t>("tanh", 0) != 0);
     });
     engine.register_kernel(id("flux2_to_f32"), [f32, need](ExecContext& ctx, const Command&) {
         TensorInfo* in = ctx.in(0); TensorInfo* out = ctx.output;

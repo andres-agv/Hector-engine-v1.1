@@ -137,6 +137,10 @@ set(ENGINE_SOURCES
     src/flux2_dit.cpp
     src/flux2_vae.cpp
     src/flux2_pipeline.cpp
+    src/qimage21_text_encoder.cpp
+    src/qimage21_dit.cpp
+    src/qimage21_vae.cpp
+    src/qimage21_pipeline.cpp
     src/png_write.cpp
     src/sampler.cpp
     src/htf_tokenizer.cpp
@@ -355,6 +359,10 @@ add_executable(flux2_dump tools/flux2/flux2_dump.cu tools/stb_image_impl.cpp)
 target_link_libraries(flux2_dump PRIVATE helios-engine)
 add_executable(flux2_generate tools/flux2/flux2_generate.cu tools/stb_image_impl.cpp)
 target_link_libraries(flux2_generate PRIVATE helios-engine)
+add_executable(qimage21_dump tools/qimage/qimage21_dump.cu)
+target_link_libraries(qimage21_dump PRIVATE helios-engine)
+add_executable(qimage21_generate tools/qimage/qimage21_generate.cu tools/stb_image_impl.cpp)
+target_link_libraries(qimage21_generate PRIVATE helios-engine)
 
 # Cola MoE de una capa real contra el oraculo FP32. Necesita references/ y no es
 # un add_test porque esos datos no viven en el repositorio.
@@ -640,6 +648,9 @@ set(HELIOS_TEST_GEMMA4_16H_HNF "" CACHE FILEPATH
     "HNF de Gemma 4 con 16 cabezas de consulta para AttentionSplitModelTest")
 set(HELIOS_TEST_QWEN35_HNF "" CACHE FILEPATH "HNF de la familia Qwen3.5 para Qwen35SessionTest")
 set(HELIOS_TEST_FLUX2_HNF "" CACHE FILEPATH "HNF de FLUX.2 [klein] para Flux2PipelineTest")
+set(HELIOS_TEST_QIMAGE21_HNF "" CACHE FILEPATH "HNF de Qwen-Image-2.1 (hex-image) para QImage21PipelineTest")
+add_executable(test_qimage21_pipeline tests/test_qimage21_pipeline.cpp)
+target_link_libraries(test_qimage21_pipeline PRIVATE helios-engine)
 add_executable(test_flux2_pipeline tests/test_flux2_pipeline.cpp)
 target_link_libraries(test_flux2_pipeline PRIVATE helios-engine)
 function(helios_model_test name target model)
@@ -656,6 +667,7 @@ helios_model_test(Qwen35SessionTest test_qwen35_session "${HELIOS_TEST_QWEN35_HN
 helios_model_test(SessionIsolationTest sesiones_test "${HELIOS_TEST_GEMMA4_HNF}")
 helios_model_test(HostRamModelTest test_host_ram "${HELIOS_TEST_GEMMA4_HNF}")
 helios_model_test(Flux2PipelineTest test_flux2_pipeline "${HELIOS_TEST_FLUX2_HNF}")
+helios_model_test(QImage21PipelineTest test_qimage21_pipeline "${HELIOS_TEST_QIMAGE21_HNF}")
 
 # ============================================================================
 # Info

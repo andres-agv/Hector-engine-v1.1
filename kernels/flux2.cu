@@ -43,13 +43,17 @@ __global__ void ln_mod_kernel(const float* __restrict__ x, const half* __restric
     const float rstd = rsqrtf(block_sum(var, shared) / width + eps);
     half* o = out + size_t(blockIdx.x) * width;
     for (int c = threadIdx.x; c < width; c += blockDim.x)
-        o[c] = __float2half((row[c] - mean) * rstd * (1.0f + __half2float(scale[c])) + __half2float(shift[c]));
+        o[c] = __float2half((row[c] - mean) * rstd * (1.0f + __half2float(scale[c])) + (shift ? __half2float(shift[c]) : 0.0f));
 }
 
+// h += puerta · y; con TANH, la puerta pasa por tanh (Qwen-Image-2.1).
+template <bool TANH>
 __global__ void gated_add_kernel(float* __restrict__ h, const half* __restrict__ gate, const half* __restrict__ y,
                                  size_t count, int width) {
-    for (size_t i = blockIdx.x * size_t(blockDim.x) + threadIdx.x; i < count; i += size_t(gridDim.x) * blockDim.x)
-        h[i] += __half2float(gate[i % width]) * __half2float(y[i]);
+    for (size_t i = blockIdx.x * size_t(blockDim.x) + threadIdx.x; i < count; i += size_t(gridDim.x) * blockDim.x) {
+        const float g = __half2float(gate[i % width]);
+        h[i] += (TANH ? tanhf(g) : g) * __half2float(y[i]);
+    }
 }
 
 __global__ void to_f32_kernel(const half* __restrict__ in, float* __restrict__ out, size_t count) {
@@ -114,9 +118,11 @@ void launch_flux2_ln_mod(const float* x, const half* shift, const half* scale, h
     if (rows > 0) ln_mod_kernel<<<rows, kThreads, 0, stream>>>(x, shift, scale, out, width, eps);
 }
 
-void launch_flux2_gated_add(float* h, const half* gate, const half* y, int rows, int width, cudaStream_t stream) {
+void launch_flux2_gated_add(float* h, const half* gate, const half* y, int rows, int width, cudaStream_t stream, bool tanh_gate) {
     const size_t count = size_t(rows) * width;
-    if (count) gated_add_kernel<<<grid_for(count), kThreads, 0, stream>>>(h, gate, y, count, width);
+    if (!count) return;
+    if (tanh_gate) gated_add_kernel<true><<<grid_for(count), kThreads, 0, stream>>>(h, gate, y, count, width);
+    else gated_add_kernel<false><<<grid_for(count), kThreads, 0, stream>>>(h, gate, y, count, width);
 }
 
 void launch_flux2_to_f32(const half* in, float* out, size_t count, cudaStream_t stream) {

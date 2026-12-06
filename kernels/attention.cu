@@ -1014,7 +1014,10 @@ __global__ void qk_norm_rope_kernel(
     // Qwen3.5 con imágenes: posición de cada fila en tres ejes (tiempo, fila, columna),
     // [seq_len, 3]. Cada frecuencia usa un eje por turnos. Sin esto, la posición es el
     // puesto en la caché, que deja de valer en cuanto hay una imagen en el contexto.
-    const int32_t* __restrict__ positions3
+    const int32_t* __restrict__ positions3,
+    // Frecuencias de este índice en adelante van al eje del tiempo (Qwen3-VL: 3 · la sección de
+    // alto, 60 de 64); por debajo, el eje i % 3. Qwen3.5 lo reparte todo por turnos.
+    int axes3_limit
 ) {
     const int total_heads = num_heads + (WRITE_CACHE ? 2 * num_kv_heads : num_kv_heads);
     const int blk = blockIdx.x;
@@ -1088,7 +1091,7 @@ __global__ void qk_norm_rope_kernel(
     for (int i = threadIdx.x; i < head_dim; i += blockDim.x) {
         if (i < half_rot) {
             float freq = 1.0f / powf(theta_base, float(2 * i) / float(rotary_dim));
-            const float at = positions3 ? float(positions3[s * 3 + (i % 3)]) / scaling_factor : pos;
+            const float at = positions3 ? float(positions3[s * 3 + (i < axes3_limit ? i % 3 : 0)]) / scaling_factor : pos;
             float angle = at * freq;
             float c = cosf(angle);
             float sn = sinf(angle);
@@ -1107,7 +1110,7 @@ void launch_qk_norm_rope_fp16(
     half* q, half* k, const half* q_norm_w, const half* k_norm_w,
     int batch_size, int seq_len, int num_heads, int num_kv_heads,
     int head_dim, int rotary_dim, int position_offset, float eps,
-    float theta, float scaling_factor, cudaStream_t stream, const int32_t* positions3
+    float theta, float scaling_factor, cudaStream_t stream, const int32_t* positions3, int axes3_limit
 ) {
     if (rotary_dim <= 0) rotary_dim = head_dim;
     if (scaling_factor <= 0.0f) scaling_factor = 1.0f;
@@ -1118,14 +1121,14 @@ void launch_qk_norm_rope_fp16(
         q, k, q_norm_w, k_norm_w, batch_size, seq_len,
         num_heads, num_kv_heads, head_dim, rotary_dim,
         position_offset, nullptr, eps, theta, scaling_factor,
-        nullptr, nullptr, nullptr, 0, positions3);
+        nullptr, nullptr, nullptr, 0, positions3, axes3_limit);
 }
 
 void launch_qk_norm_rope_fp16_dp(
     half* q, half* k, const half* q_norm_w, const half* k_norm_w,
     int batch_size, int seq_len, int num_heads, int num_kv_heads,
     int head_dim, int rotary_dim, const int32_t* d_position_offset, float eps,
-    float theta, float scaling_factor, cudaStream_t stream, const int32_t* positions3
+    float theta, float scaling_factor, cudaStream_t stream, const int32_t* positions3, int axes3_limit
 ) {
     if (rotary_dim <= 0) rotary_dim = head_dim;
     if (scaling_factor <= 0.0f) scaling_factor = 1.0f;
@@ -1136,7 +1139,7 @@ void launch_qk_norm_rope_fp16_dp(
         q, k, q_norm_w, k_norm_w, batch_size, seq_len,
         num_heads, num_kv_heads, head_dim, rotary_dim,
         0, d_position_offset, eps, theta, scaling_factor,
-        nullptr, nullptr, nullptr, 0, positions3);
+        nullptr, nullptr, nullptr, 0, positions3, axes3_limit);
 }
 
 // Variante fusionada: ademas de normar y rotar, escribe K y V en el cache.
@@ -1148,7 +1151,7 @@ void launch_qk_norm_rope_kv_fp16(
     int batch_size, int seq_len, int num_heads, int num_kv_heads,
     int head_dim, int rotary_dim, int position_offset,
     const int32_t* d_position_offset, int max_seq_len, float eps,
-    float theta, float scaling_factor, cudaStream_t stream, const int32_t* positions3
+    float theta, float scaling_factor, cudaStream_t stream, const int32_t* positions3, int axes3_limit
 ) {
     if (rotary_dim <= 0) rotary_dim = head_dim;
     if (scaling_factor <= 0.0f) scaling_factor = 1.0f;
@@ -1160,13 +1163,13 @@ void launch_qk_norm_rope_kv_fp16(
             q, k, q_norm_w, k_norm_w, batch_size, seq_len,
             num_heads, num_kv_heads, head_dim, rotary_dim,
             0, d_position_offset, eps, theta, scaling_factor,
-            v, k_cache, v_cache, max_seq_len, positions3);
+            v, k_cache, v_cache, max_seq_len, positions3, axes3_limit);
     } else {
         qk_norm_rope_kernel<false, true><<<num_blocks, block_size, smem, stream>>>(
             q, k, q_norm_w, k_norm_w, batch_size, seq_len,
             num_heads, num_kv_heads, head_dim, rotary_dim,
             position_offset, nullptr, eps, theta, scaling_factor,
-            v, k_cache, v_cache, max_seq_len, positions3);
+            v, k_cache, v_cache, max_seq_len, positions3, axes3_limit);
     }
 }
 
