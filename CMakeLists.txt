@@ -134,6 +134,10 @@ set(ENGINE_SOURCES
     src/graph_builder.cpp
     src/graph_qwen4.cpp
     src/flux2_text_encoder.cpp
+    src/flux2_dit.cpp
+    src/flux2_vae.cpp
+    src/flux2_pipeline.cpp
+    src/png_write.cpp
     src/sampler.cpp
     src/htf_tokenizer.cpp
     src/chat_template.cpp
@@ -164,6 +168,8 @@ set(KERNEL_SOURCES
     kernels/moe.cu
     kernels/delta_net.cu
     kernels/hyper_conn.cu
+    kernels/flux2.cu
+    kernels/flux2_vae.cu
     kernels/register_kernels.cpp
 )
 
@@ -332,6 +338,8 @@ add_executable(test_delta_net tests/test_delta_net.cu)
 target_link_libraries(test_delta_net PRIVATE helios-engine)
 add_executable(test_hyper_conn tests/test_hyper_conn.cu)
 target_link_libraries(test_hyper_conn PRIVATE helios-engine)
+add_executable(test_flux2_kernels tests/test_flux2_kernels.cu)
+target_link_libraries(test_flux2_kernels PRIVATE helios-engine)
 
 # Qwen3.5 capa a capa: vuelca cada salida para compararla con tools/qwen35/qwen35_ref.py.
 # No es un add_test: necesita un HNF que no vive en el repositorio.
@@ -344,6 +352,8 @@ target_link_libraries(qwen35_vision_dump PRIVATE helios-engine)
 # volcados de la referencia, que no viven en el repositorio.
 add_executable(flux2_dump tools/flux2/flux2_dump.cu)
 target_link_libraries(flux2_dump PRIVATE helios-engine)
+add_executable(flux2_generate tools/flux2/flux2_generate.cu)
+target_link_libraries(flux2_generate PRIVATE helios-engine)
 
 # Cola MoE de una capa real contra el oraculo FP32. Necesita references/ y no es
 # un add_test porque esos datos no viven en el repositorio.
@@ -451,6 +461,7 @@ add_test(NAME Gemma4SplitTest COMMAND test_gemma4_split)
 add_test(NAME Gemma4MoeTest COMMAND test_gemma4_moe ${CMAKE_SOURCE_DIR}/tests/data/gemma4_moe_small.bin)
 add_test(NAME DeltaNetTest COMMAND test_delta_net)
 add_test(NAME HyperConnTest COMMAND test_hyper_conn)
+add_test(NAME Flux2KernelsTest COMMAND test_flux2_kernels)
 add_test(NAME Gemma4PleTest COMMAND test_gemma4_ple)
 add_test(NAME Gemma4GraphTest COMMAND test_gemma4_graph)
 add_test(NAME Gemma4KVTest COMMAND test_gemma4_kv)

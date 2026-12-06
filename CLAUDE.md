@@ -226,8 +226,19 @@ ctest --test-dir build --output-on-failure -j 1
   cargador): los rellenos solo ven el prompt real (`KVCacheParams::key_limit`,
   `launch_attention_prefill_limited_fp16`). `flux2_dump <hnf> <volcado de la referencia>` lo
   compara: 0,1-0,2 % en los reales y 0,2-0,95 % en el relleno; los rellenos son tan sensibles que
-  transformers en fp16/bf16 se aparta un 10-34 % de su fp32, así que no es un fallo. Falta el DiT
-  y el VAE. Checkpoint en `~/Documentos/modelos/FLUX.2-klein-4B`; plan en
+  transformers en fp16/bf16 se aparta un 10-34 % de su fp32, así que no es un fallo. El DiT
+  (`src/flux2_dit.*`, `kernels/flux2.cu`, prueba `Flux2KernelsTest`): `flux2_dump <hnf> <ref> dit`
+  da 0,04-0,17 % por bloque y 0,46 % en los latentes finales a 512², 190 ms por paso (4070 Ti,
+  FP16). La atención es la de prefill por GEMM con un bloque bidireccional de toda la secuencia
+  (la flash de HD128 no admite bloque). VAE (`src/flux2_vae.*`, `kernels/flux2_vae.cu`, FP32,
+  im2col + SGEMM, aumento dentro del im2col): 116 dB con la referencia. `src/flux2_pipeline.*` lo
+  junta y `flux2_generate` genera de principio a fin (ids del tokenizer iguales a los de diffusers).
+  Con HQ8 (7,6 GB, `--escalones todo=hq8`) en la 4070 Ti: 512² en 1,1 s con todo cargado; 1024²
+  en ~9 s porque el VAE FP32 (~3,5 GB) no cabe con los dos modelos y el pipeline los suelta y
+  recarga (2 cargas por imagen); los pasos del DiT a 1024² son 1,1 s cada uno, sin perfilar.
+  Pendiente: memoria del VAE (GroupNorm dentro del im2col, BF16, por teselas o el decodificador
+  pequeño), perfilar el DiT, edición con fotos (codificador del VAE), petición en
+  `helios_runtime` y PNG comprimido (ahora sin comprimir). Checkpoint en `~/Documentos/modelos/FLUX.2-klein-4B`; plan en
   `informes/PLAN_FLUX2_KLEIN_2026-12-06.md` (no se publica).
 - **El servidor no lleva herramientas**: se quitaron las de búsqueda web
   (2026-12-04), que iban escritas a mano solo para Gemma 4. Declarar y ejecutar

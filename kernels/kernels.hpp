@@ -812,5 +812,43 @@ void launch_ple_lookup(const void* table, PleTableFormat format, const int32_t* 
 void launch_ple_gate(const half* kn, const half* qn, const half* v, half* out, size_t rows, int n, int D,
                      cudaStream_t stream);
 
+
+// ============================================================================
+// FLUX.2 [klein]: el transformer de difusión (kernels/flux2.cu, src/flux2_dit.cpp)
+// ============================================================================
+// LayerNorm sin afín de filas FP32 con modulación: (x - mu)/sigma * (1 + scale) + shift, a FP16.
+void launch_flux2_ln_mod(const float* x, const half* shift, const half* scale, half* out, int rows, int width, float eps,
+                         cudaStream_t stream);
+// h (FP32) += gate[c] * y: el residuo con puerta de cada bloque.
+void launch_flux2_gated_add(float* h, const half* gate, const half* y, int rows, int width, cudaStream_t stream);
+void launch_flux2_to_f32(const half* in, float* out, size_t count, cudaStream_t stream);
+// silu(primera mitad) * segunda mitad de cada fila, con zancadas de entrada y salida.
+void launch_flux2_swiglu(const half* in, int in_stride, half* out, int out_stride, int rows, int half_width,
+                         cudaStream_t stream);
+// RMSNorm por cabeza de q y k con su peso, y RoPE de pares intercalados con las tablas cos/sin
+// [fila, head_dim] desde la fila row0; v se copia si v_out es otro búfer. Puede ir en el sitio.
+void launch_flux2_qk_prep(const half* q_in, const half* k_in, const half* v_in, int in_stride, half* q_out, half* k_out,
+                          half* v_out, int out_stride, const half* q_norm, const half* k_norm, const float* cos_table,
+                          const float* sin_table, int row0, int rows, int heads, int head_dim, float eps,
+                          cudaStream_t stream);
+// Paso de Euler del flujo: latents (FP32) += dt * velocity, y su copia en FP16.
+void launch_flux2_euler(float* latents, half* latents16, const half* velocity, float dt, size_t count, cudaStream_t stream);
+
+
+// FLUX.2 [klein]: el decodificador VAE (kernels/flux2_vae.cu, src/flux2_vae.cpp). FP32, NCHW.
+// GroupNorm con afín (y SiLU si se pide); `partial` tiene 2·groups·(chunks + 1) doubles.
+void launch_vae_group_norm(const float* x, float* out, int channels, size_t hw, int groups, const half* gamma, const half* beta,
+                           float eps, bool silu, double* partial, int chunks, cudaStream_t stream);
+// Convolución k×k (1 o 3, relleno k/2) con sesgo; pesos [Co, Ci·k·k] en FP32. Con `accumulate`
+// se suma a lo que ya hay en `out` (el residuo); con `upsample` la entrada mide la mitad y se
+// aumenta ×2 por el vecino más cercano.
+void launch_vae_conv(const float* x, const float* weight, const float* bias, float* out, int in_channels, int out_channels, int H,
+                     int W, int kernel, bool upsample, bool accumulate, float* workspace, size_t workspace_floats,
+                     cudaStream_t stream);
+void launch_vae_half_to_float(const half* in, float* out, size_t count, cudaStream_t stream);
+// [C, P] FP32 ↔ [P, C] FP16, para la atención del bloque medio.
+void launch_vae_to_tokens(const float* in, half* out, int channels, size_t pixels, cudaStream_t stream);
+void launch_vae_from_tokens(const half* in, float* out, int channels, size_t pixels, cudaStream_t stream);
+
 } // namespace kernels
 } // namespace helios

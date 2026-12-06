@@ -165,6 +165,19 @@ void OpTypeRegistry::register_builtins() {
         info.min_inputs = inputs; info.max_inputs = inputs;
         register_op(info);
     }
+    // FLUX.2 [klein]: el transformer de difusión (kernels/flux2.cu, src/flux2_dit.cpp).
+    for (const auto& [name, inputs] : std::initializer_list<std::pair<const char*, int>>{
+            {"flux2_ln_mod", 2},     // residuo FP32, modulación
+            {"flux2_gated_add", 2},  // la salida es el residuo; modulación, y
+            {"flux2_to_f32", 1},
+            {"flux2_swiglu", 1},
+            {"flux2_qk_prep", 7},    // q, k, v, normas de q y k, tablas cos y sin
+            {"flux2_copy_cols", 1},
+            {"flux2_euler", 1}}) {   // la salida son los latentes FP32; velocidad
+        info = OpTypeInfo{}; info.name = name; info.category = "flux2";
+        info.min_inputs = inputs; info.max_inputs = inputs;
+        register_op(info);
+    }
     // MoE de Qwen: entrada del enrutador sin escalar, y la suma del experto compartido.
     info = OpTypeInfo{}; info.name = "moe_widen"; info.category = "moe";
     info.min_inputs = 1; info.max_inputs = 1;

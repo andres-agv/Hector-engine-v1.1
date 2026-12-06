@@ -1443,6 +1443,73 @@ void register_qwen35_kernels(Engine& engine) {
 
 // Qwen4 MoE: hyper-connections y PLE de n-gramas (kernels/hyper_conn.cu). `streams` es el
 // número de corrientes y `width` el ancho del modelo; las filas salen del tamaño activo.
+// FLUX.2 [klein]: las piezas del transformer de difusión (src/flux2_dit.cpp). Las filas salen de
+// los tensores (vistas de los búferes del DiT); los anchos y desplazamientos, de los parámetros.
+void register_flux2_kernels(Engine& engine) {
+    const auto id = [](const char* name) { return OpTypeRegistry::instance().get_id(name); };
+    const auto f32 = [](TensorInfo* t) { return static_cast<float*>(t->ptr); };
+    const auto need = [](std::initializer_list<const TensorInfo*> ts, const char* what) {
+        for (const TensorInfo* t : ts) if (!t) throw std::runtime_error(std::string(what) + ": missing tensors");
+    };
+    engine.register_kernel(id("flux2_ln_mod"), [f32, need](ExecContext& ctx, const Command& cmd) {
+        TensorInfo* x = ctx.in(0); TensorInfo* mod = ctx.in(1); TensorInfo* out = ctx.output;
+        need({x, mod, out}, "FLUX2_LN_MOD");
+        const int width = int(cmd.get<uint32_t>("width", 0));
+        const half* m = as_fp16_const(mod);
+        launch_flux2_ln_mod(f32(x), m + size_t(cmd.get<uint32_t>("shift_at", 0)) * width,
+                            m + size_t(cmd.get<uint32_t>("scale_at", 0)) * width, as_fp16(out), int(x->numel() / width), width,
+                            cmd.get<float>("eps", 1e-6f), ctx.stream);
+    });
+    engine.register_kernel(id("flux2_gated_add"), [f32, need](ExecContext& ctx, const Command& cmd) {
+        TensorInfo* mod = ctx.in(0); TensorInfo* y = ctx.in(1); TensorInfo* h = ctx.output;
+        need({mod, y, h}, "FLUX2_GATED_ADD");
+        const int width = int(cmd.get<uint32_t>("width", 0));
+        launch_flux2_gated_add(f32(h), as_fp16_const(mod) + size_t(cmd.get<uint32_t>("gate_at", 0)) * width, as_fp16_const(y),
+                               int(h->numel() / width), width, ctx.stream);
+    });
+    engine.register_kernel(id("flux2_to_f32"), [f32, need](ExecContext& ctx, const Command&) {
+        TensorInfo* in = ctx.in(0); TensorInfo* out = ctx.output;
+        need({in, out}, "FLUX2_TO_F32");
+        launch_flux2_to_f32(as_fp16_const(in), f32(out), in->numel(), ctx.stream);
+    });
+    engine.register_kernel(id("flux2_swiglu"), [need](ExecContext& ctx, const Command& cmd) {
+        TensorInfo* in = ctx.in(0); TensorInfo* out = ctx.output;
+        need({in, out}, "FLUX2_SWIGLU");
+        launch_flux2_swiglu(as_fp16_const(in) + cmd.get<uint32_t>("in_offset", 0), int(cmd.get<uint32_t>("in_stride", 0)),
+                            as_fp16(out) + cmd.get<uint32_t>("out_offset", 0), int(cmd.get<uint32_t>("out_stride", 0)),
+                            int(cmd.get<uint32_t>("rows", 0)), int(cmd.get<uint32_t>("half_width", 0)), ctx.stream);
+    });
+    engine.register_kernel(id("flux2_qk_prep"), [f32, need](ExecContext& ctx, const Command& cmd) {
+        TensorInfo* q = ctx.in(0); TensorInfo* k = ctx.in(1); TensorInfo* v = ctx.in(2);
+        TensorInfo* qn = ctx.in(3); TensorInfo* kn = ctx.in(4); TensorInfo* cos = ctx.in(5); TensorInfo* sin = ctx.in(6);
+        TensorInfo* q_out = ctx.output;
+        TensorInfo* k_out = ctx.registry->get(cmd.get<std::string>("k_out", ""));
+        TensorInfo* v_out = ctx.registry->get(cmd.get<std::string>("v_out", ""));
+        need({q, k, v, qn, kn, cos, sin, q_out, k_out, v_out}, "FLUX2_QK_PREP");
+        launch_flux2_qk_prep(as_fp16_const(q) + cmd.get<uint32_t>("q_offset", 0), as_fp16_const(k) + cmd.get<uint32_t>("k_offset", 0),
+                             as_fp16_const(v) + cmd.get<uint32_t>("v_offset", 0), int(cmd.get<uint32_t>("in_stride", 0)),
+                             as_fp16(q_out), as_fp16(k_out), as_fp16(v_out), int(cmd.get<uint32_t>("out_stride", 0)),
+                             as_fp16_const(qn), as_fp16_const(kn), f32(cos), f32(sin), int(cmd.get<uint32_t>("row0", 0)),
+                             int(cmd.get<uint32_t>("rows", 0)), int(cmd.get<uint32_t>("heads", 0)),
+                             int(cmd.get<uint32_t>("head_dim", 0)), cmd.get<float>("eps", 1e-6f), ctx.stream);
+    });
+    engine.register_kernel(id("flux2_copy_cols"), [need](ExecContext& ctx, const Command& cmd) {
+        TensorInfo* in = ctx.in(0); TensorInfo* out = ctx.output;
+        need({in, out}, "FLUX2_COPY_COLS");
+        const size_t width = cmd.get<uint32_t>("width", 0), rows = cmd.get<uint32_t>("rows", 0);
+        if (cudaMemcpy2DAsync(as_fp16(out) + cmd.get<uint32_t>("out_offset", 0), size_t(cmd.get<uint32_t>("out_stride", 0)) * 2,
+                              as_fp16_const(in), width * 2, width * 2, rows, cudaMemcpyDeviceToDevice, ctx.stream) != cudaSuccess)
+            throw std::runtime_error("FLUX2_COPY_COLS: cudaMemcpy2DAsync");
+    });
+    engine.register_kernel(id("flux2_euler"), [f32, need](ExecContext& ctx, const Command& cmd) {
+        TensorInfo* velocity = ctx.in(0); TensorInfo* latents = ctx.output;
+        TensorInfo* latents16 = ctx.registry->get(cmd.get<std::string>("latents16", ""));
+        need({velocity, latents, latents16}, "FLUX2_EULER");
+        launch_flux2_euler(f32(latents), as_fp16(latents16), as_fp16_const(velocity), cmd.get<float>("dt", 0.0f),
+                           latents->numel(), ctx.stream);
+    });
+}
+
 void register_qwen4_kernels(Engine& engine) {
     const auto id = [](const char* name) { return OpTypeRegistry::instance().get_id(name); };
     const auto rows_of = [](const TensorInfo* t, size_t width, const char* what) {
@@ -1520,6 +1587,7 @@ void register_all_kernels(Engine& engine) {
     register_attention_kernels(engine);
     register_qwen35_kernels(engine);
     register_qwen4_kernels(engine);
+    register_flux2_kernels(engine);
 }
 
 } // namespace kernels
