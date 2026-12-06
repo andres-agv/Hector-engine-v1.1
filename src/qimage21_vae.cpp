@@ -39,6 +39,8 @@ void QImage21Vae::prepare(Engine& engine, const ModelConfig& config) {
     if (config.get<std::string>("image_family", "") != "qimage21") throw std::runtime_error("el HNF no es de Qwen-Image-2.1");
     z_ = uint32_t(config.get<int64_t>("vae_latent_channels", 0));
     base_ = uint32_t(config.get<int64_t>("vae_decoder_base_dim", 0));
+    encoder_base_ = uint32_t(config.get<int64_t>("vae_base_dim", 0));
+    in_channels_ = uint32_t(config.get<int64_t>("vae_in_channels", 0));
     res_blocks_ = uint32_t(config.get<int64_t>("vae_res_blocks", 0));
     scale_ = uint32_t(config.get<int64_t>("vae_scale", 0));
     out_channels_ = uint32_t(config.get<int64_t>("vae_out_channels", 0));
@@ -48,7 +50,7 @@ void QImage21Vae::prepare(Engine& engine, const ModelConfig& config) {
     mean_ = listed<float>(config.get<std::string>("vae_latents_mean", ""));
     std_ = listed<float>(config.get<std::string>("vae_latents_std", ""));
     if (!z_ || !base_ || !res_blocks_ || mult_.empty() || temporal_.size() + 1 != mult_.size() || mean_.size() != z_ ||
-        std_.size() != z_ || scale_ != (1u << (mult_.size() - 1)) || !out_channels_)
+        std_.size() != z_ || scale_ != (1u << (mult_.size() - 1)) || !out_channels_ || !encoder_base_ || !in_channels_)
         throw std::runtime_error("la configuración del VAE de Qwen-Image-2.1 no es la que se conoce");
 }
 
@@ -74,7 +76,7 @@ void QImage21Vae::ensure_work(Engine& engine, size_t arena_floats, size_t pixels
             if (name.rfind("vae.", 0) == 0) largest = std::max(largest, tensors.get(name)->numel());
         tensors.allocate_and_register("_q21v.weight32", {uint32_t(largest)}, dtype::FP32());
         weight32_ = static_cast<float*>(tensors.get("_q21v.weight32")->ptr);
-        const uint32_t widest = base_ * *std::max_element(mult_.begin(), mult_.end());
+        const uint32_t widest = std::max(base_, encoder_base_) * *std::max_element(mult_.begin(), mult_.end());
         tensors.allocate_and_register("_q21v.affine", {2 * widest}, dtype::FP32());
         affine_ = static_cast<float*>(tensors.get("_q21v.affine")->ptr);
     }
@@ -228,6 +230,96 @@ QImage21Vae::Act QImage21Vae::run_decoder(const std::vector<float>* latents, uin
     conv(x, y, "vae.decoder.conv_out", dims.back(), int(out_channels_), h, w, 3, 0, false, "vae.decoder.norm_out");
     free(x);
     return y;
+}
+
+QImage21Vae::Act QImage21Vae::run_encoder(const std::vector<float>* image, uint32_t height, uint32_t width) {
+    free_.clear();
+    top_ = peak_ = 0;
+    int h = int(height), w = int(width);
+    const int Z = int(z_), C_in = int(in_channels_);
+    std::vector<int> dims = {int(encoder_base_)};
+    for (uint32_t m : mult_) dims.push_back(int(encoder_base_ * m));
+    Act x = alloc(size_t(C_in) * h * w);
+    if (!dry_) need(cudaMemcpyAsync(at(x), image->data(), x.floats * 4, cudaMemcpyHostToDevice, stream_), "subir imagen");
+    Act y = alloc(size_t(dims[0]) * h * w);
+    conv(x, y, "vae.encoder.conv_in", C_in, dims[0], h, w, 3, 0, false);
+    free(x);
+    x = y;
+
+    const size_t blocks = dims.size() - 1;
+    for (size_t i = 0; i < blocks; ++i) {
+        const int in_dim = dims[i], out_dim = dims[i + 1];
+        const bool down = i + 1 < blocks;
+        const std::string b = "vae.encoder.down_blocks." + std::to_string(i);
+        // La entrada del bloque se queda para el atajo AvgDown3D.
+        Act block_in = x;
+        x = alloc(block_in.floats);
+        if (!dry_) need(cudaMemcpyAsync(at(x), at(block_in), x.floats * 4, cudaMemcpyDeviceToDevice, stream_), "copiar entrada");
+        for (uint32_t r = 0; r < res_blocks_; ++r)
+            x = resnet(x, b + ".resnets." + std::to_string(r), r == 0 ? in_dim : out_dim, out_dim, h, w);
+        int ft = 1, fs = 1;
+        if (down) {
+            y = alloc(size_t(out_dim) * (h / 2) * (w / 2));
+            conv(x, y, b + ".downsampler.resample.1", out_dim, out_dim, h / 2, w / 2, 3, 2, false);
+            free(x);
+            x = y;
+            h /= 2;
+            w /= 2;
+            fs = 2;
+            ft = temporal_[i] ? 2 : 1;
+        }
+        if (!dry_) kernels::launch_vae_avg_down_add(at(block_in), at(x), in_dim, out_dim, h, w, ft, fs, stream_);
+        free(block_in);
+    }
+    const int top = dims.back();
+    x = resnet(x, "vae.encoder.mid_block.resnets.0", top, top, h, w);
+    x = attention(x, "vae.encoder.mid_block.attentions.0", top, h, w);
+    x = resnet(x, "vae.encoder.mid_block.resnets.1", top, top, h, w);
+    y = alloc(size_t(2 * Z) * h * w);
+    conv(x, y, "vae.encoder.conv_out", top, 2 * Z, h, w, 3, 0, false, "vae.encoder.norm_out");
+    free(x);
+    // quant_conv solo para la media: las primeras Z filas de sus pesos dan los primeros Z canales.
+    x = alloc(size_t(Z) * h * w);
+    conv(y, x, "vae.quant_conv", 2 * Z, Z, h, w, 1, 0, false);
+    free(y);
+    return x;
+}
+
+uint64_t QImage21Vae::encode_bytes(uint32_t height, uint32_t width) {
+    dry_ = true;
+    run_encoder(nullptr, height, width);
+    dry_ = false;
+    const uint64_t tokens = uint64_t(height / scale_) * (width / scale_);
+    return 4 * (uint64_t(peak_) + uint64_t(height) * width + tokens * tokens) + kWorkspaceBytes;
+}
+
+std::vector<float> QImage21Vae::encode(Engine& engine, const std::vector<float>& image, uint32_t height, uint32_t width) {
+    if (&engine != engine_) throw std::runtime_error("VAE Qwen-Image: otro motor");
+    if (height % scale_ || width % scale_) throw std::runtime_error("el tamaño de imagen tiene que ser múltiplo de 16");
+    if (image.size() != size_t(in_channels_) * height * width) throw std::runtime_error("imagen de otro tamaño para el VAE");
+    dry_ = true;
+    run_encoder(nullptr, height, width);
+    dry_ = false;
+    const size_t tokens = size_t(height / scale_) * (width / scale_);
+    ensure_work(engine, peak_, size_t(height) * width, tokens);
+    const Act out = run_encoder(&image, height, width);
+    std::vector<float> mean(out.floats);
+    need(cudaMemcpyAsync(mean.data(), at(out), mean.size() * 4, cudaMemcpyDeviceToHost, stream_), "bajar latentes");
+    need(cudaStreamSynchronize(stream_), "codificar");
+    // Normalizados y en orden de fila: [tokens, z].
+    std::vector<float> packed(mean.size());
+    for (size_t p = 0; p < tokens; ++p)
+        for (uint32_t c = 0; c < z_; ++c) packed[p * z_ + c] = (mean[size_t(c) * tokens + p] - mean_[c]) / std_[c];
+    return packed;
+}
+
+std::vector<float> QImage21Vae::from_rgb8(const std::vector<uint8_t>& rgb, uint32_t height, uint32_t width) {
+    const size_t P = size_t(height) * width;
+    if (rgb.size() != 3 * P) throw std::runtime_error("imagen de otro tamaño");
+    std::vector<float> image(4 * P, 1.0f);   // alfa: 255 → 1
+    for (size_t p = 0; p < P; ++p)
+        for (int c = 0; c < 3; ++c) image[c * P + p] = float(rgb[3 * p + c]) / 127.5f - 1.0f;
+    return image;
 }
 
 uint64_t QImage21Vae::decode_bytes(uint32_t height, uint32_t width) {

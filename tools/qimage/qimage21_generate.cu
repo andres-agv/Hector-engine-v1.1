@@ -1,25 +1,56 @@
 // Genera una imagen con Qwen-Image-2.1 (hex-image) en el motor, de principio a fin.
 //
-//     qimage21_generate <modelo.hnf> "<prompt>" <salida.png> [--size N | --width W --height H] [--seed N] [--repite N]
+//     qimage21_generate <modelo.hnf> "<prompt>" <salida.png> [--size N | --width W --height H] [--seed N]
+//                       [--ref foto.png|jpg]... [--repite N]
 //
 // Por defecto 1024×1024 (múltiplos de 32), los pasos del HNF (8 en el Turbo) y semilla 0. Con
-// --repite N se ve lo que cuesta cada imagen con lo que ya esté cargado.
+// --ref se edita a partir de las fotos (PNG o JPEG; el tamaño por defecto es el de la última con
+// 1024² de área). Con --repite N se ve lo que cuesta cada imagen con lo que ya esté cargado.
 #include "engine.hpp"
 #include "kernels.hpp"
 #include "png_write.hpp"
 #include "qimage21_pipeline.hpp"
 
+#include <climits>
 #include <cstdio>
 #include <cstdlib>
+#include <fstream>
 #include <iostream>
+#include <iterator>
 #include <string>
 
+// third_party/stb_image.h, compilado en tools/stb_image_impl.cpp.
+extern "C" {
+unsigned char* stbi_load_from_memory(const unsigned char* buffer, int len, int* x, int* y, int* channels_in_file,
+                                     int desired_channels);
+void stbi_image_free(void* retval_from_stbi_load);
+}
+
 using namespace helios;
+
+namespace {
+
+QImage21Picture read_picture(const std::string& path) {
+    std::ifstream in(path, std::ios::binary);
+    const std::string bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    int width = 0, height = 0, channels = 0;
+    unsigned char* pixels = bytes.empty() || bytes.size() > size_t(INT_MAX) ? nullptr
+        : stbi_load_from_memory(reinterpret_cast<const unsigned char*>(bytes.data()), int(bytes.size()), &width, &height, &channels, 3);
+    if (!pixels) throw std::runtime_error("no puedo leer " + path + " (PNG o JPEG)");
+    QImage21Picture picture;
+    picture.width = uint32_t(width);
+    picture.height = uint32_t(height);
+    picture.rgb.assign(pixels, pixels + size_t(width) * height * 3);
+    stbi_image_free(pixels);
+    return picture;
+}
+
+}  // namespace
 
 int main(int argc, char** argv) {
     if (argc < 4) {
         std::cerr << "uso: " << argv[0] << " <modelo.hnf> \"<prompt>\" <salida.png> [--size N | --width W --height H] [--seed N]"
-                  << " [--repite N]" << std::endl;
+                  << " [--ref foto]... [--repite N]" << std::endl;
         return 1;
     }
     try {
@@ -29,6 +60,7 @@ int main(int argc, char** argv) {
         uint32_t repeat = 1;
         for (int i = 4; i + 1 < argc; i += 2) {
             const std::string key = argv[i];
+            if (key == "--ref") { request.references.push_back(read_picture(argv[i + 1])); continue; }
             const unsigned long value = std::strtoul(argv[i + 1], nullptr, 10);
             if (key == "--size") request.width = request.height = uint32_t(value);
             else if (key == "--width") request.width = uint32_t(value);
@@ -46,9 +78,10 @@ int main(int argc, char** argv) {
         pipeline.open(engine, argv[1]);
         for (uint32_t r = 0; r < repeat; ++r) {
             const QImage21Image image = pipeline.generate(engine, request);
-            std::printf("%ux%u, %u pasos, %u tokens de prompt: codificador %.0f ms, DiT %.0f ms (pasos %.0f), VAE %.0f ms; %u cargas\n",
-                        image.width, image.height, image.steps, image.prompt_tokens, image.encode_ms, image.denoise_ms, image.steps_ms,
-                        image.decode_ms, image.loads);
+            std::printf("%ux%u, %u pasos, %u puestos de prompt, %u latentes de referencia: referencias %.0f ms, codificador %.0f ms,"
+                        " DiT %.0f ms (pasos %.0f), VAE %.0f ms; %u cargas\n", image.width, image.height, image.steps, image.prompt_tokens,
+                        image.reference_tokens, image.reference_ms, image.encode_ms, image.denoise_ms, image.steps_ms, image.decode_ms,
+                        image.loads);
             if (r + 1 == repeat && !write_png_rgb(out, image.rgb, image.width, image.height)) throw std::runtime_error("no escribo " + out);
         }
         std::printf("imagen en %s\n", out.c_str());

@@ -1,5 +1,7 @@
 #include "qimage21_text_encoder.hpp"
 
+#include "kernels.hpp"
+
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
 
@@ -46,7 +48,8 @@ void QImage21TextEncoder::release(Engine& engine) {
 }
 
 uint32_t QImage21TextEncoder::encode(Engine& engine, const ModelConfig& config, const std::vector<int32_t>& ids, uint32_t drop,
-                                     const std::vector<uint32_t>& capture, std::vector<std::vector<float>>* captured) {
+                                     const std::vector<uint32_t>& capture, std::vector<std::vector<float>>* captured,
+                                     const std::vector<QImage21PromptImage>& images) {
     if (capacity_ == 0) throw std::runtime_error("el codificador de Qwen-Image no está preparado");
     const uint32_t n = uint32_t(ids.size());
     if (n > capacity_) throw std::runtime_error("prompt más largo que la capacidad del codificador");
@@ -54,13 +57,52 @@ uint32_t QImage21TextEncoder::encode(Engine& engine, const ModelConfig& config, 
     need(cudaMemcpy(engine.tensors().get(kIds)->ptr, ids.data(), n * sizeof(int32_t), cudaMemcpyHostToDevice), "ids");
     engine.update_device_cache_pos(0, int32_t(n));
 
+    // Posiciones en tres ejes (tiempo, fila, columna), como get_rope_index de Qwen3-VL.
+    if (arch_.rope_axes3) {
+        std::vector<int32_t> rows(size_t(n) * 3);
+        int32_t position = 0;
+        uint32_t i = 0;
+        for (size_t k = 0; k <= images.size(); ++k) {
+            const uint32_t until = k < images.size() ? images[k].start : n;
+            if (until < i || until > n) throw std::runtime_error("imagen fuera del prompt");
+            for (; i < until; ++i, ++position) rows[3 * i] = rows[3 * i + 1] = rows[3 * i + 2] = position;
+            if (k == images.size()) break;
+            const QImage21PromptImage& image = images[k];
+            if (i + image.rows * image.columns > n) throw std::runtime_error("imagen fuera del prompt");
+            for (uint32_t r = 0; r < image.rows; ++r)
+                for (uint32_t c = 0; c < image.columns; ++c, ++i) {
+                    rows[3 * i] = position;
+                    rows[3 * i + 1] = position + int32_t(r);
+                    rows[3 * i + 2] = position + int32_t(c);
+                }
+            position += int32_t(std::max(image.rows, image.columns));
+        }
+        need(cudaMemcpy(engine.tensors().get("_s.rope3")->ptr, rows.data(), rows.size() * sizeof(int32_t), cudaMemcpyHostToDevice),
+             "posiciones");
+    } else if (!images.empty()) {
+        throw std::runtime_error("el codificador no tiene RoPE 3D y el prompt trae imágenes");
+    }
+
     // Prefill causal de todo el prompt; la salida es el residuo tras la última capa (sin norma final).
     const KVCacheParams cache{kCache, 0, capacity_};
     CommandBuffer embedding = graph_.build_embedding_only(arch_, kIds);
     engine.execute(embedding);
+    half* hidden = static_cast<half*>(engine.tensors().get("_s.hidden")->ptr);
+    const cudaStream_t stream = engine.config().stream;
+    for (const QImage21PromptImage& image : images) {
+        engine.sync();
+        need(cudaMemcpy(hidden + size_t(image.start) * hidden_, image.embeds, size_t(image.rows) * image.columns * hidden_ * 2,
+                        cudaMemcpyDeviceToDevice), "poner la imagen");
+    }
     for (uint32_t l = 0; l < arch_.num_layers; ++l) {
         CommandBuffer layer = graph_.build_layer_only(config, arch_, l, 1, n, cache);
         engine.execute(layer);
+        for (const QImage21PromptImage& image : images) {
+            if (l >= image.deepstack.size()) continue;
+            engine.sync();
+            half* rows = hidden + size_t(image.start) * hidden_;
+            kernels::launch_add_fp16(rows, image.deepstack[l], rows, size_t(image.rows) * image.columns * hidden_, stream);
+        }
         if (captured && std::find(capture.begin(), capture.end(), l) != capture.end()) {
             engine.sync();
             std::vector<half> raw(size_t(n) * hidden_);

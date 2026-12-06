@@ -398,7 +398,8 @@ void launch_qk_norm_rope_fp16(
     half* q, half* k, const half* q_norm_w, const half* k_norm_w,
     int batch_size, int seq_len, int num_heads, int num_kv_heads,
     int head_dim, int rotary_dim, int position_offset, float eps,
-    float theta, float scaling_factor, cudaStream_t stream, const int32_t* positions3 = nullptr);
+    float theta, float scaling_factor, cudaStream_t stream, const int32_t* positions3 = nullptr,
+    int axes3_limit = 1 << 30);
 
 // `positions3`, en las tres: posición de cada fila en tres ejes [seq_len, 3] (Qwen3.5 con
 // imágenes). Sin ella la posición es el puesto en la caché.
@@ -408,13 +409,15 @@ void launch_qk_norm_rope_kv_fp16(
     int batch_size, int seq_len, int num_heads, int num_kv_heads,
     int head_dim, int rotary_dim, int position_offset,
     const int32_t* d_position_offset, int max_seq_len, float eps,
-    float theta, float scaling_factor, cudaStream_t stream, const int32_t* positions3 = nullptr);
+    float theta, float scaling_factor, cudaStream_t stream, const int32_t* positions3 = nullptr,
+    int axes3_limit = 1 << 30);
 
 void launch_qk_norm_rope_fp16_dp(
     half* q, half* k, const half* q_norm_w, const half* k_norm_w,
     int batch_size, int seq_len, int num_heads, int num_kv_heads,
     int head_dim, int rotary_dim, const int32_t* d_position_offset, float eps,
-    float theta, float scaling_factor, cudaStream_t stream, const int32_t* positions3 = nullptr);
+    float theta, float scaling_factor, cudaStream_t stream, const int32_t* positions3 = nullptr,
+    int axes3_limit = 1 << 30);
 
 // Device-pointer variant: position_offset leído de device (CUDA Graph replay)
 void launch_rope_inplace_fp16_dp(
@@ -863,6 +866,10 @@ void launch_vae_rms_apply(const float* x, const float* scale, const half* gamma,
                           cudaStream_t stream);
 // out [out_channels, H, W] += el DupUp3D de in [in_channels, H/2, W/2] (ft copias temporales, la última).
 void launch_vae_dup_up_add(const float* in, float* out, int in_channels, int out_channels, int H, int W, int ft, cudaStream_t stream);
+// out [out_channels, H, W] += el AvgDown3D de in [in_channels, H·fs, W·fs] (ft copias temporales, la
+// primera de relleno con ceros si ft = 2).
+void launch_vae_avg_down_add(const float* in, float* out, int in_channels, int out_channels, int H, int W, int ft, int fs,
+                             cudaStream_t stream);
 // Atención de una cabeza en FP32 (TF32) sobre tokens × dim planos por canal ([dim, tokens]):
 // out = softmax(QᵀK/√dim)·V. `scores`: tokens² floats.
 void launch_vae_attention_f32(const float* q, const float* k, const float* v, float* out, int tokens, int dim, float* scores,

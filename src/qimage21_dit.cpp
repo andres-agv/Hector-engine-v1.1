@@ -82,7 +82,8 @@ uint64_t QImage21Dit::working_bytes(const ModelConfig& config, uint32_t prefix, 
            N * C * (4 + 2 + 2) + N * D * 2 + 2 * (P + N) * hd * 4;
 }
 
-void QImage21Dit::prepare(Engine& engine, const ModelConfig& config, uint32_t prefix, uint32_t grid_h, uint32_t grid_w) {
+void QImage21Dit::prepare(Engine& engine, const ModelConfig& config, const std::vector<QImage21Segment>& prefix, uint32_t grid_h,
+                          uint32_t grid_w) {
     if (config.get<std::string>("image_family", "") != "qimage21") throw std::runtime_error("el HNF no es de Qwen-Image-2.1");
     layers_ = uint32_t(config.get<int64_t>("dit_layers", 0));
     heads_ = uint32_t(config.get<int64_t>("dit_heads", 0));
@@ -95,7 +96,16 @@ void QImage21Dit::prepare(Engine& engine, const ModelConfig& config, uint32_t pr
     theta_ = config.get<double>("dit_rope_theta", 10000.0);
     axes_ = listed<uint32_t>(config.get<std::string>("dit_rope_axes", ""));
     width_ = heads_ * head_dim_;
-    prefix_ = prefix;
+    segments_ = prefix;
+    prefix_ = encoder_rows_ = reference_rows_ = 0;
+    for (const QImage21Segment& segment : segments_) {
+        prefix_ += segment.dit_rows();
+        encoder_rows_ += segment.encoder_rows();
+        if (segment.image) {
+            if (segment.grid_h % 2 || segment.grid_w % 2) throw std::runtime_error("foto de referencia con una rejilla impar");
+            reference_rows_ += segment.dit_rows();
+        }
+    }
     image_ = grid_h * grid_w;
     uint32_t rope_width = 0;
     for (uint32_t a : axes_) rope_width += a;
@@ -112,10 +122,16 @@ void QImage21Dit::prepare(Engine& engine, const ModelConfig& config, uint32_t pr
     make("_q21d.tproj", {1, time_channels_}, dtype::FP16());
     make("_q21d.mod", {1, 4 * D}, dtype::FP16());
     make("_q21d.mod0", {1, 4 * D}, dtype::FP16());
-    make("_q21d.ctx_n", {P, context_}, dtype::FP16());
-    make("_q21d.ctx_a", {P, D}, dtype::FP16());
-    make("_q21d.ctx_g", {P, D}, dtype::FP16());
-    make("_q21d.ctx", {P, D}, dtype::FP16());
+    const uint32_t E = encoder_rows_;
+    make("_q21d.ctx_n", {E, context_}, dtype::FP16());
+    make("_q21d.ctx_a", {E, D}, dtype::FP16());
+    make("_q21d.ctx_g", {E, D}, dtype::FP16());
+    make("_q21d.ctx", {E, D}, dtype::FP16());
+    make("_q21d.joint", {P, D}, dtype::FP16());
+    if (reference_rows_) {
+        make("_q21d.reflat", {reference_rows_, channels_}, dtype::FP16());
+        make("_q21d.refx", {reference_rows_, D}, dtype::FP16());
+    }
     make("_q21d.h", {R, D}, dtype::FP32());
     for (const char* base : {"_q21d.n", "_q21d.q", "_q21d.k", "_q21d.v", "_q21d.attn", "_q21d.o"}) make(base, {R, D}, dtype::FP16());
     for (const char* base : {"_q21d.gate", "_q21d.up", "_q21d.act"}) make(base, {R, F}, dtype::FP16());
@@ -135,6 +151,11 @@ void QImage21Dit::prepare(Engine& engine, const ModelConfig& config, uint32_t pr
         make(pk(l), {P, D}, dtype::FP16());
         make(pv(l), {P, D}, dtype::FP16());
     }
+    // Las filas de cada tramo en la consulta y en la salida de la atención del prefijo.
+    for (uint32_t k = 0, at = 0; k < segments_.size(); at += segments_[k].dit_rows(), ++k) {
+        view(engine, "_q21d.qseg" + std::to_string(k), "_q21d.q", at, segments_[k].dit_rows());
+        view(engine, "_q21d.aseg" + std::to_string(k), "_q21d.attn", at, segments_[k].dit_rows());
+    }
     make("_q21d.lat32", {N, channels_}, dtype::FP32());
     make("_q21d.lat16", {N, channels_}, dtype::FP16());
     make(kVelocity, {N, channels_}, dtype::FP16());
@@ -150,13 +171,25 @@ void QImage21Dit::prepare(Engine& engine, const ModelConfig& config, uint32_t pr
         need(cudaMemcpy(tensors.get("_q21d.txt_norm")->ptr, host.data(), host.size() * 2, cudaMemcpyHostToDevice), "txt_norm");
     }
 
-    // RoPE: el texto en la posición i de los tres ejes; la imagen en el cuadro P, alto y ancho
-    // centrados (de −(n − n/2) a n/2 − 1), como QwenImage21Rope.
-    std::vector<std::array<int, 3>> text(P), image(N);
-    for (uint32_t i = 0; i < P; ++i) text[i] = {int(i), int(i), int(i)};
-    const int h0 = -int(grid_h - grid_h / 2), w0 = -int(grid_w - grid_w / 2);
-    for (uint32_t y = 0; y < grid_h; ++y)
-        for (uint32_t x = 0; x < grid_w; ++x) image[y * grid_w + x] = {int(P), h0 + int(y), w0 + int(x)};
+    // RoPE, como QwenImage21Rope: el texto avanza una posición en los tres ejes; cada imagen fija
+    // el cuadro en la posición alcanzada, centra alto y ancho (de −(n − n/2) a n/2 − 1) y avanza
+    // la posición en el mayor de los dos. La imagen que se genera va la última.
+    std::vector<std::array<int, 3>> text, image;
+    int position = 0;
+    const auto block = [&](std::vector<std::array<int, 3>>& out, uint32_t gh, uint32_t gw) {
+        const int h0 = -int(gh - gh / 2), w0 = -int(gw - gw / 2);
+        for (uint32_t y = 0; y < gh; ++y)
+            for (uint32_t x = 0; x < gw; ++x) out.push_back({position, h0 + int(y), w0 + int(x)});
+        position += int(std::max(gh, gw));
+    };
+    for (const QImage21Segment& segment : segments_) {
+        if (segment.image) {
+            block(text, segment.grid_h, segment.grid_w);
+        } else {
+            for (uint32_t i = 0; i < segment.rows; ++i, ++position) text.push_back({position, position, position});
+        }
+    }
+    block(image, grid_h, grid_w);
     rope_table(engine, "_q21d.rope_pre", text);
     rope_table(engine, "_q21d.rope_img", image);
 }
@@ -191,20 +224,48 @@ void QImage21Dit::time_embedding(Engine& engine, float sigma, const std::string&
     engine.execute(cb);
 }
 
-void QImage21Dit::set_prompt(Engine& engine, const std::string& prompt_embeds) {
+void QImage21Dit::set_prompt(Engine& engine, const std::string& prompt_embeds, const std::vector<float>& references) {
     TensorInfo* prompt = engine.tensors().get(prompt_embeds);
-    if (!prompt || prompt->shape.size() != 2 || prompt->shape[0] < prefix_ || prompt->shape[1] != context_)
+    if (!prompt || prompt->shape.size() != 2 || prompt->shape[0] < encoder_rows_ || prompt->shape[1] != context_)
         throw std::runtime_error("el contexto del prompt no tiene la forma que espera el DiT");
-    view(engine, "_q21d.prompt", prompt_embeds, 0, prefix_);
+    if (references.size() != size_t(reference_rows_) * channels_) throw std::runtime_error("latentes de referencia de otro tamaño");
+    view(engine, "_q21d.prompt", prompt_embeds, 0, encoder_rows_);
     time_embedding(engine, 0.0f, "_q21d.mod0", "_q21d.out_scale0");
-    // txt_in: RMSNorm (peso + 1), lineal, GELU tanh, lineal.
+    // txt_in: RMSNorm (peso + 1), lineal, GELU tanh, lineal. Los puestos de las fotos también
+    // pasan, pero luego los sustituyen sus latentes (como joint_hidden_states en diffusers).
     CommandBuffer cb;
     cb.add_op(op::RMSNORM(), "_q21d.ctx_n").in({"_q21d.prompt", "_q21d.txt_norm"}).set("eps", eps_);
     cb.add_matmul("_q21d.ctx_a", "_q21d.ctx_n", W("txt_in"));
     cb.add_op(op::GELU(), "_q21d.ctx_g").in({"_q21d.ctx_a"});
     cb.add_matmul("_q21d.ctx", "_q21d.ctx_g", W("txt_out"));
-    cb.add_op(op_id("flux2_to_f32"), "_q21d.h_pre").in({"_q21d.ctx"});
+    if (reference_rows_) {
+        std::vector<half> low(references.size());
+        for (size_t i = 0; i < low.size(); ++i) low[i] = __float2half(references[i]);
+        engine.sync();
+        need(cudaMemcpy(engine.tensors().get("_q21d.reflat")->ptr, low.data(), low.size() * 2, cudaMemcpyHostToDevice), "referencias");
+        cb.add_matmul("_q21d.refx", "_q21d.reflat", W("img_in"));
+    }
     engine.execute(cb);
+    engine.sync();
+    // La secuencia del prefijo: el texto en su sitio y, donde iban los puestos de cada foto, sus latentes.
+    {
+        const size_t row = size_t(width_) * 2;
+        char* joint = static_cast<char*>(engine.tensors().get("_q21d.joint")->ptr);
+        const char* ctx = static_cast<const char*>(engine.tensors().get("_q21d.ctx")->ptr);
+        const char* refx = reference_rows_ ? static_cast<const char*>(engine.tensors().get("_q21d.refx")->ptr) : nullptr;
+        size_t at = 0, encoder_at = 0, reference_at = 0;
+        for (const QImage21Segment& segment : segments_) {
+            const size_t rows = segment.dit_rows();
+            const char* from = segment.image ? refx + reference_at * row : ctx + encoder_at * row;
+            need(cudaMemcpy(joint + at * row, from, rows * row, cudaMemcpyDeviceToDevice), "componer el prefijo");
+            at += rows;
+            encoder_at += segment.encoder_rows();
+            if (segment.image) reference_at += rows;
+        }
+    }
+    CommandBuffer to32;
+    to32.add_op(op_id("flux2_to_f32"), "_q21d.h_pre").in({"_q21d.joint"});
+    engine.execute(to32);
     for (uint32_t l = 0; l < layers_; ++l) engine.execute(prefix_block(l));
     engine.sync();
     engine.tensors().remove("_q21d.prompt");
@@ -246,9 +307,15 @@ CommandBuffer QImage21Dit::prefix_block(uint32_t index) const {
              "_q21d.rope_pre_sin"})
         .set("k_out", pk(index)).set("v_out", pv(index)).set("in_stride", D).set("out_stride", D).set("row0", uint32_t(0))
         .set("rows", P).set("heads", heads_).set("head_dim", head_dim_).set("eps", eps_);
-    cb.add_op(op_id("attention_prefill_cached"), "_q21d.attn_pre").in({"_q21d.q_pre", pk(index), pv(index)})
-        .set("num_heads", heads_).set("num_kv_heads", heads_).set("head_dim", head_dim_)
-        .set("scale", 1.0f / std::sqrt(float(head_dim_))).set("seq_len", P).set("past_len", uint32_t(0)).set("max_seq_len", P);
+    // Tramo a tramo: cada uno ve lo anterior y, el texto causal y la foto entera, lo suyo.
+    for (uint32_t k = 0, at = 0; k < segments_.size(); at += segments_[k].dit_rows(), ++k) {
+        const uint32_t rows = segments_[k].dit_rows();
+        Command& attention = cb.add_op(op_id("attention_prefill_cached"), "_q21d.aseg" + std::to_string(k))
+            .in({"_q21d.qseg" + std::to_string(k), pk(index), pv(index)})
+            .set("num_heads", heads_).set("num_kv_heads", heads_).set("head_dim", head_dim_)
+            .set("scale", 1.0f / std::sqrt(float(head_dim_))).set("seq_len", rows).set("past_len", at).set("max_seq_len", P);
+        if (segments_[k].image) attention.set("bidir_begin", at).set("bidir_end", at + rows).set("flash", uint32_t(1));
+    }
     cb.add_matmul("_q21d.o_pre", "_q21d.attn_pre", B(index, "o"));
     gate(1, "_q21d.o_pre");
     ln(2);

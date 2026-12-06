@@ -195,6 +195,29 @@ __global__ void dup_up_add_kernel(const float* __restrict__ in, float* __restric
     }
 }
 
+// out[o, Y, X] += media de los `group` valores k ∈ [o·group, (o+1)·group), con k = ((c·ft + t)·fs + dy)·fs
+// + dx sobre la entrada [Cin, H·fs, W·fs]: el AvgDown3D del codificador de Qwen-Image-2.1 en el primer
+// cuadro. Con ft = 2, la copia temporal t = 0 es el cuadro de ceros con que se rellena.
+__global__ void avg_down_add_kernel(const float* __restrict__ in, float* __restrict__ out, int out_channels, int H, int W, int ft,
+                                    int fs, int group) {
+    const size_t hw = size_t(H) * W, count = size_t(out_channels) * hw;
+    const int in_h = H * fs, in_w = W * fs;
+    for (size_t i = blockIdx.x * size_t(blockDim.x) + threadIdx.x; i < count; i += size_t(gridDim.x) * blockDim.x) {
+        const int o = int(i / hw);
+        const int p = int(i % hw), y = p / W, x = p % W;
+        float sum = 0.0f;
+        for (int g = 0; g < group; ++g) {
+            int k = o * group + g;
+            const int dx = k % fs; k /= fs;
+            const int dy = k % fs; k /= fs;
+            const int t = k % ft, c = k / ft;
+            if (ft == 2 && t == 0) continue;   // el cuadro de relleno
+            sum += in[(size_t(c) * in_h + y * fs + dy) * in_w + x * fs + dx];
+        }
+        out[i] += sum / float(group);
+    }
+}
+
 // Softmax de cada columna de [n, columnas] en orden de columnas (una columna por bloque, contigua).
 __global__ void softmax_columns_kernel(float* __restrict__ s, int n) {
     float* col = s + size_t(blockIdx.x) * n;
@@ -241,6 +264,15 @@ void launch_vae_dup_up_add(const float* in, float* out, int in_channels, int out
     if ((out_channels * factor) % in_channels != 0) throw std::runtime_error("VAE: DupUp con canales que no encajan");
     const size_t count = size_t(out_channels) * H * W;
     dup_up_add_kernel<<<grid_for(count), kThreads, 0, stream>>>(in, out, out_channels, H, W, ft, out_channels * factor / in_channels);
+}
+
+void launch_vae_avg_down_add(const float* in, float* out, int in_channels, int out_channels, int H, int W, int ft, int fs,
+                             cudaStream_t stream) {
+    const int factor = ft * fs * fs;
+    if ((in_channels * factor) % out_channels != 0) throw std::runtime_error("VAE: AvgDown con canales que no encajan");
+    const size_t count = size_t(out_channels) * H * W;
+    avg_down_add_kernel<<<grid_for(count), kThreads, 0, stream>>>(in, out, out_channels, H, W, ft, fs,
+                                                                  in_channels * factor / out_channels);
 }
 
 void launch_vae_attention_f32(const float* q, const float* k, const float* v, float* out, int tokens, int dim, float* scores,

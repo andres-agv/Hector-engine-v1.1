@@ -1073,6 +1073,7 @@ void register_attention_kernels(Engine& engine) {
                 }
                 positions3 = static_cast<const int32_t*>(table->ptr);
             }
+            const int axes3_limit = int(cmd.get<uint32_t>("axes3_limit", 1u << 30));
 
             // Variante fusionada: si el comando trae v/k_cache/v_cache como
             // entradas extra, esta op escribe tambien el cache y el grafo se
@@ -1091,19 +1092,19 @@ void register_attention_kernels(Engine& engine) {
                     1, seq_len, H, KVH, HD, rotary_dim,
                     offset, dev_pos ? engine.device_cache_pos() : nullptr,
                     (int)cmd.get<uint32_t>("max_seq_len", 4096),
-                    eps, theta, scaling_factor, ctx.stream, positions3);
+                    eps, theta, scaling_factor, ctx.stream, positions3, axes3_limit);
             } else if (dev_pos) {
                 launch_qk_norm_rope_fp16_dp(
                     as_fp16(q), as_fp16(k), as_fp16_const(qw), as_fp16_const(kw),
                     1, seq_len, H, KVH, HD, rotary_dim,
                     engine.device_cache_pos(), eps, theta, scaling_factor,
-                    ctx.stream, positions3);
+                    ctx.stream, positions3, axes3_limit);
             } else {
                 launch_qk_norm_rope_fp16(
                     as_fp16(q), as_fp16(k), as_fp16_const(qw), as_fp16_const(kw),
                     1, seq_len, H, KVH, HD, rotary_dim,
                     offset, eps, theta, scaling_factor,
-                    ctx.stream, positions3);
+                    ctx.stream, positions3, axes3_limit);
             }
         });
     }

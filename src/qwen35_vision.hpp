@@ -35,9 +35,12 @@ struct Qwen35VisionConfig {
     // contexto, parches / merge². HELIOS_VISION_MAX_PARCHES lo cambia.
     uint32_t max_patches = 2304;
     int32_t image_token = -1, start_token = -1, end_token = -1;
+    // Qwen3-VL (el codificador de Qwen-Image-2.1): bloques tras los que se saca una salida del
+    // deepstack, cada una con su fusionador (norma tras juntar los 2×2 parches).
+    std::vector<uint32_t> deepstack;
 
-    // Lee la geometría de las propiedades que deja el conversor. Falso si el HNF no trae
-    // una torre de esta familia.
+    // Lee la geometría de las propiedades que deja el conversor: las de Qwen3.5 o las de
+    // Qwen-Image-2.1 (`vision_*`, con deepstack). Falso si el HNF no trae una torre de estas.
     bool read(const ModelConfig& config);
     uint32_t patch_values() const { return 3 * temporal * patch * patch; }
     uint32_t max_tokens() const { return max_patches / (merge * merge); }
@@ -63,8 +66,10 @@ public:
 
     // Pasa la imagen por la torre en la GPU activa y deja en `output` (memoria de esa GPU,
     // con sitio para max_tokens() × out_hidden valores FP16) los vectores de la rejilla.
+    // Con deepstack, `deepstack_out` trae un destino por cada capa de config().deepstack, del
+    // mismo tamaño que `output`.
     bool run(const Gemma4RgbView& image, half* output, Qwen35ImageGrid& grid,
-             cudaStream_t stream, std::string* error = nullptr);
+             cudaStream_t stream, std::string* error = nullptr, const std::vector<half*>& deepstack_out = {});
 
     // Solo para comparar con la referencia: la salida de la última imagen, en FP32.
     const std::vector<float>& last_output() const { return last_output_; }

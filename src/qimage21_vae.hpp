@@ -1,4 +1,5 @@
-// El decodificador VAE de Qwen-Image-2.1 (hex-image): de los latentes del DiT a la imagen RGBA.
+// El VAE de Qwen-Image-2.1 (hex-image): el decodificador (latentes del DiT → imagen RGBA) y el
+// codificador (foto de referencia → latentes, para editar).
 //
 // Es el AutoencoderKLQwenImage21 de diffusers (tipo Wan) con un solo cuadro, que en la práctica es
 // 2D: las convoluciones temporales no corren en el primer fragmento y el atajo de los bloques de
@@ -8,6 +9,9 @@
 // - cinco bloques de subida: tres resnets, aumento ×2 (vecino + conv 3×3) más el atajo DupUp de la
 //   entrada, salvo el último;
 // - norma RMS + SiLU + conv_out a 4 canales.
+// El codificador es el espejo: conv_in (4 → base_dim), cinco bloques de bajada de dos resnets con
+// reducción ×2 (paso 2, un cero abajo y a la derecha) y el atajo AvgDown3D de la entrada, bloque
+// medio, norma + SiLU + conv_out a 2·z y quant_conv; la media son los primeros z canales.
 // Las normas son RMS por píxel sobre los canales (F.normalize · √C · γ). Van dentro del im2col de
 // la convolución que les sigue, como factor por píxel. Activaciones FP32 en un arena: la pasada en
 // seco hace las mismas colocaciones que la de verdad y da su tamaño.
@@ -38,6 +42,12 @@ public:
     std::vector<float> unpack(const std::vector<float>& packed, uint32_t height, uint32_t width) const;
     // [z, H/16, W/16] → imagen [4, H, W] (RGBA) en [−1, 1] aproximadamente.
     std::vector<float> decode(Engine& engine, const std::vector<float>& latents, uint32_t height, uint32_t width);
+    // Imagen [in_channels (RGBA), H, W] en [−1, 1] → latentes empaquetados [(H/16)·(W/16), z],
+    // normalizados ((media − mean) / std), como _encode_vae_image y _pack_latents del pipeline.
+    std::vector<float> encode(Engine& engine, const std::vector<float>& image, uint32_t height, uint32_t width);
+    uint64_t encode_bytes(uint32_t height, uint32_t width);
+    // RGB de 8 bits → RGBA [4, H, W] en [−1, 1] con alfa 1 (una foto opaca, como la convierte el pipeline).
+    static std::vector<float> from_rgb8(const std::vector<uint8_t>& rgb, uint32_t height, uint32_t width);
     // Los tres primeros canales a RGB de 8 bits (x/2 + 0.5, recortado), fila a fila.
     static std::vector<uint8_t> to_rgb8(const std::vector<float>& image, uint32_t height, uint32_t width);
 
@@ -54,10 +64,11 @@ private:
     Act resnet(const Act& x, const std::string& prefix, int in_channels, int out_channels, int h, int w);
     Act attention(const Act& x, const std::string& prefix, int channels, int h, int w);
     Act run_decoder(const std::vector<float>* latents, uint32_t height, uint32_t width);
+    Act run_encoder(const std::vector<float>* image, uint32_t height, uint32_t width);
     void ensure_work(Engine& engine, size_t arena_floats, size_t pixels, size_t tokens);
 
     Engine* engine_ = nullptr;
-    uint32_t z_ = 0, base_ = 0, res_blocks_ = 0, scale_ = 0, out_channels_ = 0;
+    uint32_t z_ = 0, base_ = 0, encoder_base_ = 0, res_blocks_ = 0, scale_ = 0, out_channels_ = 0, in_channels_ = 0;
     std::vector<uint32_t> mult_;
     std::vector<bool> temporal_;   // del codificador; el decodificador va al revés
     std::vector<float> mean_, std_;

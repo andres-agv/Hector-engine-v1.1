@@ -343,12 +343,39 @@ Si cambia el protocolo de `helios_runtime` (`ready.protocol`), sube también
     | HQ8 | `todo=hq8` | 17,5 GB | ~18 s: codificador y DiT se turnan |
     | HQ44 | `todo=hq8,text=hq44,dit=hq44` | 10,6 GB | ~7 s, pasos 5,3 s |
 
-    A ojo, las dos dan la misma calidad.
-  - **`QImage21PipelineTest`:** en CTest, con `HELIOS_TEST_QIMAGE21_HNF`.
+    A ojo, las dos dan la misma calidad. Por eso en `hex-community/hex-image` solo se publica la
+    HQ44 (decidido con el usuario el 2026-12-06, para ahorrar espacio; la HQ8 se borró del repo).
+  - **Edición (etapa B, hecha el mismo día):**
+    - la torre es la de Qwen3.5 (`Qwen35VisionRunner`) con deepstack: tras las capas 8, 16 y 24,
+      su fusionador (norma tras juntar 2×2) da una salida que el codificador suma a los puestos de
+      la imagen tras sus capas 0, 1 y 2;
+    - `Qwen35VisionConfig::read` lee también las claves de hex-image (el HNF ya publicado usa las
+      suyas), con un tope de parches de 1,25 × (resolución / 16)² para no reducir lo que diffusers
+      no reduce;
+    - el RoPE 3D del codificador usa `axes3_limit`: en Qwen3-VL, las frecuencias desde 3 × la sección
+      de alto (60 de 64) son del eje temporal; Qwen3.5 las repartía todas por turnos;
+    - el DiT recibe el prefijo en tramos (`QImage21Segment`): texto causal y cada foto como bloque
+      bidireccional, con atención tramo a tramo; cada puesto de la torre son 2×2 latentes;
+    - el codificador del VAE suma el AvgDown3D, que promedia también el cuadro de ceros con que se
+      rellena el tiempo;
+    - las referencias van a la resolución de salida con su aspecto (`calculate_dimensions`, round de
+      Python) con Lanczos, y la salida toma por defecto el tamaño de la última. Con otro tamaño de
+      salida, el modelo recompone la escena: no es un fallo.
+  - **Medido en la edición (E30 a 512, HQ8):**
+    - ids iguales;
+    - torre: 3 % en la salida y 0,4-1,5 % en el deepstack;
+    - texto del codificador: 3 %;
+    - codificador del VAE: 0,05 %;
+    - DiT con la foto: 2 % en los latentes;
+    - imagen: 37 dB.
+  - **`QImage21PipelineTest`:** en CTest, con `HELIOS_TEST_QIMAGE21_HNF` apuntando a la HQ44; texto
+    a imagen y una edición a blanco y negro. Con la HQ8, la edición a 1024² no cabe en 12 GB: el DiT
+    (7,6 GB) más sus búferes con la foto (unos 5 GB, sobre todo la caché K/V del prefijo) dan un error
+    de memoria limpio. Que funcione aunque no quepa es el reparto VRAM/RAM que lleva la sesión del
+    portátil.
   - **Pendiente:**
-    - etapa B, la edición: torre de visión con deepstack, codificador del VAE (AvgDown3D con el cuadro
-      de relleno) y referencias en el prefijo con su RoPE;
-    - perfilar el DiT a 1024² (0,66 s por paso en HQ44).
+    - perfilar el DiT a 1024² (0,66 s por paso en HQ44);
+    - varias referencias, escrito pero sin probar.
 
   Plan en `informes/PLAN_QWEN_IMAGE21_2026-12-06.md` (no se publica).
 - **El servidor no lleva herramientas**: se quitaron las de búsqueda web

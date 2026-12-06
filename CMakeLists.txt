@@ -360,7 +360,7 @@ add_executable(flux2_generate tools/flux2/flux2_generate.cu tools/stb_image_impl
 target_link_libraries(flux2_generate PRIVATE helios-engine)
 add_executable(qimage21_dump tools/qimage/qimage21_dump.cu)
 target_link_libraries(qimage21_dump PRIVATE helios-engine)
-add_executable(qimage21_generate tools/qimage/qimage21_generate.cu)
+add_executable(qimage21_generate tools/qimage/qimage21_generate.cu tools/stb_image_impl.cpp)
 target_link_libraries(qimage21_generate PRIVATE helios-engine)
 
 # Cola MoE de una capa real contra el oraculo FP32. Necesita references/ y no es

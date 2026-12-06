@@ -2,7 +2,7 @@
 """Referencia de Qwen-Image-2.1 (hex-image) con diffusers, en CPU, con volcados para comparar el motor.
 
     qimage21_ref.py <checkpoint/> <salida/> [--prompt "..."] [--size 512 | --width W --height H]
-                    [--seed 0] [--imagen ref.png ...] [--bloques]
+                    [--seed 0] [--imagen ref.png ...] [--resolucion 1024] [--bloques]
 
 Pesos en bf16 (su precisión original) y cálculo en fp32 capa a capa: cada capa del codificador y
 cada bloque del DiT pasan a fp32 justo antes de correr y vuelven a bf16 después, así que la
@@ -23,6 +23,11 @@ Guarda en <salida>/ (npy, fp32 salvo los ids):
     latents_vae                      desempaquetados y desnormalizados: 64 × H/16 × W/16
     image_rgba                       la salida del VAE: 4 × H × W en [−1, 1]
     image                            H × W × 3 en [0, 1] (los tres primeros canales), y image.png
+    vision_embeds, vision_deepstack{j}   con --imagen: salida de la torre (tokens × 4096) y de cada deepstack
+    vae_input{n}                     con --imagen: la referencia n tal como entra al VAE, 4 × H × W en [−1, 1]
+
+Con --imagen, el tamaño de salida es el área de --resolucion (1024 por defecto, el del pipeline)
+con el aspecto de la última referencia, y cada referencia se lleva a esa misma área.
 
 Usa el entorno de ~/.local/share/hector-ref (torch, transformers y diffusers main).
 """
@@ -62,9 +67,12 @@ def main():
     ap.add_argument('--height', type=int)
     ap.add_argument('--imagen', nargs='+', help='imágenes de referencia (edición)')
     ap.add_argument('--seed', type=int, default=0)
+    ap.add_argument('--resolucion', type=int, default=1024, help='output_resolution del pipeline (con --imagen)')
     ap.add_argument('--bloques', action='store_true', help='vuelca capas del codificador y bloques del DiT')
     args = ap.parse_args()
     ancho, alto = args.width or args.size, args.height or args.size
+    if args.imagen and not (args.width or args.height):
+        ancho = alto = None   # los decide el pipeline con el aspecto de la última referencia
     torch.set_grad_enabled(False)
     carpeta = Path(args.modelo)
     salida = Path(args.salida)
@@ -107,8 +115,13 @@ def main():
         entradas = []
         for img in referencias:
             img = img.convert('RGBA')
-            w, h, _ = calculate_dimensions(1024 * 1024, img.size[0] / img.size[1])
+            w, h, _ = calculate_dimensions(args.resolucion ** 2, img.size[0] / img.size[1])
             entradas.append(pipe.image_processor.resize(img, width=w, height=h))
+    def vision(_m, _a, out):
+        guarda(salida, 'vision_embeds', out.pooler_output)
+        for j, d in enumerate(out.deepstack_features):
+            guarda(salida, 'vision_deepstack%d' % j, d)
+    codificador.model.visual.register_forward_hook(vision)
     prompt_embeds, mask, image_pad_mask = pipe.encode_prompt(prompt=args.prompt, image=entradas, device='cpu')
     for k, v in capturas.items():
         if isinstance(k, int):
@@ -156,12 +169,23 @@ def main():
                     guarda(salida, 'step0_block%d' % j, out[0])
             b.register_forward_hook(bloque)
 
+    codifica = pipe._encode_vae_image
+    vistas = {'n': 0}
+    def encode_vae_image(image, generator):
+        guarda(salida, 'vae_input%d' % vistas['n'], image[0, :, 0])
+        vistas['n'] += 1
+        return codifica(image=image, generator=generator)
+    pipe._encode_vae_image = encode_vae_image
     # El codificador ya no está: encode_prompt devuelve lo de la fase 1 (con referencias, __call__ no
     # deja pasar image_pad_mask junto a prompt_embeds).
     pipe.encode_prompt = lambda **_kw: (prompt_embeds.float(), mask, image_pad_mask)
     generador = torch.Generator('cpu').manual_seed(args.seed)
     latentes = pipe(prompt=args.prompt, image=referencias, height=alto, width=ancho, generator=generador,
-                    output_type='latent').images
+                    output_type='latent', output_resolution=args.resolucion).images
+    if ancho is None:   # el tamaño que eligió el pipeline
+        from diffusers.pipelines.qwenimage21.pipeline_qwenimage21 import calculate_dimensions
+        ancho, alto, _ = calculate_dimensions(args.resolucion ** 2, referencias[-1].size[0] / referencias[-1].size[1])
+        ancho, alto = ancho // 32 * 32, alto // 32 * 32
     guarda(salida, 'sigmas', pipe.scheduler.sigmas)
     guarda(salida, 'timesteps', pipe.scheduler.timesteps)
     guarda(salida, 'latents_final', latentes[0])
