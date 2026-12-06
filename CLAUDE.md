@@ -91,6 +91,17 @@ los formatos HQS.
 Si cambia el protocolo de `helios_runtime` (`ready.protocol`), sube también
 `PROTOCOL` en el script: Hex no carga un motor de otro protocolo.
 
+**Linux x86-64**, a la misma release: Hex en Linux lee `engine-linux-x64.json`.
+Se compila en el Ubuntu 22.04 de WSL del PC de Windows (ve la GPU por el driver de
+Windows; CUDA 13.3 del repositorio `wsl-ubuntu` de NVIDIA en `/usr/local/cuda-13.3`,
+patchelf y libxxhash-dev de apt), con el mismo `cmake` de arriba y desde el mismo
+commit. Luego `python3 tools/package_engine_linux.py build-rel <salida> <versión>`:
+mete el runtime, cudart, cuBLAS y libxxhash con RPATH `$ORIGIN`, comprueba que todo
+se resuelve desde la carpeta y escribe el manifiesto. Pide glibc 2.34 (Ubuntu 22.04,
+Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
+`env -i`, sin el Toolkit a la vista, y sube sus ficheros con
+`gh release upload engine-<versión> <salida>/*`.
+
 ## Estructura
 
 - `src/`, `kernels/`: el motor. `src/inference_session.*` es la ruta única de
