@@ -207,7 +207,15 @@ Si cambia el protocolo de `helios_runtime` (`ready.protocol`), sube también
   `HELIOS_VRAM_RESERVA_MB=700`, mismos 62 huecos, el texto es idéntico al de la
   reserva y va a 24,1/21,5 tok/s contra 23,2/16,2 (la reserva hace dos copias por
   fallo). Con poca RAM libre el fichero no cabe en la caché de disco y se lee del
-  disco: con 14 GB libres bajó a 12-14 tok/s. Sin probar en Linux ni con el Qwen 4.
+  disco: con 14 GB libres bajó a 12-14 tok/s. Verificado en Linux el 2026-12-06 (4070 Ti,
+  35B en el disco externo, `helios_runtime`, dos turnos a temperatura 0):
+  - el automático sigue eligiendo la reserva;
+  - texto idéntico en automático, reserva, fichero y mapeo forzado;
+  - mapeo: 12,7/10,0 tok/s, 1,4 GB anclados, carga en 13 s;
+  - reserva: 35,2/24,9 tok/s, 11,9 GB anclados, 64 s;
+  - fichero: 2,5/2,9 tok/s.
+
+  Con el Qwen4 no se ha probado el mapeo (allí el automático elige la reserva).
 - **Lo que describe al modelo va en el HNF** (decidido el 2026-12-04): el motor lo
   lee y lo cuenta, no lo lleva escrito. Aplicado a los modelos ChatML el 2026-12-05:
   el conversor (Hector-convert-v10) guarda las marcas del chat como propiedades `chat_*`
@@ -237,7 +245,10 @@ Si cambia el protocolo de `helios_runtime` (`ready.protocol`), sube también
     `kernels::PleStaging` espera a los ids, copia sus filas con la CPU a un búfer anclado
     pequeño y el kernel lee de ahí (2026-12-05). Ese paso sincroniza, así que el decode va
     sin CUDA Graph (`has_host_synchronized_op`). `HELIOS_PLE_TABLA=anclada` la ancla entera
-    como antes; `=cpu` fuerza la copia por la CPU también con HMM, para compararla.
+    como antes; `=cpu` fuerza la copia por la CPU también con HMM, para compararla. En Linux
+    (2026-12-06, 4070 Ti), los dos caminos dan el mismo texto. La CPU va casi al doble: 52,7/46,8
+    tok/s frente a 27,8/25,2 leyendo la GPU el mapeo por HMM. El valor por defecto no se ha
+    cambiado.
   - La referencia del grande es `tools/qwen4/qwen4_ref_grande.py` (una capa cada vez,
     filas de la tabla sueltas). `qwen35_dump` lo carga con
     `HELIOS_EXPERTOS_GESTIONADOS=1`; con `QWEN35_FORZAR=<volcado>` da el error de
