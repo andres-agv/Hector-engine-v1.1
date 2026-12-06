@@ -446,7 +446,10 @@ Si cambia el protocolo de `helios_runtime` (`ready.protocol`), sube también
     de memoria limpio. Que funcione aunque no quepa es el reparto VRAM/RAM que lleva la sesión del
     portátil.
   - **Transparencia** (2026-12-06): el cuarto canal del VAE es alfa de verdad. Una foto opaca sale
-    con el alfa entre 252 y 255; pidiendo «transparent background», recortes limpios.
+    con el alfa entre 252 y 255 y el fondo de un recorte a 1 (diffusers igual); al sacar el alfa se
+    redondean a 255 y a 0 (`kAlphaFull` 252, `kAlphaEmpty` 3), que es lo que espera quien recorta o
+    mira si un píxel está vacío (lo vio la sesión de Windows). Pidiendo «transparent background»,
+    recortes limpios.
     `QImage21Image::transparent` (más de un píxel de cada mil por debajo de 250) decide si se guarda
     RGBA. Referencias con alfa como en diffusers: Pillow redimensiona RGBA en premultiplicado (con
     la división truncada al volver), la torre ve la foto sobre blanco (BLEND de Pillow) y el VAE los

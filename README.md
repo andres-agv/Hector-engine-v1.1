@@ -81,7 +81,8 @@ safetensors; los convierte [Hector-convert-v10](https://github.com/andres-agv/He
 
   **Transparencia.** El VAE saca RGBA: pidiendo en el prompt un fondo transparente («isolated on a
   transparent background») el modelo hace recortes limpios, y `qimage21_generate` guarda entonces
-  el PNG en RGBA (una foto normal sale con el alfa entre 252 y 255 y se guarda en RGB). Las
+  el PNG en RGBA, con el fondo a alfa 0 exacto (el VAE da 1: se redondea, como el 252-254 de lo
+  opaco a 255); una foto normal se guarda en RGB. Las
   referencias pueden traer alfa: como en diffusers, la torre de visión las ve sobre blanco y el VAE
   lee los cuatro canales, así que editar una imagen transparente la deja transparente.
 

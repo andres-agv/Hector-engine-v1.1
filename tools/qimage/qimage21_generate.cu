@@ -100,7 +100,7 @@ int main(int argc, char** argv) {
                             " mucho más de lo normal. Cierra lo que esté usando la tarjeta.\n",
                             (unsigned long long)(image.spilled_bytes >> 20));
             if (r + 1 == repeat) {
-                // Con transparencia, RGBA; si no, el alfa es ruido (252-255) y se guarda RGB.
+                // Con transparencia, RGBA; si no, el alfa está todo a 255 y se guarda RGB.
                 std::vector<uint8_t> pixels = image.rgb;
                 if (image.transparent) {
                     pixels.resize(image.alpha.size() * 4);

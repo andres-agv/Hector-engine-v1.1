@@ -16,6 +16,9 @@
 #include <stdexcept>
 
 namespace helios {
+
+// Alfa que se redondea al extremo al sacar la imagen (ver generate).
+constexpr uint8_t kAlphaEmpty = 3, kAlphaFull = 252;
 namespace {
 
 constexpr const char* kContext = "_q21p.ctx";
@@ -485,7 +488,11 @@ QImage21Image QImage21Pipeline::generate(Engine& engine, const QImage21Request& 
     const std::vector<float> decoded = vae_.decode_tiled(engine, vae_.unpack(latents, out.height, out.width), out.height, out.width, tile);
     out.rgb = QImage21Vae::to_rgb8(decoded, out.height, out.width);
     out.alpha = QImage21Vae::to_alpha8(decoded, out.height, out.width);
-    // Una imagen opaca sale con el alfa entre 252 y 255; se pide algo más que ruido suelto.
+    // El VAE no llega a los extremos: el fondo transparente sale a 1 y lo opaco entre 252 y 254
+    // (diffusers da lo mismo). Se redondean a 0 y 255, que es lo que mira quien recorta un fondo o
+    // comprueba si un píxel está vacío; la diferencia (menos de un 1,2 % de opacidad) no se ve.
+    for (uint8_t& a : out.alpha) a = a <= kAlphaEmpty ? 0 : a >= kAlphaFull ? 255 : a;
+    // Transparente: más que algún píxel suelto por debajo de lo opaco.
     out.transparent = size_t(std::count_if(out.alpha.begin(), out.alpha.end(), [](uint8_t a) { return a < 250; })) * 1000 > out.alpha.size();
     engine.sync();
     out.spilled_bytes = spill.check();

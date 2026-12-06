@@ -5,8 +5,8 @@
 Comprueba, en un solo proceso:
   1. `ready` con kind "image" y `image.alpha` true;
   2. una imagen opaca sin `alpha`: RGB8 y `transparent` false;
-  3. la misma semilla con `alpha: true`: RGBA8 con los mismos colores y el alfa casi a 255;
-  4. una pegatina con fondo transparente: RGBA8, `transparent` true y buena parte del alfa a 0;
+  3. la misma semilla con `alpha: true`: RGBA8 con los mismos colores y el alfa a 255;
+  4. una pegatina con fondo transparente: RGBA8, `transparent` true y el fondo con alfa 0 exacto;
   5. esa pegatina como adjunto `rgba8` para editarla: la edición sigue siendo transparente;
   6. un adjunto `rgba8` con el stride de RGB8 se rechaza.
 """
@@ -69,17 +69,20 @@ def main():
     check(ev["transparent"] is False, "una foto opaca no es transparente, aunque se pida el alfa")
     colors = bytes(b for i, b in enumerate(rgba) if i % 4 != 3)
     check(colors == rgb, "con alpha, los colores cambian")
-    check(min(alpha_of(rgba, 512, 512)) >= 240, "el alfa de una foto opaca debería estar casi a 255")
+    opaque = alpha_of(rgba, 512, 512)
+    full = sum(1 for a in opaque if a == 255) / len(opaque)
+    check(full > 0.999, f"el alfa de una foto opaca debería ser 255 ({full:.2%})")
     print("PASS opaca: RGB8 sin alpha; con alpha, RGBA8 con los mismos colores")
 
     rt.send({"type": "image", "request_id": "sticker", "prompt": "A cute cartoon cat sticker, isolated on a transparent background",
              "width": 512, "height": 512, "seed": 1, "alpha": True})
     ev, sticker = rt.until("sticker")
     alpha = alpha_of(sticker, 512, 512)
-    clear = sum(1 for a in alpha if a < 8) / len(alpha)
+    clear = sum(1 for a in alpha if a == 0) / len(alpha)
     check(ev["kind"] == "rgba8" and ev["transparent"] is True, f"pegatina: {ev}")
-    check(clear > 0.2, f"la pegatina apenas tiene fondo transparente ({clear:.0%})")
-    print(f"PASS pegatina: {clear:.0%} del alfa por debajo de 8")
+    check(clear > 0.2, f"la pegatina apenas tiene fondo con alfa 0 ({clear:.0%})")
+    check(min(a for a in alpha if a > 0) > 3, "alfa casi vacío que no se ha redondeado a 0")
+    print(f"PASS pegatina: {clear:.0%} del alfa a 0")
 
     rt.send({"type": "attachment", "request_id": "foto", "kind": "rgba8", "width": 512, "height": 512, "stride": 2048,
              "bytes": len(sticker)}, sticker)

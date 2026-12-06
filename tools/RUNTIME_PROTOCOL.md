@@ -222,8 +222,10 @@ viejo que no lo mire verá `max_seq_len: 0`.
   siempre. `ready.image.alpha` dice si el modelo sabe hacer transparencia: hex-image sí (se pide en
   el prompt, «on a transparent background»); FLUX.2 no, y con `alpha` devuelve el alfa a 255.
   `image_result.transparent` va siempre y dice si el alfa trae algo (más de un píxel de cada mil
-  por debajo de 250): una foto opaca de hex-image sale con el alfa entre 252 y 255, así que un
-  cliente puede pedir siempre el alfa y guardar RGB cuando `transparent` es false.
+  por debajo de 250). El VAE de hex-image no llega a los extremos: el runtime redondea a 255 lo
+  que pasa de 251 y a 0 lo que no pasa de 3, así que un fondo transparente es alfa 0 exacto y una
+  foto opaca, 255. Un cliente puede pedir siempre el alfa y guardar RGB cuando `transparent` es
+  false.
 - Referencias con transparencia: se suben como `rgba8`. hex-image hace lo que diffusers: la torre
   de visión las ve sobre blanco y su VAE lee el alfa, así que editar una imagen transparente («hazlo
   azul, sin fondo») la deja transparente si el prompt lo pide. FLUX.2 se queda con los tres
