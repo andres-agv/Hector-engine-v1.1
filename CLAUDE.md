@@ -32,7 +32,10 @@ ctest --test-dir build --output-on-failure -j 1
 
 - Resultado esperado en este equipo: 50 pruebas, 47 pasan y 3 se saltan por falta
   de modelo (`Gemma4VisionRunner26BTest`, `AttentionSplitModelTest`,
-  `Qwen35SessionTest`). Sin `HELIOS_TEST_GEMMA4_HNF` se saltan seis más.
+  `Qwen35SessionTest`). Sin `HELIOS_TEST_GEMMA4_HNF` se saltan seis más. Esa cuenta
+  es de antes de FLUX.2, que añadió `Flux2KernelsTest` y `Flux2PipelineTest` (esta
+  pide `HELIOS_TEST_FLUX2_HNF`); en Linux son 53, 51 pasan y 2 se saltan. Sin
+  repasar aún en Windows.
 - Las pruebas con pesos reales cargan un modelo en la GPU: para antes cualquier
   `helios_server` que esté corriendo (con 8 GB no caben dos).
 - Una prueba que no está en CTest se queda atrás sin que nadie lo note: las que
@@ -281,8 +284,16 @@ Si cambia el protocolo de `helios_runtime` (`ready.protocol`), sube también
   1024×432 (`flux2_dump <hnf> <ref> dit|vae|ref`): 0,8 % en los latentes finales, 50 dB la imagen
   entera. Editar la foto original (1376×592 de salida, 3.182 tokens de referencia): 3,9 s en la
   4070 Ti y 6,1 s en la 2080 Ti, sin recargas.
-  Pendiente: petición en `helios_runtime`, PNG comprimido (ahora sin comprimir) y la variante
-  del DiT en hq44. Checkpoint en `~/Documentos/modelos/FLUX.2-klein-4B`; plan en
+  Variante pequeña para 8 GB: `--escalones todo=hq8,text=hq44,dit=hq44` (4,4 GB). A ojo, misma
+  calidad que FP16 y HQ8 (la composición se mueve, como con cualquier cambio de pesos), y los
+  pasos van más rápidos que en HQ8 (1,49 frente a 2,07 s a 1024²). Con 7,3 GB libres (lastre en la
+  4070 Ti): 1024² en 2,1 s, o 3,4 s cuando recarga el codificador de texto (una imagen de cada dos);
+  HQ8 recarga dos bloques por imagen (7,6 s). Los dos HNF, con ficha y licencia Apache, están en
+  `hex-community/flux2-klein-4b` (subidos el 2026-12-06). `Flux2PipelineTest` (CTest,
+  `HELIOS_TEST_FLUX2_HNF`) prueba la preparación de fotos, la ida y vuelta del VAE, texto a imagen
+  (misma semilla, mismos bytes) y una edición a blanco y negro.
+  Pendiente: petición en `helios_runtime` (la lleva la instancia de Hex), PNG comprimido (ahora
+  sin comprimir) y probar en Windows y en una tarjeta de 8 GB de verdad. Checkpoint en `~/Documentos/modelos/FLUX.2-klein-4B`; plan en
   `informes/PLAN_FLUX2_KLEIN_2026-12-06.md` (no se publica).
 - **El servidor no lleva herramientas**: se quitaron las de búsqueda web
   (2026-12-04), que iban escritas a mano solo para Gemma 4. Declarar y ejecutar

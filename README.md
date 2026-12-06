@@ -55,8 +55,10 @@ safetensors; los convierte [Hector-convert-v10](https://github.com/andres-agv/He
     de PSNR con la referencia;
   - todo junto (`src/flux2_pipeline.*`): con HQ8 (7,6 GB), sin recargar nada a partir
     de la segunda imagen, 1024² en 2,6 s en una 4070 Ti y en 3,9 s en una 2080 Ti;
-    editar una foto de 1376×592, 3,9 s en la 4070 Ti. Falta la petición en
-    `helios_runtime`.
+    editar una foto de 1376×592, 3,9 s en la 4070 Ti. Para 8 GB, la variante HQ44
+    (4,4 GB): 1024² en 2,1-3,4 s con 7,3 GB libres. Los dos HNF están en
+    [hex-community/flux2-klein-4b](https://huggingface.co/hex-community/flux2-klein-4b).
+    Falta la petición en `helios_runtime`.
 - **Visión.** Gemma 4 con torre (E2B/E4B y 26B). Por `helios_runtime` un turno
   admite varias imágenes y las ya procesadas se reaprovechan del KV (comprobado
   con el E4B); `helios_server` admite una por turno. La torre
@@ -149,6 +151,7 @@ está, CTest las lista como no ejecutadas en vez de darlas por buenas:
 | `HELIOS_TEST_GEMMA4_HNF` | Gemma 4 E2B o E4B | `ServerEndToEndTest`, `InferenceSessionGemma4Test`, `InferenceCancellationTest`, `AttentionPrefillModelTest`, `SessionIsolationTest`, `HostRamModelTest` |
 | `HELIOS_TEST_GEMMA4_16H_HNF` | Gemma 4 con 16 cabezas de consulta | `AttentionSplitModelTest` |
 | `HELIOS_TEST_QWEN35_HNF` | Familia Qwen3.5 | `Qwen35SessionTest` |
+| `HELIOS_TEST_FLUX2_HNF` | FLUX.2 [klein] (HQ8 o HQ44) | `Flux2PipelineTest` |
 | `HELIOS_26B_VISION_HNF`, `HELIOS_26B_VISION_ORACLE` | 26B con visión y su oráculo FP32 | `Gemma4VisionRunner26BTest` |
 
 ```bash

@@ -638,6 +638,9 @@ add_test(NAME HostRamTest COMMAND test_host_ram)
 set(HELIOS_TEST_GEMMA4_16H_HNF "" CACHE FILEPATH
     "HNF de Gemma 4 con 16 cabezas de consulta para AttentionSplitModelTest")
 set(HELIOS_TEST_QWEN35_HNF "" CACHE FILEPATH "HNF de la familia Qwen3.5 para Qwen35SessionTest")
+set(HELIOS_TEST_FLUX2_HNF "" CACHE FILEPATH "HNF de FLUX.2 [klein] para Flux2PipelineTest")
+add_executable(test_flux2_pipeline tests/test_flux2_pipeline.cpp)
+target_link_libraries(test_flux2_pipeline PRIVATE helios-engine)
 function(helios_model_test name target model)
     add_test(NAME ${name} COMMAND ${CMAKE_COMMAND} -DEXE=$<TARGET_FILE:${target}>
              "-DMODEL=${model}" "-DARGS=${ARGN}" -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_with_model.cmake)
@@ -651,6 +654,7 @@ helios_model_test(AttentionSplitModelTest test_attention_split_model "${HELIOS_T
 helios_model_test(Qwen35SessionTest test_qwen35_session "${HELIOS_TEST_QWEN35_HNF}")
 helios_model_test(SessionIsolationTest sesiones_test "${HELIOS_TEST_GEMMA4_HNF}")
 helios_model_test(HostRamModelTest test_host_ram "${HELIOS_TEST_GEMMA4_HNF}")
+helios_model_test(Flux2PipelineTest test_flux2_pipeline "${HELIOS_TEST_FLUX2_HNF}")
 
 # ============================================================================
 # Info
