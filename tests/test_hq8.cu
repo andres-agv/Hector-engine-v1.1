@@ -1,4 +1,4 @@
-// HQ8K kernel check on synthetic blocks, independent of model files. d, every u8 step
+// HQ8 kernel check on synthetic blocks, independent of model files. d, every u8 step
 // and every int8 code are random, so all header bytes and code positions are used. The
 // reference decoder follows the layout documented in kernels/hq8_gemv.cuh.
 #include "kernels.hpp"
@@ -59,7 +59,7 @@ static int check_shape(int K, int N, std::mt19937& rng) {
     int failures = 0;
 
     // Dequant: the FP16 of the reference value, at most one ulp apart.
-    launch_dequant_hq8k(dw, dd, K, N); ck(cudaDeviceSynchronize());
+    launch_dequant_hq8(dw, dd, K, N); ck(cudaDeviceSynchronize());
     std::vector<half> deq(w.size()); ck(cudaMemcpy(deq.data(), dd, deq.size() * 2, cudaMemcpyDeviceToHost));
     size_t off = 0;
     for (size_t i = 0; i < w.size(); ++i) {
@@ -85,9 +85,9 @@ static int check_shape(int K, int N, std::mt19937& rng) {
         printf("K=%d N=%d GEMV %-6s rel error %.2e\n", K, N, v.name, e);
         failures += !(e < 1e-3);
     }
-    launch_matmul_hq8k(dx, dw, dy, 1, K, N); ck(cudaDeviceSynchronize());
+    launch_matmul_hq8(dx, dw, dy, 1, K, N); ck(cudaDeviceSynchronize());
     const double e1 = rel_error(1);
-    launch_matmul_hq8k(dx, dw, dy, M, K, N); ck(cudaDeviceSynchronize());
+    launch_matmul_hq8(dx, dw, dy, M, K, N); ck(cudaDeviceSynchronize());
     const double em = rel_error(M);
     printf("K=%d N=%d dispatch M=1 %.2e, M=%d (cuBLAS FP32) %.2e\n", K, N, e1, M, em);
     failures += !(e1 < 1e-3) + !(em < 1e-3);
@@ -96,7 +96,7 @@ static int check_shape(int K, int N, std::mt19937& rng) {
     const int32_t ids_host[4] = {0, N - 1, N / 2, N};
     int32_t* ids; ck(cudaMalloc(&ids, sizeof(ids_host)));
     ck(cudaMemcpy(ids, ids_host, sizeof(ids_host), cudaMemcpyHostToDevice));
-    launch_embedding_hq8k(ids, dw, dd, 1, 4, N, K); ck(cudaDeviceSynchronize());
+    launch_embedding_hq8(ids, dw, dd, 1, 4, N, K); ck(cudaDeviceSynchronize());
     std::vector<half> rows(size_t(4) * K); ck(cudaMemcpy(rows.data(), dd, rows.size() * 2, cudaMemcpyDeviceToHost));
     size_t bad = 0;
     for (int t = 0; t < 4; ++t)

@@ -9,6 +9,8 @@
 // pesos del fichero capa a capa.
 
 #include "kernels.hpp"
+
+#include <sstream>
 #include "qwen35_vision.hpp"
 
 #include <algorithm>
@@ -97,8 +99,30 @@ struct Device {
 }  // namespace
 
 bool Qwen35VisionConfig::read(const ModelConfig& config) {
-    if (config.get<std::string>("vision_family", "") != "qwen3_5") return false;
     const auto number = [&](const char* key) { return uint32_t(config.get<int64_t>(key, 0)); };
+    if (config.get<std::string>("image_family", "") == "qimage21") {
+        // Qwen-Image-2.1: la misma torre (Qwen3-VL) con deepstack y sus propias claves.
+        depth = number("vision_depth");
+        hidden = number("vision_hidden");
+        heads = number("vision_heads");
+        intermediate = number("vision_intermediate");
+        patch = number("vision_patch");
+        merge = number("vision_merge");
+        temporal = number("vision_temporal_patch");
+        out_hidden = number("vision_out_hidden");
+        grid_side = uint32_t(std::lround(std::sqrt(double(number("vision_position_embeddings")))));
+        image_token = int32_t(config.get<int64_t>("text_image_token_id", -1));
+        start_token = int32_t(config.get<int64_t>("text_vision_start_id", -1));
+        end_token = int32_t(config.get<int64_t>("text_vision_end_id", -1));
+        deepstack.clear();
+        std::stringstream in(config.get<std::string>("vision_deepstack", ""));
+        for (std::string item; std::getline(in, item, ',');) deepstack.push_back(uint32_t(std::stod(item)));
+        // El pipeline lleva cada referencia a la resolución de salida (1024² de área, múltiplos de
+        // 32), que puede pasar un poco del área exacta: 1,25 veces de margen y la torre no la reduce.
+        const uint32_t side = number("image_output_resolution") / std::max<uint32_t>(patch, 1);
+        max_patches = side * side * 5 / 4;
+    } else {
+        if (config.get<std::string>("vision_family", "") != "qwen3_5") return false;
     depth = number("vision_depth");
     hidden = number("vision_hidden_size");
     heads = number("vision_num_heads");
@@ -111,6 +135,7 @@ bool Qwen35VisionConfig::read(const ModelConfig& config) {
     image_token = int32_t(config.get<int64_t>("image_token_id", -1));
     start_token = int32_t(config.get<int64_t>("vision_start_token_id", -1));
     end_token = int32_t(config.get<int64_t>("vision_end_token_id", -1));
+    }
     if (const char* limit = getenv("HELIOS_VISION_MAX_PARCHES")) {
         const int requested = std::atoi(limit);
         if (requested > 0) max_patches = uint32_t(requested);
@@ -164,9 +189,11 @@ const TensorEntry& Qwen35VisionRunner::tensor(const std::string& name) const {
 }
 
 bool Qwen35VisionRunner::run(const Gemma4RgbView& image, half* output, Qwen35ImageGrid& grid,
-                             cudaStream_t stream, std::string* error) {
+                             cudaStream_t stream, std::string* error, const std::vector<half*>& deepstack_out) {
     try {
         const Qwen35VisionConfig& c = config_;
+        if (!c.deepstack.empty() && deepstack_out.size() != c.deepstack.size())
+            throw std::runtime_error("la torre tiene deepstack y no se le han dado sus destinos");
         uint32_t width = 0, height = 0;
         if (!qwen35_vision_target_size(image.width, image.height, c, width, height, error)) return false;
         std::vector<uint8_t> pixels;
@@ -305,6 +332,15 @@ bool Qwen35VisionRunner::run(const Gemma4RgbView& image, half* output, Qwen35Ima
             linear(normed.data, "mlp.fc1", wide.data, n, W, I, GELU_TANH);
             linear(wide.data, "mlp.fc2", temp.data, n, I, W, NONE);
             kernels::launch_add_fp16(x.data, temp.data, x.data, size_t(n) * W, stream);
+            // Deepstack: los 2×2 parches de cada bloque juntos, norma sobre los 4·ancho y la MLP.
+            for (size_t j = 0; j < c.deepstack.size(); ++j) {
+                if (c.deepstack[j] != layer) continue;
+                load("vision.deepstack" + std::to_string(j) + ".");
+                kernels::launch_layernorm_fp16(x.data, weight("norm.weight"), weight("norm.bias"), merged.data, int(tokens), int(MW),
+                                               1e-6f, stream);
+                linear(merged.data, "fc1", wide.data, tokens, MW, MW, GELU);
+                linear(wide.data, "fc2", deepstack_out[j], tokens, MW, c.out_hidden, NONE);
+            }
         }
 
         // La fusión: los cuatro parches de cada bloque van seguidos, así que juntarlos es

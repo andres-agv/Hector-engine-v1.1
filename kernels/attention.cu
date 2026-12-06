@@ -779,7 +779,8 @@ __device__ __forceinline__ void attention_prefill_cached_body(
     int max_seq_len,
     int cache_slots,
     float scale,
-    int window_size
+    int window_size,
+    int key_limit = 0                    // > 0: ninguna query ve claves desde esta posición
 ) {
     const int q_idx = blockIdx.x;        // 0..seq_new-1
     const int h = blockIdx.y;            // 0..num_heads-1
@@ -788,7 +789,10 @@ __device__ __forceinline__ void attention_prefill_cached_body(
     if (q_idx >= seq_new || h >= num_heads) return;
 
     const int kv_h = (num_kv_heads == num_heads) ? h : (h / (num_heads / num_kv_heads));
-    const int total_kv = past_len + q_idx + 1;   // causal: hasta mi posición
+    // Causal: hasta mi posición. Con key_limit, además, solo las claves anteriores a él: así
+    // los tokens de relleno de un codificador (FLUX.2) ven el prompt y no a otros rellenos.
+    const int causal_kv = past_len + q_idx + 1;
+    const int total_kv = key_limit > 0 && causal_kv > key_limit ? key_limit : causal_kv;
 
     const int q_base = (q_idx * num_heads + h) * head_dim;
     float q_reg[ValuesPerThread];
@@ -893,9 +897,9 @@ __global__ void attention_prefill_cached_kernel(
     const half* __restrict__ q, const half* __restrict__ k,
     const half* __restrict__ v, half* __restrict__ output,
     int seq_new, int past_len, int heads, int kv_heads, int head_dim,
-    int max_seq_len, int cache_slots, float scale, int window_size) {
+    int max_seq_len, int cache_slots, float scale, int window_size, int key_limit) {
     attention_prefill_cached_body<false>(q, k, v, output, seq_new, past_len,
-        heads, kv_heads, head_dim, max_seq_len, cache_slots, scale, window_size);
+        heads, kv_heads, head_dim, max_seq_len, cache_slots, scale, window_size, key_limit);
 }
 
 // Two CTAs/SM on sm_89, without spilling the Q/accumulator registers.
@@ -932,7 +936,22 @@ void launch_attention_prefill_cached_fp16(
     attention_prefill_cached_kernel<<<grid, ATTN_BLOCK, smem, stream>>>(
         q, k_cache, v_cache, output,
         seq_new, past_len, num_heads, num_kv_heads, head_dim,
-        max_seq_len, cache_slots, scale, window_size
+        max_seq_len, cache_slots, scale, window_size, 0
+    );
+}
+
+void launch_attention_prefill_limited_fp16(
+    const half* q, const half* k_cache, const half* v_cache, half* output,
+    int seq_new, int past_len, int num_heads, int num_kv_heads,
+    int head_dim, int max_seq_len, float scale, int key_limit,
+    cudaStream_t stream, int cache_slots) {
+    if (cache_slots <= 0) cache_slots = max_seq_len;
+    dim3 grid(seq_new, num_heads);
+    size_t smem = (2 * ATTN_WARPS + ATTN_WARPS * MAX_HD_PER_THREAD * WARP_SIZE) * sizeof(float);
+    attention_prefill_cached_kernel<<<grid, ATTN_BLOCK, smem, stream>>>(
+        q, k_cache, v_cache, output,
+        seq_new, past_len, num_heads, num_kv_heads, head_dim,
+        max_seq_len, cache_slots, scale, 0, key_limit
     );
 }
 
@@ -995,7 +1014,10 @@ __global__ void qk_norm_rope_kernel(
     // Qwen3.5 con imágenes: posición de cada fila en tres ejes (tiempo, fila, columna),
     // [seq_len, 3]. Cada frecuencia usa un eje por turnos. Sin esto, la posición es el
     // puesto en la caché, que deja de valer en cuanto hay una imagen en el contexto.
-    const int32_t* __restrict__ positions3
+    const int32_t* __restrict__ positions3,
+    // Frecuencias de este índice en adelante van al eje del tiempo (Qwen3-VL: 3 · la sección de
+    // alto, 60 de 64); por debajo, el eje i % 3. Qwen3.5 lo reparte todo por turnos.
+    int axes3_limit
 ) {
     const int total_heads = num_heads + (WRITE_CACHE ? 2 * num_kv_heads : num_kv_heads);
     const int blk = blockIdx.x;
@@ -1069,7 +1091,7 @@ __global__ void qk_norm_rope_kernel(
     for (int i = threadIdx.x; i < head_dim; i += blockDim.x) {
         if (i < half_rot) {
             float freq = 1.0f / powf(theta_base, float(2 * i) / float(rotary_dim));
-            const float at = positions3 ? float(positions3[s * 3 + (i % 3)]) / scaling_factor : pos;
+            const float at = positions3 ? float(positions3[s * 3 + (i < axes3_limit ? i % 3 : 0)]) / scaling_factor : pos;
             float angle = at * freq;
             float c = cosf(angle);
             float sn = sinf(angle);
@@ -1088,7 +1110,7 @@ void launch_qk_norm_rope_fp16(
     half* q, half* k, const half* q_norm_w, const half* k_norm_w,
     int batch_size, int seq_len, int num_heads, int num_kv_heads,
     int head_dim, int rotary_dim, int position_offset, float eps,
-    float theta, float scaling_factor, cudaStream_t stream, const int32_t* positions3
+    float theta, float scaling_factor, cudaStream_t stream, const int32_t* positions3, int axes3_limit
 ) {
     if (rotary_dim <= 0) rotary_dim = head_dim;
     if (scaling_factor <= 0.0f) scaling_factor = 1.0f;
@@ -1099,14 +1121,14 @@ void launch_qk_norm_rope_fp16(
         q, k, q_norm_w, k_norm_w, batch_size, seq_len,
         num_heads, num_kv_heads, head_dim, rotary_dim,
         position_offset, nullptr, eps, theta, scaling_factor,
-        nullptr, nullptr, nullptr, 0, positions3);
+        nullptr, nullptr, nullptr, 0, positions3, axes3_limit);
 }
 
 void launch_qk_norm_rope_fp16_dp(
     half* q, half* k, const half* q_norm_w, const half* k_norm_w,
     int batch_size, int seq_len, int num_heads, int num_kv_heads,
     int head_dim, int rotary_dim, const int32_t* d_position_offset, float eps,
-    float theta, float scaling_factor, cudaStream_t stream, const int32_t* positions3
+    float theta, float scaling_factor, cudaStream_t stream, const int32_t* positions3, int axes3_limit
 ) {
     if (rotary_dim <= 0) rotary_dim = head_dim;
     if (scaling_factor <= 0.0f) scaling_factor = 1.0f;
@@ -1117,7 +1139,7 @@ void launch_qk_norm_rope_fp16_dp(
         q, k, q_norm_w, k_norm_w, batch_size, seq_len,
         num_heads, num_kv_heads, head_dim, rotary_dim,
         0, d_position_offset, eps, theta, scaling_factor,
-        nullptr, nullptr, nullptr, 0, positions3);
+        nullptr, nullptr, nullptr, 0, positions3, axes3_limit);
 }
 
 // Variante fusionada: ademas de normar y rotar, escribe K y V en el cache.
@@ -1129,7 +1151,7 @@ void launch_qk_norm_rope_kv_fp16(
     int batch_size, int seq_len, int num_heads, int num_kv_heads,
     int head_dim, int rotary_dim, int position_offset,
     const int32_t* d_position_offset, int max_seq_len, float eps,
-    float theta, float scaling_factor, cudaStream_t stream, const int32_t* positions3
+    float theta, float scaling_factor, cudaStream_t stream, const int32_t* positions3, int axes3_limit
 ) {
     if (rotary_dim <= 0) rotary_dim = head_dim;
     if (scaling_factor <= 0.0f) scaling_factor = 1.0f;
@@ -1141,13 +1163,13 @@ void launch_qk_norm_rope_kv_fp16(
             q, k, q_norm_w, k_norm_w, batch_size, seq_len,
             num_heads, num_kv_heads, head_dim, rotary_dim,
             0, d_position_offset, eps, theta, scaling_factor,
-            v, k_cache, v_cache, max_seq_len, positions3);
+            v, k_cache, v_cache, max_seq_len, positions3, axes3_limit);
     } else {
         qk_norm_rope_kernel<false, true><<<num_blocks, block_size, smem, stream>>>(
             q, k, q_norm_w, k_norm_w, batch_size, seq_len,
             num_heads, num_kv_heads, head_dim, rotary_dim,
             position_offset, nullptr, eps, theta, scaling_factor,
-            v, k_cache, v_cache, max_seq_len, positions3);
+            v, k_cache, v_cache, max_seq_len, positions3, axes3_limit);
     }
 }
 

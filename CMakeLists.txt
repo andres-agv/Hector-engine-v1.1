@@ -133,6 +133,17 @@ set(ENGINE_SOURCES
     src/gemma4_unified_adapter.cpp
     src/graph_builder.cpp
     src/graph_qwen4.cpp
+    src/flux2_text_encoder.cpp
+    src/flux2_dit.cpp
+    src/flux2_vae.cpp
+    src/flux2_pipeline.cpp
+    src/vram_budget.cpp
+    src/host_weight_streamer.cpp
+    src/qimage21_text_encoder.cpp
+    src/qimage21_dit.cpp
+    src/qimage21_vae.cpp
+    src/qimage21_pipeline.cpp
+    src/png_write.cpp
     src/sampler.cpp
     src/htf_tokenizer.cpp
     src/chat_template.cpp
@@ -146,7 +157,7 @@ set(KERNEL_SOURCES
     kernels/activations.cu
     kernels/normalization.cu
     kernels/linear.cu
-    kernels/matmul_hq31k.cu
+    kernels/matmul_hq31.cu
     kernels/matmul_hqs_compact.cu
     kernels/matmul_cublas.cu
     kernels/hqs_v3.cu
@@ -163,6 +174,8 @@ set(KERNEL_SOURCES
     kernels/moe.cu
     kernels/delta_net.cu
     kernels/hyper_conn.cu
+    kernels/flux2.cu
+    kernels/flux2_vae.cu
     kernels/register_kernels.cpp
 )
 
@@ -239,8 +252,9 @@ target_link_libraries(helios-engine PUBLIC
     ${XXHASH_LIBRARY}
 )
 if(WIN32)
-    # platform.cpp: presupuesto de memoria compartida de la GPU (gpu_shared_budget_bytes).
-    target_link_libraries(helios-engine PUBLIC dxgi)
+    # platform.cpp: presupuesto de memoria compartida de la GPU (gpu_shared_budget_bytes) y
+    # la VRAM que usan otros procesos (contadores de rendimiento, gpu_vram_used_by_others).
+    target_link_libraries(helios-engine PUBLIC dxgi pdh)
 endif()
 if(ZLIB_FOUND)
     target_link_libraries(helios-engine PUBLIC ZLIB::ZLIB)
@@ -272,11 +286,11 @@ target_link_libraries(test_engine PRIVATE helios-engine)
 add_executable(test_kernels tests/test_kernels.cu)
 target_link_libraries(test_kernels PRIVATE helios-engine)
 
-# HQ3.1K additive dtype/layout and CUDA GEMV
-add_executable(test_hq31k tests/test_hq31k.cu)
-target_link_libraries(test_hq31k PRIVATE helios-engine)
+# HQ3.1 additive dtype/layout and CUDA GEMV
+add_executable(test_hq31 tests/test_hq31.cu)
+target_link_libraries(test_hq31 PRIVATE helios-engine)
 
-# Experimental HQ6.2K input-embedding lookup (no general matmul contract)
+# Experimental HQ6.2 input-embedding lookup (no general matmul contract)
 add_executable(test_hq62_embedding tests/test_hq62_embedding.cu)
 target_link_libraries(test_hq62_embedding PRIVATE helios-engine)
 
@@ -285,7 +299,7 @@ target_link_libraries(test_hq62_embedding PRIVATE helios-engine)
 add_executable(test_hqs_wide tests/test_hqs_wide.cu)
 target_link_libraries(test_hqs_wide PRIVATE helios-engine)
 
-# Symmetric HQ4.2K/HQ5.2K CPU/CUDA parity for decode, prefill and embedding.
+# Symmetric HQ4.2/HQ5.2 CPU/CUDA parity for decode, prefill and embedding.
 add_executable(test_hqs_symmetric tests/test_hqs_symmetric.cu)
 target_link_libraries(test_hqs_symmetric PRIVATE helios-engine)
 
@@ -331,6 +345,8 @@ add_executable(test_delta_net tests/test_delta_net.cu)
 target_link_libraries(test_delta_net PRIVATE helios-engine)
 add_executable(test_hyper_conn tests/test_hyper_conn.cu)
 target_link_libraries(test_hyper_conn PRIVATE helios-engine)
+add_executable(test_flux2_kernels tests/test_flux2_kernels.cu)
+target_link_libraries(test_flux2_kernels PRIVATE helios-engine)
 
 # Qwen3.5 capa a capa: vuelca cada salida para compararla con tools/qwen35/qwen35_ref.py.
 # No es un add_test: necesita un HNF que no vive en el repositorio.
@@ -338,6 +354,17 @@ add_executable(qwen35_dump tools/qwen35/qwen35_dump.cu)
 target_link_libraries(qwen35_dump PRIVATE helios-engine)
 add_executable(qwen35_vision_dump tools/qwen35/qwen35_vision_dump.cu)
 target_link_libraries(qwen35_vision_dump PRIVATE helios-engine)
+
+# FLUX.2 [klein] frente a tools/flux2/flux2_ref.py. No es un add_test: necesita el HNF y los
+# volcados de la referencia, que no viven en el repositorio.
+add_executable(flux2_dump tools/flux2/flux2_dump.cu tools/stb_image_impl.cpp)
+target_link_libraries(flux2_dump PRIVATE helios-engine)
+add_executable(flux2_generate tools/flux2/flux2_generate.cu tools/stb_image_impl.cpp)
+target_link_libraries(flux2_generate PRIVATE helios-engine)
+add_executable(qimage21_dump tools/qimage/qimage21_dump.cu)
+target_link_libraries(qimage21_dump PRIVATE helios-engine)
+add_executable(qimage21_generate tools/qimage/qimage21_generate.cu tools/stb_image_impl.cpp)
+target_link_libraries(qimage21_generate PRIVATE helios-engine)
 
 # Cola MoE de una capa real contra el oraculo FP32. Necesita references/ y no es
 # un add_test porque esos datos no viven en el repositorio.
@@ -419,7 +446,7 @@ add_test(NAME MemoryPoolTest COMMAND test_memory)
 add_test(NAME CommandBufferTest COMMAND test_command)
 add_test(NAME EngineTest COMMAND test_engine)
 add_test(NAME KernelTest COMMAND test_kernels)
-add_test(NAME HQ31KTest COMMAND test_hq31k)
+add_test(NAME HQ31Test COMMAND test_hq31)
 add_test(NAME HQ62EmbeddingTest COMMAND test_hq62_embedding)
 add_test(NAME HqsWideKTest COMMAND test_hqs_wide)
 add_test(NAME HqsSymmetricTest COMMAND test_hqs_symmetric)
@@ -445,6 +472,7 @@ add_test(NAME Gemma4SplitTest COMMAND test_gemma4_split)
 add_test(NAME Gemma4MoeTest COMMAND test_gemma4_moe ${CMAKE_SOURCE_DIR}/tests/data/gemma4_moe_small.bin)
 add_test(NAME DeltaNetTest COMMAND test_delta_net)
 add_test(NAME HyperConnTest COMMAND test_hyper_conn)
+add_test(NAME Flux2KernelsTest COMMAND test_flux2_kernels)
 add_test(NAME Gemma4PleTest COMMAND test_gemma4_ple)
 add_test(NAME Gemma4GraphTest COMMAND test_gemma4_graph)
 add_test(NAME Gemma4KVTest COMMAND test_gemma4_kv)
@@ -621,6 +649,12 @@ add_test(NAME HostRamTest COMMAND test_host_ram)
 set(HELIOS_TEST_GEMMA4_16H_HNF "" CACHE FILEPATH
     "HNF de Gemma 4 con 16 cabezas de consulta para AttentionSplitModelTest")
 set(HELIOS_TEST_QWEN35_HNF "" CACHE FILEPATH "HNF de la familia Qwen3.5 para Qwen35SessionTest")
+set(HELIOS_TEST_FLUX2_HNF "" CACHE FILEPATH "HNF de FLUX.2 [klein] para Flux2PipelineTest")
+set(HELIOS_TEST_QIMAGE21_HNF "" CACHE FILEPATH "HNF de Qwen-Image-2.1 (hex-image) para QImage21PipelineTest")
+add_executable(test_qimage21_pipeline tests/test_qimage21_pipeline.cpp)
+target_link_libraries(test_qimage21_pipeline PRIVATE helios-engine)
+add_executable(test_flux2_pipeline tests/test_flux2_pipeline.cpp)
+target_link_libraries(test_flux2_pipeline PRIVATE helios-engine)
 function(helios_model_test name target model)
     add_test(NAME ${name} COMMAND ${CMAKE_COMMAND} -DEXE=$<TARGET_FILE:${target}>
              "-DMODEL=${model}" "-DARGS=${ARGN}" -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_with_model.cmake)
@@ -634,6 +668,8 @@ helios_model_test(AttentionSplitModelTest test_attention_split_model "${HELIOS_T
 helios_model_test(Qwen35SessionTest test_qwen35_session "${HELIOS_TEST_QWEN35_HNF}")
 helios_model_test(SessionIsolationTest sesiones_test "${HELIOS_TEST_GEMMA4_HNF}")
 helios_model_test(HostRamModelTest test_host_ram "${HELIOS_TEST_GEMMA4_HNF}")
+helios_model_test(Flux2PipelineTest test_flux2_pipeline "${HELIOS_TEST_FLUX2_HNF}")
+helios_model_test(QImage21PipelineTest test_qimage21_pipeline "${HELIOS_TEST_QIMAGE21_HNF}")
 
 # ============================================================================
 # Info

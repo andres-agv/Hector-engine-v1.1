@@ -61,9 +61,9 @@ void write_half(std::vector<uint8_t>& bytes, size_t offset, float value) {
     std::memcpy(bytes.data() + offset, &encoded, sizeof(encoded));
 }
 
-void encode_test_hq51k_block(std::vector<uint8_t>& block, float min_base,
+void encode_test_hq51_block(std::vector<uint8_t>& block, float min_base,
                              int q_offset) {
-    require(block.size() == 200, "HQ51K test block size");
+    require(block.size() == 200, "HQ51 test block size");
     write_half(block, 0, 31.0f); // d_scale; q_scale=15 yields scoeff=1
     write_half(block, 2, 0.0f);  // d_min
     write_half(block, 4, min_base);
@@ -80,7 +80,7 @@ void encode_test_hq51k_block(std::vector<uint8_t>& block, float min_base,
     }
 }
 
-float decode_hq51k_element(const uint8_t* block, int in_block) {
+float decode_hq51_element(const uint8_t* block, int in_block) {
     half d_scale_h{}, d_min_h{}, min_base_h{};
     std::memcpy(&d_scale_h, block, 2);
     std::memcpy(&d_min_h, block + 2, 2);
@@ -105,21 +105,21 @@ float decode_hq51k_element(const uint8_t* block, int in_block) {
 
 
 
-std::vector<float> run_hq51k_embedding(const std::vector<uint8_t>& table,
+std::vector<float> run_hq51_embedding(const std::vector<uint8_t>& table,
                                        const std::vector<int32_t>& ids,
                                        int vocab, int dim) {
     uint8_t* device_table = nullptr;
     int32_t* device_ids = nullptr;
     half* device_output = nullptr;
-    cuda_require(cudaMalloc(&device_table, table.size()), "HQ51K table allocation");
-    cuda_require(cudaMalloc(&device_ids, ids.size() * sizeof(int32_t)), "HQ51K ids allocation");
+    cuda_require(cudaMalloc(&device_table, table.size()), "HQ51 table allocation");
+    cuda_require(cudaMalloc(&device_ids, ids.size() * sizeof(int32_t)), "HQ51 ids allocation");
     cuda_require(cudaMalloc(&device_output, ids.size() * dim * sizeof(half)),
-                 "HQ51K output allocation");
+                 "HQ51 output allocation");
     cudaMemcpy(device_table, table.data(), table.size(), cudaMemcpyHostToDevice);
     cudaMemcpy(device_ids, ids.data(), ids.size() * sizeof(int32_t), cudaMemcpyHostToDevice);
-    launch_embedding_hq51k(device_ids, device_table, device_output,
+    launch_embedding_hq51(device_ids, device_table, device_output,
                            1, ids.size(), vocab, dim);
-    cuda_require(cudaDeviceSynchronize(), "HQ51K embedding synchronize");
+    cuda_require(cudaDeviceSynchronize(), "HQ51 embedding synchronize");
     std::vector<half> output(ids.size() * dim);
     cudaMemcpy(output.data(), device_output, output.size() * sizeof(half),
                cudaMemcpyDeviceToHost);
@@ -392,23 +392,23 @@ void test_proportional_rope() {
     std::cout << "PASS: proportional RoPE full-head pairing" << std::endl;
 }
 
-void test_hq51k_embedding_lookup() {
+void test_hq51_embedding_lookup() {
     std::vector<uint8_t> table(400, 0);
     std::vector<uint8_t> block0(200, 0), block1(200, 0);
-    encode_test_hq51k_block(block0, -2.0f, 0);
-    encode_test_hq51k_block(block1, 1.0f, 7);
+    encode_test_hq51_block(block0, -2.0f, 0);
+    encode_test_hq51_block(block1, 1.0f, 7);
     std::memcpy(table.data(), block0.data(), 200);
     std::memcpy(table.data() + 200, block1.data(), 200);
     const std::vector<int32_t> ids{1, 0, -1};
-    const std::vector<float> output = run_hq51k_embedding(table, ids, 2, 256);
+    const std::vector<float> output = run_hq51_embedding(table, ids, 2, 256);
     for (int d = 0; d < 256; ++d) {
-        require(std::fabs(output[d] - decode_hq51k_element(block1.data(), d)) < 0.003f,
-                "HQ51K row 1 lookup mismatch");
-        require(std::fabs(output[256 + d] - decode_hq51k_element(block0.data(), d)) < 0.003f,
-                "HQ51K row 0 lookup mismatch");
-        require(output[512 + d] == 0.0f, "HQ51K invalid token must produce zeros");
+        require(std::fabs(output[d] - decode_hq51_element(block1.data(), d)) < 0.003f,
+                "HQ51 row 1 lookup mismatch");
+        require(std::fabs(output[256 + d] - decode_hq51_element(block0.data(), d)) < 0.003f,
+                "HQ51 row 0 lookup mismatch");
+        require(output[512 + d] == 0.0f, "HQ51 invalid token must produce zeros");
     }
-    std::cout << "PASS: synthetic HQ51K embedding row lookup" << std::endl;
+    std::cout << "PASS: synthetic HQ51 embedding row lookup" << std::endl;
 }
 
 
@@ -419,10 +419,10 @@ void test_real_ple_row(const std::string& path) {
     for (const auto& tensor : loader.tensors()) {
         if (tensor.name == "text.ple.token_embedding.weight") ple = &tensor;
     }
-    require(ple != nullptr && ple->dtype == "hq51k" && ple->shape.size() == 2,
-            "real compact HNF has no HQ51K PLE table");
+    require(ple != nullptr && ple->dtype == "hq51" && ple->shape.size() == 2,
+            "real compact HNF has no HQ51 PLE table");
     const int dim = ple->shape[1];
-    require(dim % 256 == 0, "PLE row must align to HQ51K blocks");
+    require(dim % 256 == 0, "PLE row must align to HQ51 blocks");
     const size_t row_bytes = size_t(dim / 256) * 200;
     constexpr int token_id = 42;
     std::vector<uint8_t> row(row_bytes);
@@ -431,14 +431,14 @@ void test_real_ple_row(const std::string& path) {
     input.read(reinterpret_cast<char*>(row.data()), row.size());
     require(input.good(), "cannot read selected PLE row");
 
-    const std::vector<float> output = run_hq51k_embedding(row, {0}, 1, dim);
+    const std::vector<float> output = run_hq51_embedding(row, {0}, 1, dim);
     for (int d = 0; d < dim; ++d) {
         const uint8_t* block = row.data() + size_t(d / 256) * 200;
-        const float expected = decode_hq51k_element(block, d % 256);
+        const float expected = decode_hq51_element(block, d % 256);
         require(std::fabs(output[d] - expected) < 0.003f,
                 "real PLE row mismatch at dimension " + std::to_string(d));
     }
-    std::cout << "PASS: real PLE HQ51K row 42 (" << dim << " values, "
+    std::cout << "PASS: real PLE HQ51 row 42 (" << dim << " values, "
               << row_bytes << " bytes read)" << std::endl;
 }
 
@@ -455,7 +455,7 @@ int main(int argc, char** argv) {
     test_embedding_scale_and_gelu();
     test_layer_scalar_and_softcap();
     test_proportional_rope();
-    test_hq51k_embedding_lookup();
+    test_hq51_embedding_lookup();
     if (argc == 2) test_real_ple_row(argv[1]);
     require(argc <= 2, "Usage: test_gemma4_primitives [compact-gemma4.hnf]");
     return 0;

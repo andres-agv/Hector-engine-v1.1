@@ -14,7 +14,7 @@ int main(){try{
  size_t comparisons=0;
  for(int bits:{3,4,5})for(int group:{16,32})for(int K:{8,248,256,264,3840,15360,16384,16640,33000}){
   const int N=7,Mmax=17,h=group==16?12:8,stride=h+bits*32,sb=(K+255)/256,rbits=std::max(bits,4),rstride=24+rbits*32;
-  const std::string name="hq"+std::to_string(bits)+"3k_g"+std::to_string(group);
+  const std::string name="hq"+std::to_string(bits)+"3_g"+std::to_string(group);
   const auto id=DTypeRegistry::instance().get_id(name);need(id!=DTYPE_INVALID,"dtype absent");need(dtype_size(id,256)==size_t(stride),"dtype size");
   std::vector<uint8_t>w(size_t(N)*sb*stride,0),ref(size_t(N)*sb*rstride,0);
   std::vector<half>expanded(size_t(N)*K),input(size_t(Mmax)*K);
@@ -40,7 +40,7 @@ int main(){try{
   kernels::launch_dequant_hqs_v3(dw,de,K,N,bits,group);ck(cudaDeviceSynchronize());std::vector<half>got(expanded.size());ck(cudaMemcpy(got.data(),de,got.size()*2,cudaMemcpyDeviceToHost));need(!memcmp(got.data(),expanded.data(),got.size()*2),"dequant mismatch");comparisons+=got.size();
   for(int M:{1,8,9,17}){
    kernels::launch_matmul_hqs_v3(dx,dw,dy,M,K,N,bits,group);
-   auto base=rbits==4?kernels::launch_matmul_hq42k:kernels::launch_matmul_hq52k;base(dx,dr,dyref,M,K,N,nullptr);ck(cudaDeviceSynchronize());
+   auto base=rbits==4?kernels::launch_matmul_hq42:kernels::launch_matmul_hq52;base(dx,dr,dyref,M,K,N,nullptr);ck(cudaDeviceSynchronize());
    std::vector<half>a(M*N),b(M*N);ck(cudaMemcpy(a.data(),dy,a.size()*2,cudaMemcpyDeviceToHost));ck(cudaMemcpy(b.data(),dyref,b.size()*2,cudaMemcpyDeviceToHost));need(!memcmp(a.data(),b.data(),a.size()*2),"matmul mismatch");comparisons+=a.size();
    // Warm allocations/tuning first, then check the real captured launcher.
    cudaStream_t stream;ck(cudaStreamCreate(&stream));cudaGraph_t graph;cudaGraphExec_t exec;

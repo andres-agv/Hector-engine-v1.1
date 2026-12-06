@@ -39,6 +39,46 @@ safetensors; los convierte [Hector-convert-v10](https://github.com/andres-agv/He
   Q8_0 por bloques de 32. En Windows, donde la GPU no lee ese mapeo, la CPU copia las
   filas de cada token a un búfer pequeño en vez de anclar los 11 GB de la tabla. Falta la atención dispersa (QSA), sin la que solo
   coincide con la referencia hasta unos 2.000 tokens de contexto.
+- **Generación de imagen.** FLUX.2 [klein] 4B (Apache 2.0) genera ya en el motor,
+  de principio a fin, texto a imagen y edición a partir de fotos:
+  `flux2_generate <hnf> "<prompt>" salida.png [--size N] [--ref foto.png|jpg]...`. El
+  conversor escribe su HNF (codificador Qwen3, transformer de difusión y VAE,
+  componentes de tipo 5 y 6); `tools/flux2/flux2_ref.py` es la referencia con
+  diffusers y `flux2_dump` compara el motor con ella pieza a pieza:
+  - codificador (`src/flux2_text_encoder.*`): 0,1-0,2 % en los tokens reales; el
+    relleno solo ve el prompt real (límite de claves en la atención de prefill);
+  - DiT (`src/flux2_dit.*`, `kernels/flux2.cu`): residuo en FP32, RoPE de 4 ejes,
+    atención flash sin máscara (también en Turing) y Euler de flujo; ~0,5 % en los
+    latentes finales. Las fotos de referencia entran detrás de la imagen, como en
+    diffusers;
+  - VAE (`src/flux2_vae.*`, `kernels/flux2_vae.cu`): decodificador y codificador, con
+    las activaciones en FP32 en un solo arena y el GroupNorm dentro del im2col; 88 dB
+    de PSNR con la referencia;
+  - todo junto (`src/flux2_pipeline.*`): con HQ8 (7,6 GB), sin recargar nada a partir
+    de la segunda imagen, 1024² en 2,6 s en una 4070 Ti y en 3,9 s en una 2080 Ti;
+    editar una foto de 1376×592, 3,9 s en la 4070 Ti. Para 8 GB, la variante HQ44
+    (4,4 GB): 1024² en 2,1-3,4 s con 7,3 GB libres. Los dos HNF están en
+    [hex-community/flux2-klein-4b](https://huggingface.co/hex-community/flux2-klein-4b).
+    Falta la petición en `helios_runtime`.
+- **Generación de imagen de más calidad: Qwen-Image-2.1-Turbo («hex-image»).** Licencia Qwen
+  Research (uso no comercial). Texto a imagen y edición a partir de fotos en 8 pasos; escribe
+  texto legible en la imagen.
+  `qimage21_generate <hnf> "<prompt>" salida.png [--size N] [--ref foto.png|jpg]...`. Piezas, con `qimage21_dump`
+  frente a `tools/qimage/qimage21_ref.py` (diffusers, pesos bf16 y cálculo FP32 capa a capa):
+  - codificador (`src/qimage21_text_encoder.*`): el texto del Qwen3-VL 8B, salida de la última
+    capa sin la norma final; los ids coinciden con los de diffusers;
+  - DiT (`src/qimage21_dit.*`): 32 bloques de una corriente con atención causal por bloques; el
+    prefijo (el prompt, modulado con t = 0) se calcula una vez y deja su K/V en caché, y cada paso
+    solo corre la imagen;
+  - VAE (`src/qimage21_vae.*`): decodificador y codificador tipo Wan en 2D, con la norma RMS por
+    píxel dentro del im2col; 75 dB y 0,05 % con la referencia;
+  - edición: cada foto pasa por la torre de visión de Qwen3.5 (`kernels/qwen35_vision.cu`, ahora
+    con deepstack) dentro del prompt, con RoPE 3D, y por el codificador del VAE dentro del prefijo
+    del DiT, como un bloque bidireccional.
+
+  En la 4070 Ti a 1024²: HQ44 (10,6 GB), unos 7 s por imagen; HQ8 (17,5 GB), unos 18 s, porque
+  el codificador y el DiT no caben juntos y se turnan. Editar una foto (salida de 1568×672) con
+  HQ44, unos 10 s.
 - **Visión.** Gemma 4 con torre (E2B/E4B y 26B). Por `helios_runtime` un turno
   admite varias imágenes y las ya procesadas se reaprovechan del KV (comprobado
   con el E4B); `helios_server` admite una por turno. La torre
@@ -112,6 +152,10 @@ Para repartirlo en Windows van junto al ejecutable `cublas64_13.dll` y
 solo necesita un driver de NVIDIA que admita CUDA 13. Compilado y probado así en
 una RTX 5070; en las series 2000, 3000 y 4000 está sin probar.
 
+`tools/package_engine_windows.py` reúne esos ficheros y escribe el manifiesto que
+Hex usa para descargar el motor. Hex solo ve las releases de GitHub, no los
+commits: los pasos para publicar una versión están en `CLAUDE.md`.
+
 ## Pruebas
 
 ```bash
@@ -127,6 +171,8 @@ está, CTest las lista como no ejecutadas en vez de darlas por buenas:
 | `HELIOS_TEST_GEMMA4_HNF` | Gemma 4 E2B o E4B | `ServerEndToEndTest`, `InferenceSessionGemma4Test`, `InferenceCancellationTest`, `AttentionPrefillModelTest`, `SessionIsolationTest`, `HostRamModelTest` |
 | `HELIOS_TEST_GEMMA4_16H_HNF` | Gemma 4 con 16 cabezas de consulta | `AttentionSplitModelTest` |
 | `HELIOS_TEST_QWEN35_HNF` | Familia Qwen3.5 | `Qwen35SessionTest` |
+| `HELIOS_TEST_FLUX2_HNF` | FLUX.2 [klein] (HQ8 o HQ44) | `Flux2PipelineTest` |
+| `HELIOS_TEST_QIMAGE21_HNF` | Qwen-Image-2.1 en HQ44 (en HQ8, la edición a 1024² no cabe en 12 GB) | `QImage21PipelineTest` |
 | `HELIOS_26B_VISION_HNF`, `HELIOS_26B_VISION_ORACLE` | 26B con visión y su oráculo FP32 | `Gemma4VisionRunner26BTest` |
 
 ```bash
@@ -297,12 +343,14 @@ Python; su lanzador está en `hexos-core/runtime/run-helios-native`.
 
 ## Cuantización
 
-Los tipos compactos registrados incluyen HQ31K, HQ41K, HQ51K, HQ42K, HQ52K y
-HQ62K. Las formas y bytes reales están en [dtype.cpp](src/dtype.cpp); el nombre
-no indica el tamaño completo del HNF ni todos sus metadatos. HQ62K está
+Los tipos compactos registrados incluyen HQ31, HQ41, HQ51, HQ42, HQ52 y
+HQ62. Las formas y bytes reales están en [dtype.cpp](src/dtype.cpp); el nombre
+no indica el tamaño completo del HNF ni todos sus metadatos. HQ62 está
 descartado desde el 2026-11-02 y solo se lee en HNF antiguos, como tabla de
-embeddings. Lo sustituye HQ8K, que es la parte densa del 26B MoE. HQ42K/HQ52K se
+embeddings. Lo sustituye HQ8, que es la parte densa del 26B MoE. HQ42/HQ52 se
 usan en el 12B probado. Qué formatos valen: `docs/HQS_FORMATOS.md` del conversor.
+Hasta el 2026-12-06 los nombres llevaban una K (`hq52k`, `hq8k`, `hq44k_g16`); los HNF
+de antes la traen escrita y el motor los lee como los de hoy.
 El conversor produce los pesos; Héctor los consume.
 
 El prefill cuantizado puede descuantizar a FP16 y usar cuBLAS; no todas las
@@ -342,6 +390,10 @@ rutas mantienen cada operación fusionada.
   - `tools/qwen35/`: volcados capa a capa de Qwen 3.5 y sus referencias en Python.
     `qwen35_dump` vale también para el Qwen4.
   - `tools/qwen4/`: el Qwen4 sintético y su referencia, con transformers.
+  - `tools/flux2/`: referencia de FLUX.2 [klein] con diffusers y sus volcados,
+    `flux2_dump`, que compara el motor con ella, y `flux2_generate`, que genera.
+  - `tools/qimage/`: lo mismo para Qwen-Image-2.1 (`qimage21_ref.py`, `qimage21_dump`,
+    `qimage21_generate`). `tools/npy.hpp` lee y escribe los volcados de las dos.
   - `tools/bench/`: bancos de velocidad de los kernels GEMV.
   - `tools/quant_bench/`: banco de fidelidad de la cuantización, con su README.
 - `tests/`: todas las pruebas.

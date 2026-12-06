@@ -54,6 +54,17 @@ __device__ __forceinline__ void mma16816(float (&d)[4], const uint32_t (&a)[4], 
                  "{%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%0,%1,%2,%3};\n"
                  : "+f"(d[0]), "+f"(d[1]), "+f"(d[2]), "+f"(d[3])
                  : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]), "r"(b0), "r"(b1));
+#elif __CUDA_ARCH__ >= 750
+    // Turing has m16n8k8 only: the k16 product is the two k8 halves, a0/a1 and b0 for k 0-7,
+    // a2/a3 and b1 for k 8-15 (the fragment layouts line up).
+    asm volatile("mma.sync.aligned.m16n8k8.row.col.f32.f16.f16.f32 "
+                 "{%0,%1,%2,%3}, {%4,%5}, {%6}, {%0,%1,%2,%3};\n"
+                 : "+f"(d[0]), "+f"(d[1]), "+f"(d[2]), "+f"(d[3])
+                 : "r"(a[0]), "r"(a[1]), "r"(b0));
+    asm volatile("mma.sync.aligned.m16n8k8.row.col.f32.f16.f16.f32 "
+                 "{%0,%1,%2,%3}, {%4,%5}, {%6}, {%0,%1,%2,%3};\n"
+                 : "+f"(d[0]), "+f"(d[1]), "+f"(d[2]), "+f"(d[3])
+                 : "r"(a[2]), "r"(a[3]), "r"(b1));
 #endif
 }
 
@@ -74,6 +85,9 @@ __device__ __forceinline__ void load_tile(half* dst, const half* src, size_t ld,
     }
 }
 
+// FULL: every query sees every key up to past_len + seq_new (a bidirectional block that covers
+// the whole chunk, as in the FLUX.2 DiT); no causal mask.
+template <bool FULL>
 __global__ __launch_bounds__(FA_THREADS) void attention_prefill_flash_hd128_kernel(
     const half* __restrict__ Q, const half* __restrict__ K, const half* __restrict__ V,
     half* __restrict__ output, int seq_new, int past_len, int num_heads, int num_kv_heads,
@@ -107,7 +121,7 @@ __global__ __launch_bounds__(FA_THREADS) void attention_prefill_flash_hd128_kern
     const int row_a = q0 + warp * 16 + lane / 4;
     const int pos_row[2] = {past_len + row_a, past_len + row_a + 8};
     const int q_last = min(q0 + FA_BR, seq_new) - 1;
-    const int kv_end = past_len + q_last + 1;
+    const int kv_end = FULL ? past_len + seq_new : past_len + q_last + 1;
     const int block_first_pos = past_len + q0;
 
     for (int k0 = 0; k0 < kv_end; k0 += FA_BC) {
@@ -132,7 +146,7 @@ __global__ __launch_bounds__(FA_THREADS) void attention_prefill_flash_hd128_kern
         }
 
         // Causal mask only on tiles that reach past the first query of the CTA.
-        const bool needs_mask = k0 + FA_BC - 1 > block_first_pos;
+        const bool needs_mask = !FULL && k0 + FA_BC - 1 > block_first_pos;
         float tile_max[2] = {-INFINITY, -INFINITY};
         #pragma unroll
         for (int n = 0; n < FA_BC / 8; ++n) {
@@ -464,10 +478,20 @@ bool launch_attention_prefill_flash_fp16(
     int seq_new, int past_len, int num_heads, int num_kv_heads, int head_dim,
     int max_seq_len, float scale, int window_size, cudaStream_t stream, int cache_slots,
     int bidir_begin, int bidir_end) {
-    if (!device_has_m16n8k16()) return false;
     if (cache_slots <= 0) cache_slots = max_seq_len;
     if (seq_new <= 0 || num_kv_heads <= 0 || num_heads % num_kv_heads != 0) return false;
     const bool has_block = bidir_end > bidir_begin;
+    // A block that starts at or before the chunk and ends with it: every query sees every key.
+    // The head_dim 128 kernel takes it, also on Turing (its mma is emulated with two k8 halves).
+    if (has_block && head_dim == FA_HD && bidir_begin <= past_len && bidir_end == past_len + seq_new &&
+        window_size <= 0 && past_len + seq_new <= cache_slots && device_has_mma_turing()) {
+        const dim3 grid((seq_new + FA_BR - 1) / FA_BR, num_heads);
+        attention_prefill_flash_hd128_kernel<true><<<grid, FA_THREADS, 0, stream>>>(
+            q, k_cache, v_cache, output, seq_new, past_len, num_heads, num_kv_heads,
+            scale * 1.4426950408889634f);
+        return cudaGetLastError() == cudaSuccess;
+    }
+    if (!device_has_m16n8k16()) return false;
     // The block may only reach keys already written by this chunk.
     if (has_block && (bidir_begin < past_len || bidir_end > past_len + seq_new)) return false;
     // Two CTAs per SM (128 registers, ~40 KB of shared memory each) hide one
@@ -486,7 +510,7 @@ bool launch_attention_prefill_flash_fp16(
     if (head_dim != FA_HD || window_size > 0 || past_len + seq_new > cache_slots || has_block)
         return false;
     const dim3 grid((seq_new + FA_BR - 1) / FA_BR, num_heads);
-    attention_prefill_flash_hd128_kernel<<<grid, FA_THREADS, 0, stream>>>(
+    attention_prefill_flash_hd128_kernel<false><<<grid, FA_THREADS, 0, stream>>>(
         q, k_cache, v_cache, output, seq_new, past_len, num_heads, num_kv_heads,
         scale * 1.4426950408889634f);
     return cudaGetLastError() == cudaSuccess;

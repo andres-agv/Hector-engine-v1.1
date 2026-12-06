@@ -2,7 +2,7 @@
 
 Comprueba lo mismo que src/hnf10.cpp en lo barato: CRC de las dos cabeceras, xxh3-128 de los
 metadatos y estado completo. No lee pesos: `tensor()` los abre con memmap y `decode()` los
-pasa a FP32 (fp16, bf16, fp32, hq44k_g16, hq52k, hq8k).
+pasa a FP32 (fp16, bf16, fp32, hq44, hq52, hq8).
 
 uso como programa: hnf10.py modelo.hnf  (lista componentes y tensores)
 """
@@ -10,14 +10,24 @@ import ctypes
 import ctypes.util
 from dataclasses import dataclass
 from pathlib import Path
+import re
 import struct
 import sys
 import zlib
 import numpy as np
 
 MAGIC, HEADER, PAYLOAD_START = b'HNFv10\0\0', 512, 4096
-TEXT, VISION, AUDIO, VIDEO, TOKENIZER, CONFIG, TEMPLATE = 1, 2, 3, 4, 16, 17, 18
-BLOCK = {'hq44k_g16': 152, 'hq52k': 184, 'hq62k': 264, 'hq8k': 272}
+TEXT, VISION, AUDIO, VIDEO, DIFFUSION, AUTOENCODER, TOKENIZER, CONFIG, TEMPLATE = 1, 2, 3, 4, 5, 6, 16, 17, 18
+BLOCK = {'hq44': 152, 'hq52': 184, 'hq62': 264, 'hq8': 272}
+
+
+def canonical_dtype(name):
+    """El nombre de hoy: los HNF de antes del 2026-12-06 traen hq8k, hq52k, hq44k_g16…"""
+    m = re.fullmatch(r'hq(\d\d|8)k(_g\d+)?', name)
+    if not m:
+        return name
+    out = 'hq' + m.group(1) + (m.group(2) or '')
+    return 'hq44' if out == 'hq44_g16' else out
 
 
 class Hash128(ctypes.Structure):
@@ -168,6 +178,7 @@ class Hnf10:
         self.tensors = {}
         for _ in range(r.u32()):
             name, component, layer, dtype = r.s(), r.u32(), struct.unpack('<i', r.take(4))[0], r.s()
+            dtype = canonical_dtype(dtype)
             rank = r.u32(); r.u32()
             shape = tuple(r.u64() for _ in range(4))[:rank]
             logical_last, offset, size, experts = r.u64(), r.u64(), r.u64(), r.u32(); r.u32()
@@ -252,8 +263,8 @@ def decode_hq52(raw):
     return (codes.astype('f4')*steps[:, :, None]).reshape(-1)
 
 
-def decode_hq8k(raw):
-    """HQ8K: d en f16; 8 pasos de grupo (d·q/255); 256 códigos i8."""
+def decode_hq8(raw):
+    """HQ8: d en f16; 8 pasos de grupo (d·q/255); 256 códigos i8."""
     b = np.ascontiguousarray(raw).reshape(-1, 272)
     d = b[:, :2].copy().view('<f2').ravel().astype(np.float32)
     steps = d[:, None]*b[:, 2:10].astype(np.float32)/np.float32(255.)
@@ -268,7 +279,7 @@ def decode(dtype, raw):
         return (np.asarray(raw).astype(np.uint32) << 16).view(np.float32)
     if dtype == 'fp32':
         return np.array(raw, np.float32)
-    decoder = {'hq44k_g16': decode_hq44, 'hq52k': decode_hq52, 'hq8k': decode_hq8k}.get(dtype)
+    decoder = {'hq44': decode_hq44, 'hq52': decode_hq52, 'hq8': decode_hq8}.get(dtype)
     if decoder is None:
         raise ValueError(f'sin decodificador para {dtype}')
     return decoder(raw)

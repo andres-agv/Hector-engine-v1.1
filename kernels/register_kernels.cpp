@@ -463,38 +463,38 @@ void register_linear_kernels(Engine& engine) {
         if (row_offset > 0) in_ptr += (size_t)row_offset * K;
 
         // Select kernel based on weight dtype
-        if (weight->dtype == dtype::HQ31K()) {
-            launch_matmul_hq31k(
+        if (weight->dtype == dtype::HQ31()) {
+            launch_matmul_hq31(
                 in_ptr, as_u8_const(weight), as_fp16(output),
                 M, K, N,
                 ctx.stream
             );
-        } else if (weight->dtype == dtype::HQ41K()) {
-            launch_matmul_hq41k(
+        } else if (weight->dtype == dtype::HQ41()) {
+            launch_matmul_hq41(
                 in_ptr, as_u8_const(weight), as_fp16(output),
                 M, K, N,
                 ctx.stream
             );
-        } else if (weight->dtype == dtype::HQ51K()) {
-            launch_matmul_hq51k(
+        } else if (weight->dtype == dtype::HQ51()) {
+            launch_matmul_hq51(
                 in_ptr, as_u8_const(weight), as_fp16(output),
                 M, K, N,
                 ctx.stream
             );
-        } else if (weight->dtype == dtype::HQ42K()) {
-            launch_matmul_hq42k(
+        } else if (weight->dtype == dtype::HQ42()) {
+            launch_matmul_hq42(
                 in_ptr, as_u8_const(weight), as_fp16(output),
                 M, K, N, ctx.stream
             );
-        } else if (weight->dtype == dtype::HQ52K()) {
-            launch_matmul_hq52k(
+        } else if (weight->dtype == dtype::HQ52()) {
+            launch_matmul_hq52(
                 in_ptr, as_u8_const(weight), as_fp16(output),
                 M, K, N, ctx.stream
             );
-        } else if (weight->dtype == dtype::HQ44K()) {
-            launch_matmul_hq44k(in_ptr, as_u8_const(weight), as_fp16(output), M, K, N, ctx.stream);
-        } else if (weight->dtype == dtype::HQ8K()) {
-            launch_matmul_hq8k(in_ptr, as_u8_const(weight), as_fp16(output), M, K, N, ctx.stream);
+        } else if (weight->dtype == dtype::HQ44()) {
+            launch_matmul_hq44(in_ptr, as_u8_const(weight), as_fp16(output), M, K, N, ctx.stream);
+        } else if (weight->dtype == dtype::HQ8()) {
+            launch_matmul_hq8(in_ptr, as_u8_const(weight), as_fp16(output), M, K, N, ctx.stream);
         } else if (const auto* format = dtype::hqs_v3(weight->dtype)) {
             launch_matmul_hqs_v3(in_ptr, as_u8_const(weight), as_fp16(output),
                                 M, K, N, format->bits, format->group, ctx.stream);
@@ -516,7 +516,7 @@ void register_linear_kernels(Engine& engine) {
 // ============================================================================
 
 static bool moe_expert_dtype(const TensorInfo& tensor) {
-    return tensor.dtype == dtype::FP16() || tensor.dtype == dtype::HQ44K();
+    return tensor.dtype == dtype::FP16() || tensor.dtype == dtype::HQ44();
 }
 
 // La caché de expertos, si la orden la trae: a partir de `first`, los expertos de la
@@ -577,32 +577,32 @@ void register_memory_kernels(Engine& engine) {
                 as_i32(indices), as_fp16_const(table), as_fp16(output),
                 batch, seq, vocab, dim, ctx.stream
             );
-        } else if (table->dtype == dtype::HQ51K()) {
-            launch_embedding_hq51k(
+        } else if (table->dtype == dtype::HQ51()) {
+            launch_embedding_hq51(
                 as_i32(indices), as_u8_const(table), as_fp16(output),
                 batch, seq, vocab, dim, ctx.stream
             );
-        } else if (table->dtype == dtype::HQ42K()) {
-            launch_embedding_hq42k(
+        } else if (table->dtype == dtype::HQ42()) {
+            launch_embedding_hq42(
                 as_i32(indices), as_u8_const(table), as_fp16(output),
                 batch, seq, vocab, dim, ctx.stream
             );
-        } else if (table->dtype == dtype::HQ52K()) {
-            launch_embedding_hq52k(
+        } else if (table->dtype == dtype::HQ52()) {
+            launch_embedding_hq52(
                 as_i32(indices), as_u8_const(table), as_fp16(output),
                 batch, seq, vocab, dim, ctx.stream
             );
         } else if (const auto* format = dtype::hqs_v3(table->dtype)) {
             launch_embedding_hqs_v3(as_i32(indices), as_u8_const(table), as_fp16(output),
                                    batch, seq, vocab, dim, format->bits, format->group, ctx.stream);
-        } else if (table->dtype == dtype::HQ8K()) {
-            launch_embedding_hq8k(as_i32(indices), as_u8_const(table), as_fp16(output),
+        } else if (table->dtype == dtype::HQ8()) {
+            launch_embedding_hq8(as_i32(indices), as_u8_const(table), as_fp16(output),
                                   batch, seq, vocab, dim, ctx.stream);
-        } else if (table->dtype == dtype::HQ44K()) {
-            launch_embedding_hq44k(as_i32(indices), as_u8_const(table), as_fp16(output),
+        } else if (table->dtype == dtype::HQ44()) {
+            launch_embedding_hq44(as_i32(indices), as_u8_const(table), as_fp16(output),
                                    batch, seq, vocab, dim, ctx.stream);
-        } else if (table->dtype == dtype::HQ62K()) {
-            launch_embedding_hq62k(
+        } else if (table->dtype == dtype::HQ62()) {
+            launch_embedding_hq62(
                 as_i32(indices), as_u8_const(table), as_fp16(output),
                 batch, seq, vocab, dim, ctx.stream
             );
@@ -726,7 +726,7 @@ void register_memory_kernels(Engine& engine) {
         }
         run_moe_experts_reference(
             as_fp16_const(input), as_i32(indices), static_cast<const float*>(weights->ptr),
-            gate_up->ptr, gate_up->dtype == dtype::HQ44K(), down->ptr, down->dtype == dtype::HQ44K(),
+            gate_up->ptr, gate_up->dtype == dtype::HQ44(), down->ptr, down->dtype == dtype::HQ44(),
             as_fp16(output), static_cast<int>(tokens), static_cast<int>(shape.experts),
             static_cast<int>(indices->numel() / tokens), static_cast<int>(hidden),
             static_cast<int>(shape.inner), static_cast<int>(shape.physical), ctx.stream,
@@ -763,7 +763,7 @@ void register_memory_kernels(Engine& engine) {
         }
         launch_moe_experts_decode(
             as_fp16_const(input), as_i32(indices), static_cast<const float*>(weights->ptr),
-            gate_up->ptr, gate_up->dtype == dtype::HQ44K(), down->ptr, down->dtype == dtype::HQ44K(),
+            gate_up->ptr, gate_up->dtype == dtype::HQ44(), down->ptr, down->dtype == dtype::HQ44(),
             as_fp16(gate_up_scratch), as_fp16(hidden_scratch), as_fp16(rows_scratch), as_fp16(output),
             static_cast<int>(top_k), static_cast<int>(shape.hidden), static_cast<int>(shape.inner),
             static_cast<int>(shape.physical), ctx.stream, cmd.get<uint32_t>("silu", 0) != 0,
@@ -1074,6 +1074,7 @@ void register_attention_kernels(Engine& engine) {
                 }
                 positions3 = static_cast<const int32_t*>(table->ptr);
             }
+            const int axes3_limit = int(cmd.get<uint32_t>("axes3_limit", 1u << 30));
 
             // Variante fusionada: si el comando trae v/k_cache/v_cache como
             // entradas extra, esta op escribe tambien el cache y el grafo se
@@ -1092,19 +1093,19 @@ void register_attention_kernels(Engine& engine) {
                     1, seq_len, H, KVH, HD, rotary_dim,
                     offset, dev_pos ? engine.device_cache_pos() : nullptr,
                     (int)cmd.get<uint32_t>("max_seq_len", 4096),
-                    eps, theta, scaling_factor, ctx.stream, positions3);
+                    eps, theta, scaling_factor, ctx.stream, positions3, axes3_limit);
             } else if (dev_pos) {
                 launch_qk_norm_rope_fp16_dp(
                     as_fp16(q), as_fp16(k), as_fp16_const(qw), as_fp16_const(kw),
                     1, seq_len, H, KVH, HD, rotary_dim,
                     engine.device_cache_pos(), eps, theta, scaling_factor,
-                    ctx.stream, positions3);
+                    ctx.stream, positions3, axes3_limit);
             } else {
                 launch_qk_norm_rope_fp16(
                     as_fp16(q), as_fp16(k), as_fp16_const(qw), as_fp16_const(kw),
                     1, seq_len, H, KVH, HD, rotary_dim,
                     offset, eps, theta, scaling_factor,
-                    ctx.stream, positions3);
+                    ctx.stream, positions3, axes3_limit);
             }
         });
     }
@@ -1226,10 +1227,25 @@ void register_attention_kernels(Engine& engine) {
                 throw std::runtime_error(
                     "ATTENTION_PREFILL_CACHED: unsupported head geometry");
             }
+            // Límite de claves (relleno del codificador de FLUX.2): solo lo sabe el kernel de
+            // referencia, que es el que corre entonces.
+            const uint32_t key_limit = cmd.get<uint32_t>("key_limit", 0);
+            if (key_limit > 0) {
+                if (bidir_end > bidir_begin || window_size > 0) {
+                    throw std::runtime_error("ATTENTION_PREFILL_CACHED: key_limit sin bloque bidireccional ni ventana");
+                }
+                launch_attention_prefill_limited_fp16(
+                    as_fp16_const(q), as_fp16_const(k_cache), as_fp16_const(v_cache), as_fp16(output),
+                    (int)seq_new, (int)past_len, (int)num_heads, (int)num_kv_heads, (int)head_dim,
+                    (int)max_seq_len, scale, (int)key_limit, ctx.stream, (int)cache_slots);
+                return;
+            }
             // Only the fused and GEMM paths know the image block; falling back
             // to a causal kernel would silently change what the model sees.
             if (bidir_end > bidir_begin) {
-                if (engine.config().use_flash_prefill &&
+                // "flash": the caller asks for the fused kernel whatever the engine says (the
+                // FLUX.2 DiT, whose whole sequence is one block).
+                if ((engine.config().use_flash_prefill || cmd.get<uint32_t>("flash", 0)) &&
                     launch_attention_prefill_flash_fp16(
                         as_fp16_const(q), as_fp16_const(k_cache), as_fp16_const(v_cache), as_fp16(output),
                         (int)seq_new, (int)past_len, (int)num_heads, (int)num_kv_heads, (int)head_dim,
@@ -1431,6 +1447,74 @@ void register_qwen35_kernels(Engine& engine) {
 
 // Qwen4 MoE: hyper-connections y PLE de n-gramas (kernels/hyper_conn.cu). `streams` es el
 // número de corrientes y `width` el ancho del modelo; las filas salen del tamaño activo.
+// FLUX.2 [klein]: las piezas del transformer de difusión (src/flux2_dit.cpp). Las filas salen de
+// los tensores (vistas de los búferes del DiT); los anchos y desplazamientos, de los parámetros.
+void register_flux2_kernels(Engine& engine) {
+    const auto id = [](const char* name) { return OpTypeRegistry::instance().get_id(name); };
+    const auto f32 = [](TensorInfo* t) { return static_cast<float*>(t->ptr); };
+    const auto need = [](std::initializer_list<const TensorInfo*> ts, const char* what) {
+        for (const TensorInfo* t : ts) if (!t) throw std::runtime_error(std::string(what) + ": missing tensors");
+    };
+    engine.register_kernel(id("flux2_ln_mod"), [f32, need](ExecContext& ctx, const Command& cmd) {
+        TensorInfo* x = ctx.in(0); TensorInfo* mod = ctx.in(1); TensorInfo* out = ctx.output;
+        need({x, mod, out}, "FLUX2_LN_MOD");
+        const int width = int(cmd.get<uint32_t>("width", 0));
+        const half* m = as_fp16_const(mod);
+        // "no_shift": solo escala (la norma de Qwen-Image-2.1).
+        launch_flux2_ln_mod(f32(x), cmd.get<uint32_t>("no_shift", 0) ? nullptr : m + size_t(cmd.get<uint32_t>("shift_at", 0)) * width,
+                            m + size_t(cmd.get<uint32_t>("scale_at", 0)) * width, as_fp16(out), int(x->numel() / width), width,
+                            cmd.get<float>("eps", 1e-6f), ctx.stream);
+    });
+    engine.register_kernel(id("flux2_gated_add"), [f32, need](ExecContext& ctx, const Command& cmd) {
+        TensorInfo* mod = ctx.in(0); TensorInfo* y = ctx.in(1); TensorInfo* h = ctx.output;
+        need({mod, y, h}, "FLUX2_GATED_ADD");
+        const int width = int(cmd.get<uint32_t>("width", 0));
+        launch_flux2_gated_add(f32(h), as_fp16_const(mod) + size_t(cmd.get<uint32_t>("gate_at", 0)) * width, as_fp16_const(y),
+                               int(h->numel() / width), width, ctx.stream, cmd.get<uint32_t>("tanh", 0) != 0);
+    });
+    engine.register_kernel(id("flux2_to_f32"), [f32, need](ExecContext& ctx, const Command&) {
+        TensorInfo* in = ctx.in(0); TensorInfo* out = ctx.output;
+        need({in, out}, "FLUX2_TO_F32");
+        launch_flux2_to_f32(as_fp16_const(in), f32(out), in->numel(), ctx.stream);
+    });
+    engine.register_kernel(id("flux2_swiglu"), [need](ExecContext& ctx, const Command& cmd) {
+        TensorInfo* in = ctx.in(0); TensorInfo* out = ctx.output;
+        need({in, out}, "FLUX2_SWIGLU");
+        launch_flux2_swiglu(as_fp16_const(in) + cmd.get<uint32_t>("in_offset", 0), int(cmd.get<uint32_t>("in_stride", 0)),
+                            as_fp16(out) + cmd.get<uint32_t>("out_offset", 0), int(cmd.get<uint32_t>("out_stride", 0)),
+                            int(cmd.get<uint32_t>("rows", 0)), int(cmd.get<uint32_t>("half_width", 0)), ctx.stream);
+    });
+    engine.register_kernel(id("flux2_qk_prep"), [f32, need](ExecContext& ctx, const Command& cmd) {
+        TensorInfo* q = ctx.in(0); TensorInfo* k = ctx.in(1); TensorInfo* v = ctx.in(2);
+        TensorInfo* qn = ctx.in(3); TensorInfo* kn = ctx.in(4); TensorInfo* cos = ctx.in(5); TensorInfo* sin = ctx.in(6);
+        TensorInfo* q_out = ctx.output;
+        TensorInfo* k_out = ctx.registry->get(cmd.get<std::string>("k_out", ""));
+        TensorInfo* v_out = ctx.registry->get(cmd.get<std::string>("v_out", ""));
+        need({q, k, v, qn, kn, cos, sin, q_out, k_out, v_out}, "FLUX2_QK_PREP");
+        launch_flux2_qk_prep(as_fp16_const(q) + cmd.get<uint32_t>("q_offset", 0), as_fp16_const(k) + cmd.get<uint32_t>("k_offset", 0),
+                             as_fp16_const(v) + cmd.get<uint32_t>("v_offset", 0), int(cmd.get<uint32_t>("in_stride", 0)),
+                             as_fp16(q_out), as_fp16(k_out), as_fp16(v_out), int(cmd.get<uint32_t>("out_stride", 0)),
+                             as_fp16_const(qn), as_fp16_const(kn), f32(cos), f32(sin), int(cmd.get<uint32_t>("row0", 0)),
+                             int(cmd.get<uint32_t>("rows", 0)), int(cmd.get<uint32_t>("heads", 0)),
+                             int(cmd.get<uint32_t>("head_dim", 0)), cmd.get<float>("eps", 1e-6f), ctx.stream);
+    });
+    engine.register_kernel(id("flux2_copy_cols"), [need](ExecContext& ctx, const Command& cmd) {
+        TensorInfo* in = ctx.in(0); TensorInfo* out = ctx.output;
+        need({in, out}, "FLUX2_COPY_COLS");
+        const size_t width = cmd.get<uint32_t>("width", 0), rows = cmd.get<uint32_t>("rows", 0);
+        if (cudaMemcpy2DAsync(as_fp16(out) + cmd.get<uint32_t>("out_offset", 0), size_t(cmd.get<uint32_t>("out_stride", 0)) * 2,
+                              as_fp16_const(in), width * 2, width * 2, rows, cudaMemcpyDeviceToDevice, ctx.stream) != cudaSuccess)
+            throw std::runtime_error("FLUX2_COPY_COLS: cudaMemcpy2DAsync");
+    });
+    engine.register_kernel(id("flux2_euler"), [f32, need](ExecContext& ctx, const Command& cmd) {
+        TensorInfo* velocity = ctx.in(0); TensorInfo* latents = ctx.output;
+        TensorInfo* latents16 = ctx.registry->get(cmd.get<std::string>("latents16", ""));
+        need({velocity, latents, latents16}, "FLUX2_EULER");
+        launch_flux2_euler(f32(latents), as_fp16(latents16), as_fp16_const(velocity), cmd.get<float>("dt", 0.0f),
+                           latents->numel(), ctx.stream);
+    });
+}
+
 void register_qwen4_kernels(Engine& engine) {
     const auto id = [](const char* name) { return OpTypeRegistry::instance().get_id(name); };
     const auto rows_of = [](const TensorInfo* t, size_t width, const char* what) {
@@ -1515,6 +1599,7 @@ void register_all_kernels(Engine& engine) {
     register_attention_kernels(engine);
     register_qwen35_kernels(engine);
     register_qwen4_kernels(engine);
+    register_flux2_kernels(engine);
 }
 
 } // namespace kernels

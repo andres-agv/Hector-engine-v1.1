@@ -355,9 +355,9 @@ void test_moe_tensor_contract() {
     };
     const std::string p = "text.layer0.";
     std::vector<TensorEntry> tensors{
-        entry(p + "moe.experts.gate_up.weight", {E, 1408, D}, "hq44k_g16", E * uint64_t{2354176}),
-        entry(p + "moe.experts.down.weight", {E, D, 768}, "hq44k_g16", E * uint64_t{1284096}),
-        entry(p + "mlp.down.weight", {D, 2304}, "hq44k_g16", 3852288),
+        entry(p + "moe.experts.gate_up.weight", {E, 1408, D}, "hq44", E * uint64_t{2354176}),
+        entry(p + "moe.experts.down.weight", {E, D, 768}, "hq44", E * uint64_t{1284096}),
+        entry(p + "mlp.down.weight", {D, 2304}, "hq44", 3852288),
         entry(p + "moe.router.weight", {E, D}, "fp16", E * uint64_t{D} * 2),
         entry(p + "moe.router.input_scale", {D}, "fp16", D * 2),
         entry(p + "moe.router.expert_scale", {E}, "fp16", E * 2),
@@ -379,7 +379,7 @@ void test_moe_tensor_contract() {
     rejected("expert dtype", [](auto& all) { all[0].dtype = "fp16"; });
     rejected("truncated expert tensor", [](auto& all) { all[1].size -= 152; });
     rejected("unpadded shared down", [](auto& all) { all[2].shape[1] = 2112; });
-    rejected("quantized router", [](auto& all) { all[3].dtype = "hq44k_g16"; });
+    rejected("quantized router", [](auto& all) { all[3].dtype = "hq44"; });
     std::cout << "PASS: tensores MoE contra GM4X v2" << std::endl;
 }
 
@@ -424,19 +424,19 @@ void inspect_real_hnf(const std::string& path) {
     require(validation.ok(), "real HNF tensor contract must validate");
 
     size_t fp16 = 0;
-    size_t hq41k = 0;
-    size_t hq51k = 0;
+    size_t hq41 = 0;
+    size_t hq51 = 0;
     for (const TensorEntry& tensor : loader.tensors()) {
         fp16 += tensor.dtype == "fp16";
-        hq41k += tensor.dtype == "hq41k";
-        hq51k += tensor.dtype == "hq51k";
+        hq41 += tensor.dtype == "hq41";
+        hq51 += tensor.dtype == "hq51";
     }
 
     std::cout << "PASS: real Gemma 4 HNF metadata" << std::endl;
     std::cout << "  tensors=" << loader.tensors().size()
               << " fp16=" << fp16
-              << " hq41k=" << hq41k
-              << " hq51k=" << hq51k << std::endl;
+              << " hq41=" << hq41
+              << " hq51=" << hq51 << std::endl;
     std::cout << "  weights=" << validation.tensor_bytes
               << " ple=" << validation.ple_embedding_bytes
               << " scratch_1x512=" << validation.core_scratch_bytes

@@ -102,7 +102,7 @@ def main(model_dir, tokens, out_path, projected_path=None, image_token_id=258880
     if visual is not None:
         h[image_mask] = visual
 
-    # REF_QUANT_PLE=1 pasa los pesos del PLE por HQ5.1K simulado, igual que el
+    # REF_QUANT_PLE=1 pasa los pesos del PLE por HQ5.1 simulado, igual que el
     # HNF de produccion. Sirve para saber si el desvio restante del motor lo
     # explica el PLE cuantizado o hay algo mas. Cuantizar solo las filas
     # recogidas equivale a cuantizar la tabla entera: los superbloques de 256

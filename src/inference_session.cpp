@@ -57,6 +57,9 @@ constexpr uint32_t kScratchTokens =
 // solo prefillea el adjunto (<= 752 tokens) y deja el texto de alrededor a las tandas
 // normales, ni una torre con bloque de imagen bidireccional (26B, ~282 tokens). Solo la
 // torre que mete la imagen entera de un golpe (E2B/E4B) necesita el techo multimodal.
+// Los demás modelos tampoco: la visión de la familia Qwen3.5 (y del Qwen4) entra en tandas
+// de kPrefillChunk. Hasta el 2026-12-06 se les reservaban 6144, y la memoria de trabajo
+// del Qwen 3.5 9B ocupaba 1376 MiB: en 8 GB no quedaba sitio para la ventana.
 //
 // Hasta el 2026-11-13 el anillo miraba solo si el HNF traía visión y reservaba 6144 huecos
 // de tanda también en el 26B, cuya memoria de trabajo es de 1024: sitio que ningún prefill
@@ -64,8 +67,8 @@ constexpr uint32_t kScratchTokens =
 uint32_t max_prefill_tanda(const HnfLoader& loader, bool is_gemma4) {
     const bool image_block_only = loader.config().get<std::string>(
         "use_bidirectional_attention", "") == "vision";
-    return is_gemma4 && (!loader.has_gemma4_vision_config() || image_block_only)
-               ? kPrefillChunk : kScratchTokens;
+    return is_gemma4 && loader.has_gemma4_vision_config() && !image_block_only
+               ? kScratchTokens : kPrefillChunk;
 }
 
 // Ventana automática (Model::Config::auto_max_seq_len): lo que se deja fuera
@@ -1305,8 +1308,11 @@ std::shared_ptr<Model> Model::load(const Config& config, std::string* error) {
                     return Gemma4KVCache::bytes_required(s.loader.gemma4_config(),
                                                          kv_heads, 1, n, tanda);
                 }
-                return 2ull * s.model_config.num_hidden_layers() * kv_heads *
-                       s.model_config.head_dim() * n * sizeof(half);
+                // Solo las capas con KV: en la familia Qwen3.5 las lineales llevan un estado
+                // fijo, ya reservado (3 de cada 4 capas en el 9B).
+                uint64_t cached = 0;
+                for (uint32_t l = 0; l < s.arch.num_layers; ++l) cached += s.arch.is_linear(l) ? 0 : 1;
+                return 2ull * cached * kv_heads * s.model_config.head_dim() * n * sizeof(half);
             };
             size_t libre = 0, total = 0;
             if (cudaMemGetInfo(&libre, &total) != cudaSuccess) {

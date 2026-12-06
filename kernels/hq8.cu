@@ -1,4 +1,4 @@
-// HQ8K prefill and embedding: dequantize to FP16, cuBLAS with FP32 accumulation, and
+// HQ8 prefill and embedding: dequantize to FP16, cuBLAS with FP32 accumulation, and
 // row lookup. The decode GEMV and its tuner live in matmul_hqs_compact.cu.
 #include "kernels.hpp"
 #include "cublas_context.hpp"
@@ -45,15 +45,15 @@ __global__ void embedding_hq8(const int32_t* __restrict__ indices, const uint8_t
 }
 } // anonymous namespace
 
-void launch_dequant_hq8k(const uint8_t* w, half* y, int K, int N, cudaStream_t s) {
+void launch_dequant_hq8(const uint8_t* w, half* y, int K, int N, cudaStream_t s) {
     if (K <= 0 || N <= 0) return;
-    if (K % 256) throw std::runtime_error("hq8k requires K divisible by 256");
+    if (K % 256) throw std::runtime_error("hq8 requires K divisible by 256");
     dim3 grid(N, (K / 8 + 255) / 256);
     dequant_hq8<<<grid, 256, 0, s>>>(w, y, K, N);
 }
 
 // Prefill keeps the 8-bit precision: FP32 accumulation, not cublasHgemm.
-void launch_matmul_hq8k_cublas(const half* x, const uint8_t* w, half* y, int M, int K, int N, cudaStream_t s) {
+void launch_matmul_hq8_cublas(const half* x, const uint8_t* w, half* y, int M, int K, int N, cudaStream_t s) {
     struct Scratch { half* data = nullptr; size_t capacity = 0; };
     static PerDevice<Scratch> scratches;
     Scratch& current = scratches.current();
@@ -64,18 +64,18 @@ void launch_matmul_hq8k_cublas(const half* x, const uint8_t* w, half* y, int M, 
         checked(cudaMalloc(&current.data, count * sizeof(half))); current.capacity = count;
     }
     const auto handle = cublas_handle_for_stream(s);
-    if (!handle) throw std::runtime_error("hq8k cuBLAS handle unavailable");
-    launch_dequant_hq8k(w, current.data, K, N, s);
+    if (!handle) throw std::runtime_error("hq8 cuBLAS handle unavailable");
+    launch_dequant_hq8(w, current.data, K, N, s);
     const float alpha = 1.f, beta = 0.f;
     const auto result = cublasGemmEx(handle, CUBLAS_OP_T, CUBLAS_OP_N, N, M, K, &alpha,
                                      current.data, CUDA_R_16F, K, x, CUDA_R_16F, K, &beta,
                                      y, CUDA_R_16F, N, CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT);
-    if (result != CUBLAS_STATUS_SUCCESS) throw std::runtime_error("hq8k cublasGemmEx failed");
+    if (result != CUBLAS_STATUS_SUCCESS) throw std::runtime_error("hq8 cublasGemmEx failed");
 }
 
-void launch_embedding_hq8k(const int32_t* indices, const uint8_t* table, half* output,
+void launch_embedding_hq8(const int32_t* indices, const uint8_t* table, half* output,
                            int batch_size, int seq_len, int vocab_size, int dim, cudaStream_t stream) {
-    if (dim % 256) throw std::runtime_error("hq8k embedding requires dim divisible by 256");
+    if (dim % 256) throw std::runtime_error("hq8 embedding requires dim divisible by 256");
     const int tokens = batch_size * seq_len;
     if (tokens > 0) embedding_hq8<<<tokens, std::min(256, dim), 0, stream>>>(indices, table, output, vocab_size, dim);
 }

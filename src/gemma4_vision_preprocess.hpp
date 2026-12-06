@@ -54,6 +54,9 @@ bool gemma4_vision_target_size(
 // (Qwen3.5). Salida RGB8 sin relleno, target_width * target_height * 3 bytes.
 bool resize_rgb_bicubic(const Gemma4RgbView& source, uint32_t target_width, uint32_t target_height,
                         std::vector<uint8_t>& output);
+// The same with Pillow's LANCZOS filter (support 3), the one diffusers uses for FLUX.2 references.
+bool resize_rgb_lanczos(const Gemma4RgbView& source, uint32_t target_width, uint32_t target_height,
+                        std::vector<uint8_t>& output);
 // CPU preprocessing from an already decoded RGB8 image. PNG/JPEG decoding is
 // deliberately outside this API. Resize is PyTorch/Pillow-compatible Keys
 // bicubic with antialiasing and uint8 rounding before FP32 rescaling.

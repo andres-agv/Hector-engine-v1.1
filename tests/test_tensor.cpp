@@ -40,6 +40,21 @@ void test_dtype_registry() {
     std::cout << "PASSED" << std::endl;
 }
 
+void test_dtype_canonical_name() {
+    std::cout << "Test: DType canonical names... ";
+    // Los HNF de antes del 2026-12-06 traen los nombres con K.
+    assert(DTypeRegistry::canonical_name("hq8k") == "hq8");
+    assert(DTypeRegistry::canonical_name("hq52k") == "hq52");
+    assert(DTypeRegistry::canonical_name("hq51k") == "hq51");
+    assert(DTypeRegistry::canonical_name("hq44k_g16") == "hq44");
+    assert(DTypeRegistry::canonical_name("hq33k_g32") == "hq33_g32");
+    // Los de hoy y los que no son HQS no cambian; los retirados de una cifra tampoco.
+    for (const char* same : {"hq8", "hq52", "hq44", "hq33_g16", "fp16", "q8_b32", "hq4k", "hq5k"})
+        assert(DTypeRegistry::canonical_name(same) == same);
+    assert(DTypeRegistry::instance().get_id(DTypeRegistry::canonical_name("hq44k_g16")) == dtype::HQ44());
+    std::cout << "PASSED" << std::endl;
+}
+
 void test_dtype_extensibility() {
     std::cout << "Test: DType extensibility... ";
     
@@ -146,7 +161,7 @@ void test_quantized_tensor() {
     void* ptr = registry.allocate_and_register(
         "weights_q",
         {4096, 4096},
-        dtype::HQ41K()
+        dtype::HQ41()
     );
     
     assert(ptr != nullptr);
@@ -154,8 +169,8 @@ void test_quantized_tensor() {
     TensorInfo* info = registry.get("weights_q");
     assert(info->is_quantized());
     
-    // 4096*4096 = 16M elementos -> 65536 superbloques de 168 B (HQ4.1K)
-    size_t expected = dtype_size(dtype::HQ41K(), 4096 * 4096);
+    // 4096*4096 = 16M elementos -> 65536 superbloques de 168 B (HQ4.1)
+    size_t expected = dtype_size(dtype::HQ41(), 4096 * 4096);
     assert(info->size_bytes == expected);
     
     std::cout << "PASSED" << std::endl;
@@ -229,8 +244,8 @@ void test_print_summary() {
     TensorRegistry registry;
     
     registry.allocate_and_register("text.embedding", {32000, 2048}, dtype::FP16());
-    registry.allocate_and_register("text.layer0.attn.q", {2048, 2048}, dtype::HQ41K());
-    registry.allocate_and_register("text.layer0.attn.k", {2048, 256}, dtype::HQ41K());
+    registry.allocate_and_register("text.layer0.attn.q", {2048, 2048}, dtype::HQ41());
+    registry.allocate_and_register("text.layer0.attn.k", {2048, 256}, dtype::HQ41());
     registry.allocate_and_register("scratch_buffer", {1024, 1024}, dtype::FP32(), true);
     
     registry.print_summary();
@@ -260,6 +275,7 @@ int main() {
     
     // Run tests
     test_dtype_registry();
+    test_dtype_canonical_name();
     test_dtype_extensibility();
     test_hq_sizes();
     test_basic_registration();

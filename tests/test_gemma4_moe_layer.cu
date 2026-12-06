@@ -351,7 +351,7 @@ void check_hq44_payload(const std::string& label, const std::vector<char>& paylo
     double error = 0.0, norm = 0.0, padding = 0.0;
     for (size_t matrix = 0; matrix < matrices; ++matrix) {
         cuda_require(cudaMemcpy(weights, payload.data() + matrix * stride, stride, cudaMemcpyHostToDevice), label);
-        helios::kernels::launch_dequant_hq44k(weights, decoded, int(physical), int(rows), 0);
+        helios::kernels::launch_dequant_hq44(weights, decoded, int(physical), int(rows), 0);
         const auto got = download<half>(decoded, rows * physical);
         const half* want = source.data() + matrix * rows * cols;
         for (size_t row = 0; row < rows; ++row) {
@@ -555,7 +555,7 @@ void test_payloads(helios::Engine& engine, helios::GraphBuilder& builder, const 
     load(fp16, FP16());
     const auto fp16_dump = dump_decode(engine, builder, config, padded, arch, residual, oracle, out, out + "-fp16");
     time_decode(engine, "expertos FP16", fp16_dump);
-    load(hq44, helios::dtype::HQ44K());
+    load(hq44, helios::dtype::HQ44());
     const auto hq44_dump = dump_decode(engine, builder, config, padded, arch, residual, oracle, out, out + "-hq44");
     time_decode(engine, "expertos HQ44", hq44_dump);
     require(fp16_dump.ids == hq44_dump.ids, "el router no depende de los expertos");

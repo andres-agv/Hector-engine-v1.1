@@ -32,7 +32,11 @@ ctest --test-dir build --output-on-failure -j 1
 
 - Resultado esperado en este equipo: 50 pruebas, 47 pasan y 3 se saltan por falta
   de modelo (`Gemma4VisionRunner26BTest`, `AttentionSplitModelTest`,
-  `Qwen35SessionTest`). Sin `HELIOS_TEST_GEMMA4_HNF` se saltan seis más.
+  `Qwen35SessionTest`). Sin `HELIOS_TEST_GEMMA4_HNF` se saltan seis más. Esa cuenta
+  es de antes de FLUX.2, que añadió `Flux2KernelsTest` y `Flux2PipelineTest` (esta
+  pide `HELIOS_TEST_FLUX2_HNF`), y de Qwen-Image (`QImage21PipelineTest`, con
+  `HELIOS_TEST_QIMAGE21_HNF`): en Linux son 54, 52 pasan y 2 se saltan. Sin repasar
+  aún en Windows.
 - Las pruebas con pesos reales cargan un modelo en la GPU: para antes cualquier
   `helios_server` que esté corriendo (con 8 GB no caben dos).
 - Una prueba que no está en CTest se queda atrás sin que nadie lo note: las que
@@ -55,6 +59,37 @@ ctest --test-dir build --output-on-failure -j 1
   desaparecería del todo.
 - Binario para varias series de RTX: `-DHELIOS_CUDA_ARCHITECTURES="75;86;89;120"`.
 
+## Publicar una versión del motor para Hex
+
+Hex no mira los commits: descarga `engine-windows-x64.json` de la **última
+release** de este repositorio (`releases/latest`) e instala el motor si su
+versión es más nueva que la que tiene. Un cambio en `main` no llega a nadie hasta
+que se publica una release; pasó el 2026-12-06 con el commit que quitó la K de
+los formatos HQS.
+
+1. Fusiona en `main` lo que va a salir y súbelo. La release sale de un commit
+   publicado; el script se niega si hay cambios sin commit.
+2. Compila `helios_runtime` en Release para las cuatro series, en una carpeta
+   aparte (un worktree en ese commit sirve):
+   `cmake -S . -B build-rel -G Ninja -DCMAKE_BUILD_TYPE=Release "-DHELIOS_CUDA_ARCHITECTURES=75;86;89;120"`
+   y `cmake --build build-rel --target helios_runtime` (unos 10 minutos).
+3. Pruébalo con un modelo real antes de publicar: que cargue con `--ctx auto` y
+   responda a un turno de texto y a uno con imagen.
+4. Empaqueta: `python tools/package_engine_windows.py build-rel <salida> <versión>`.
+   La versión es la fecha con puntos (`2026.12.06`); si ese día ya hay una, se
+   añade un número (`2026.12.06.1`). Hex compara por números, así que la nueva
+   tiene que ser mayor que todas las anteriores.
+5. Publica con la etiqueta `engine-<versión>`, como release normal marcada como
+   la última (no prerelease), con todos los ficheros de `<salida>`:
+   `gh release create engine-<versión> --target <commit completo> --title "Héctor engine <versión> (Windows x64)" --notes-file <notas> --latest <salida>/*`.
+   Las notas llevan una parte en inglés y otra en español.
+6. Comprueba que `https://github.com/andres-agv/Hector-engine-v1.1/releases/latest/download/engine-windows-x64.json`
+   ya da la versión nueva: GitHub tarda unos minutos en mover `latest`. En Hex,
+   Ajustes › Motor y modelo la ofrece entonces.
+
+Si cambia el protocolo de `helios_runtime` (`ready.protocol`), sube también
+`PROTOCOL` en el script: Hex no carga un motor de otro protocolo.
+
 ## Estructura
 
 - `src/`, `kernels/`: el motor. `src/inference_session.*` es la ruta única de
@@ -62,7 +97,7 @@ ctest --test-dir build --output-on-failure -j 1
 - `tools/helios_server.*`: servidor HTTP local y su página. `tools/helios_runtime.cpp`:
   servicio NDJSON que usa Hexos.
 - El resto de `tools/` va en subcarpetas: `hnf/` (inspección y refinado),
-  `gemma4/`, `qwen35/`, `qwen4/` (volcados y referencias en Python), `bench/` y
+  `gemma4/`, `qwen35/`, `qwen4/`, `flux2/` (volcados y referencias en Python), `bench/` y
   `quant_bench/`. En la raíz de `tools/` solo queda lo que sirve modelos.
 - `tests/`: todas las pruebas. `tests/sesiones_test.cpp` (aislamiento entre
   sesiones) está en CTest como `SessionIsolationTest`, con el Gemma 4 pequeño.
@@ -195,7 +230,7 @@ ctest --test-dir build --output-on-failure -j 1
   turnos y rebobinado por `helios_runtime`.
   Paso 2 hecho (2026-12-05): el checkpoint está en `Nuevo vol/Qwen4-35B-A3B` y el
   HNF en `../helios_convert_v10/output/qwen4-35b-a3b-sh8-iq4nl-vision.v10.hnf`
-  (`--escalones todo=hq8k,head=hq44,experts=hq44,ple=iq4nl --vision`, 34,7 GB, 33 min).
+  (`--escalones todo=hq8,head=hq44,experts=hq44,ple=iq4nl --vision`, 34,7 GB, 33 min).
   - La tabla de n-gramas se llama `ple.ngram_table`, va en `iq4nl_b32` o `q8_b32`
     (formatos de bloques de 32, como los GGUF) y el cargador la mapea del fichero.
     Si la GPU lee memoria paginable (Linux con HMM), la lee el kernel. Si no (Windows),
@@ -230,6 +265,172 @@ ctest --test-dir build --output-on-failure -j 1
   214 de 256 expertos por capa en VRAM); la visión está escrita pero sin probar.
   Las proyecciones de los mezcladores van sin fusionar (siete operaciones por
   mezclador); fusionarlas es trabajo de velocidad pendiente, no de corrección.
+- **Los formatos se llaman sin K** (2026-12-06): `hq44`, `hq52`, `hq8`, `hq31`…, en el motor,
+  el conversor y las docs. La K venía de v9.1, imitaba a las K-quants de llama.cpp y solo
+  decía «superbloque de 256». Los HNF de antes la llevan escrita en cada tensor
+  (`hq44k_g16`, `hq52k`, `hq8k`); `DTypeRegistry::canonical_name` los traduce al leer
+  (`hnf10.cpp` y el lector v9) y el conversor hace lo mismo con `canonical_dtype` donde
+  interpreta un dtype, sin tocar lo leído (la identidad del fichero se calcula con lo
+  escrito). Comprobado: mismo HNF sintético del Qwen4 convertido con los dos nombres, tensores
+  idénticos y mismos volcados en el motor. Orden al publicar: primero el motor (Hex-core lo
+  actualiza desde GitHub) y después los modelos convertidos con los nombres nuevos.
+- **Generación de imagen, en curso** (empezada el 2026-12-06): FLUX.2 [klein] 4B, Apache 2.0,
+  elegido por el usuario para tarjetas de 8-12 GB; después, Qwen-Image-2512 (Apache) para las
+  grandes. FLUX.3 klein tiene licencia «FLUX Kommunity» (no comercial, exige filtro de
+  contenido): solo como opción aparte. Idea: Hex da a cualquier modelo de texto una herramienta
+  `generate_image`; el modelo escribe la descripción y el motor genera con el modelo de imagen.
+  Hecho: referencia (`tools/flux2/flux2_ref.py`, diffusers main en `~/.local/share/hector-ref`,
+  con `--imagen` para editar a partir de fotos) y conversión (`src/flux2.rs` del conversor,
+  componentes 5 difusión y 6 autoencoder, §18 de `docs/HNFV10.md`). En el motor, el codificador
+  de texto (`src/flux2_text_encoder.*`, bloques `BLOCK_DIFFUSION` y `BLOCK_AUTOENCODER` en el
+  cargador): los rellenos solo ven el prompt real (`KVCacheParams::key_limit`,
+  `launch_attention_prefill_limited_fp16`). `flux2_dump <hnf> <volcado de la referencia>` lo
+  compara: 0,1-0,2 % en los reales y 0,2-0,95 % en el relleno; los rellenos son tan sensibles que
+  transformers en fp16/bf16 se aparta un 10-34 % de su fp32, así que no es un fallo. El DiT
+  (`src/flux2_dit.*`, `kernels/flux2.cu`, prueba `Flux2KernelsTest`): `flux2_dump <hnf> <ref> dit`
+  da 0,04-0,17 % por bloque y ~0,5 % en los latentes finales a 512². La atención es la flash de
+  HD128 con un modo sin máscara (bloque bidireccional que cubre toda la secuencia), que también
+  corre en Turing: allí el mma m16n8k16 se hace con dos m16n8k8 (`device_has_mma_turing`); el DiT
+  la pide con `flash` en el comando aunque el motor tenga `use_flash_prefill` apagado (lo está por
+  defecto). VAE (`src/flux2_vae.*`, `kernels/flux2_vae.cu`): activaciones FP32 en un arena (cada
+  salida al extremo contrario de su entrada; una pasada en seco calcula el pico), GroupNorm dentro
+  del im2col como afín por canal, columna FP16 con los pesos FP16 del HNF en las convoluciones con
+  norma y TF32 en las demás, y el atajo 1×1 que reduce canales escrito encima de su entrada. Pico a
+  1024²: 1,5 GB (antes 3 GB más 200 MB de copias FP32 de los pesos). 88 dB con la referencia (con
+  SGEMM FP32 daba 116). `src/flux2_pipeline.*` lo junta y `flux2_generate` genera de principio a
+  fin (ids del tokenizer iguales a los de diffusers). Con HQ8 (7,6 GB, `--escalones todo=hq8`),
+  a partir de la segunda imagen y sin recargar nada: 1024² en 2,6 s en la 4070 Ti (pasos del DiT
+  0,52 s, VAE 0,45 s) y 3,9 s en la 2080 Ti; 512² en ~1 s. Si no cabe, el pipeline suelta primero
+  los búferes del DiT, luego el codificador de texto y por último el DiT.
+  Edición (`flux2_generate ... --ref foto`): la foto se prepara como en diffusers (a 1024² de área
+  con Lanczos si pasa, `resize_rgb_lanczos`, compatible con Pillow: 75 dB; luego recorte al centro a
+  múltiplos de 16 sin redimensionar, que es lo que hace el `_resize_and_crop` propio de
+  Flux2ImageProcessor, no el genérico), pasa por el codificador del VAE (0,04 % con la referencia)
+  y sus latentes van al DiT detrás de la imagen, con t = 10·(n + 1) en el RoPE. Con el E30 a
+  1024×432 (`flux2_dump <hnf> <ref> dit|vae|ref`): 0,8 % en los latentes finales, 50 dB la imagen
+  entera. Editar la foto original (1376×592 de salida, 3.182 tokens de referencia): 3,9 s en la
+  4070 Ti y 6,1 s en la 2080 Ti, sin recargas.
+  Variante pequeña para 8 GB: `--escalones todo=hq8,text=hq44,dit=hq44` (4,4 GB). A ojo, misma
+  calidad que FP16 y HQ8 (la composición se mueve, como con cualquier cambio de pesos), y los
+  pasos van más rápidos que en HQ8 (1,49 frente a 2,07 s a 1024²). Con 7,3 GB libres (lastre en la
+  4070 Ti): 1024² en 2,1 s, o 3,4 s cuando recarga el codificador de texto (una imagen de cada dos);
+  HQ8 recarga dos bloques por imagen (7,6 s). Los dos HNF, con ficha y licencia Apache, están en
+  `hex-community/flux2-klein-4b` (subidos el 2026-12-06). `Flux2PipelineTest` (CTest,
+  `HELIOS_TEST_FLUX2_HNF`) prueba la preparación de fotos, la ida y vuelta del VAE, texto a imagen
+  (misma semilla, mismos bytes) y una edición a blanco y negro.
+  **Windows, 8 GB de verdad (RTX 5070 Laptop, 2026-12-06)**: HQ44 a 1024² en 9,5 s (pasos 3,2 s,
+  tres cargas), 2048² en 27 s, edición con fotos (JPEG, PNG con alfa, gris, CMYK, 4000×3000,
+  panorámicas, tres referencias) bien. El fallo era la VRAM de **otros procesos**: en Windows
+  `cudaMemGetInfo` (y el presupuesto de DXGI) solo ven el proceso propio, así que con 2,5-3 GB
+  ocupados por otro programa el pipeline creía tener 7 GB, dejaba el codificador y el DiT juntos y
+  WDDM ponía lo que no cabía en la RAM del sistema sin dar error: 150-280 s por imagen en vez de 10.
+  Ahora la VRAM libre sale de `free_vram_bytes()` (`src/vram_budget.hpp`, común a FLUX y
+  hex-image): lo menor entre lo que dice CUDA y «memoria dedicada de DXGI menos el uso de toda la
+  tarjeta» (contador «GPU Adapter Memory»). Restar a CUDA solo lo de los demás no vale: CUDA unas
+  veces sí ve a los demás procesos (un motor con los pesos fijos) y otras no (el lastre de prueba),
+  y cuando los ve se contaban dos veces. Las piezas cuentan lo que ocupan al trabajar (`kEncoderExtra`,
+  `kDitExtra`, medidos), `check_fits` se niega al empezar con un mensaje claro si ni cargando de una
+  en una cabe, y `Flux2Image::spilled_bytes` dice si aun así algo cayó a la RAM
+  (`flux2_generate` avisa). Con un modelo de texto parado en otro proceso, WDDM a veces lo aparta y
+  FLUX va bien, y a veces no (con un proceso de prueba parado, no): no se cuenta con ello, Hex tiene
+  que soltar el modelo de texto antes de generar. `HELIOS_FLUX_TRAZA=1` imprime la VRAM libre en
+  cada fase (también en hex-image).
+  **hex-image en 8 GB**: el codificador (4,7 GB al trabajar) va entero solo si cabe junto al DiT, y
+  el DiT (4,3 GB) solo si cabe junto al VAE (3,1 GB a 1024²); si no, sus capas o bloques se cargan
+  en RAM anclada (`HnfLoader::set_host_ram_filter`) y
+  `HostWeightStreamer` (`src/host_weight_streamer.hpp`) los sube a dos ranuras de VRAM, la
+  siguiente mientras la tarjeta calcula la actual. La copia por paso (~0,2 s en el PCIe del
+  portátil) queda escondida tras el cálculo (1,2 s), así que es más rápido que turnarlas y
+  recargarlas del disco: 1024² en 11 s por imagen tras la primera (antes 19), y con 3 GB ocupados
+  por otro programa 15 s (antes 602). La imagen sale idéntica bit a bit. Una pieza que va así no se suelta para hacer
+  sitio: apenas ocupa VRAM y recargarla del disco cuesta 4 s. El VAE no se parte: si a ese tamaño no
+  cabe ni soltando lo demás, se niega al empezar (con 4 GB ocupados, 1024² no; 768² sí, en 10 s). `HELIOS_QIMAGE_DIT_RAM=1` y
+  `HELIOS_QIMAGE_ENCODER_RAM=1` fuerzan el modo por fases para probarlo con la tarjeta libre.
+  Pendiente: petición en `helios_runtime` (la lleva la instancia de Hex) y PNG comprimido (ahora
+  sin comprimir). Checkpoint en `~/Documentos/modelos/FLUX.2-klein-4B`; plan en
+  `informes/PLAN_FLUX2_KLEIN_2026-12-06.md` (no se publica).
+- **Qwen-Image-2.1-Turbo como «hex-image», en curso** (empezado el 2026-12-06). El modelo más capaz
+  para el ecosistema, decidido con el usuario aunque su licencia es la Qwen Research License (solo
+  investigación o evaluación, sin uso comercial).
+  - **Al redistribuir:** licencia, aviso de cambios y el NOTICE que pide, y nunca «Qwen» como nombre
+    principal (por eso «hex-image»). Hex no cobra; si algún día cobrara, este modelo no valdría.
+  - **Checkpoint y referencia:**
+    - checkpoint en `Nuevo vol/Qwen-Image-2.1-Turbo`;
+    - referencia en `tools/qimage/qimage21_ref.py`: pesos bf16 y cálculo FP32 capa a capa con
+      ganchos; pide torchvision en el entorno;
+    - volcados en `~/Documentos/ref_qimage/`.
+  - **Conversor (`src/qimage21.rs`, §19 de `docs/HNFV10.md`):**
+    - el texto del Qwen3-VL (36 capas sin norma final), la torre de visión con nombres de Qwen3.5 y
+      deepstack, el DiT y el VAE;
+    - las plantillas del prompt van en crudo en propiedades.
+  - **Motor:**
+    - codificador: `src/qimage21_text_encoder.*`;
+    - DiT: `src/qimage21_dit.*`;
+    - VAE: `src/qimage21_vae.*`;
+    - pipeline: `src/qimage21_pipeline.*`;
+    - herramientas: `qimage21_generate` y `qimage21_dump` (modos texto/dit/vae).
+  - **Medido a 512² contra la referencia, en HQ8:**
+    - ids iguales;
+    - codificador: 0,5 % tras la capa 0 y 3 % al final; crece por capas, es cuantización acumulada
+      con el residuo en FP16;
+    - DiT: 0,08-4 % por bloque y 2,4 % en los latentes finales;
+    - VAE: 75 dB;
+    - DiT y VAE juntos: 40,6 dB.
+
+    Las piezas de FP16 (codificador 16,6 GB, DiT 14,2) no caben en 12 GB: se compara en HQ8.
+  - **El DiT:**
+    - el prefijo (el texto, con la modulación de t = 0) pasa una vez por los 32 bloques y guarda su
+      K/V por bloque;
+    - cada paso solo corre la imagen, con la atención flash sin máscara sobre [prefijo | imagen];
+    - los sigmas son los 8 fijos del HNF: el programador del checkpoint no los desplaza.
+  - **El VAE:**
+    - es 2D: con un cuadro, las convoluciones temporales no corren y el DupUp se queda con la última
+      copia temporal;
+    - la norma RMS por píxel va dentro del im2col (`VaeConvNorm::pixel_scale`);
+    - la atención del bloque medio (1152 canales) va en FP32 con cuBLAS;
+    - arena con asignador de primer hueco y pasada en seco.
+  - **Variantes:**
+
+    | Variante | Escalones | Tamaño | 1024² en la 4070 Ti |
+    |---|---|---|---|
+    | HQ8 | `todo=hq8` | 17,5 GB | ~18 s: codificador y DiT se turnan |
+    | HQ44 | `todo=hq8,text=hq44,dit=hq44` | 10,6 GB | ~7 s, pasos 5,3 s |
+
+    A ojo, las dos dan la misma calidad. Por eso en `hex-community/hex-image` solo se publica la
+    HQ44 (decidido con el usuario el 2026-12-06, para ahorrar espacio; la HQ8 se borró del repo).
+  - **Edición (etapa B, hecha el mismo día):**
+    - la torre es la de Qwen3.5 (`Qwen35VisionRunner`) con deepstack: tras las capas 8, 16 y 24,
+      su fusionador (norma tras juntar 2×2) da una salida que el codificador suma a los puestos de
+      la imagen tras sus capas 0, 1 y 2;
+    - `Qwen35VisionConfig::read` lee también las claves de hex-image (el HNF ya publicado usa las
+      suyas), con un tope de parches de 1,25 × (resolución / 16)² para no reducir lo que diffusers
+      no reduce;
+    - el RoPE 3D del codificador usa `axes3_limit`: en Qwen3-VL, las frecuencias desde 3 × la sección
+      de alto (60 de 64) son del eje temporal; Qwen3.5 las repartía todas por turnos;
+    - el DiT recibe el prefijo en tramos (`QImage21Segment`): texto causal y cada foto como bloque
+      bidireccional, con atención tramo a tramo; cada puesto de la torre son 2×2 latentes;
+    - el codificador del VAE suma el AvgDown3D, que promedia también el cuadro de ceros con que se
+      rellena el tiempo;
+    - las referencias van a la resolución de salida con su aspecto (`calculate_dimensions`, round de
+      Python) con Lanczos, y la salida toma por defecto el tamaño de la última. Con otro tamaño de
+      salida, el modelo recompone la escena: no es un fallo.
+  - **Medido en la edición (E30 a 512, HQ8):**
+    - ids iguales;
+    - torre: 3 % en la salida y 0,4-1,5 % en el deepstack;
+    - texto del codificador: 3 %;
+    - codificador del VAE: 0,05 %;
+    - DiT con la foto: 2 % en los latentes;
+    - imagen: 37 dB.
+  - **`QImage21PipelineTest`:** en CTest, con `HELIOS_TEST_QIMAGE21_HNF` apuntando a la HQ44; texto
+    a imagen y una edición a blanco y negro. Con la HQ8, la edición a 1024² no cabe en 12 GB: el DiT
+    (7,6 GB) más sus búferes con la foto (unos 5 GB, sobre todo la caché K/V del prefijo) dan un error
+    de memoria limpio. Que funcione aunque no quepa es el reparto VRAM/RAM que lleva la sesión del
+    portátil.
+  - **Pendiente:**
+    - perfilar el DiT a 1024² (0,66 s por paso en HQ44);
+    - varias referencias, escrito pero sin probar.
+
+  Plan en `informes/PLAN_QWEN_IMAGE21_2026-12-06.md` (no se publica).
 - **El servidor no lleva herramientas**: se quitaron las de búsqueda web
   (2026-12-04), que iban escritas a mano solo para Gemma 4. Declarar y ejecutar
   herramientas es cosa del cliente (Hexos). No volver a meterlas en

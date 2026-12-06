@@ -22,6 +22,20 @@ namespace kernels {
 // Forward declaration of cuBLAS version
 void launch_matmul_fp16_cublas(const half*, const half*, half*, int, int, int, cudaStream_t);
 
+bool device_has_mma_turing() {
+    struct Query { bool known = false, supported = false; };
+    static PerDevice<Query> queries;
+    Query& query = queries.current();
+    if (!query.known) {
+        int major = 0, minor = 0;
+        cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, PerDevice<Query>::current_device());
+        cudaDeviceGetAttribute(&minor, cudaDevAttrComputeCapabilityMinor, PerDevice<Query>::current_device());
+        query.known = true;
+        query.supported = major * 10 + minor >= 75;
+    }
+    return query.supported;
+}
+
 bool device_has_m16n8k16() {
     struct Query { bool known = false, supported = false; };
     static PerDevice<Query> queries;
@@ -100,7 +114,7 @@ void launch_embedding_fp16(
     );
 }
 
-__global__ void embedding_hq51k_kernel(
+__global__ void embedding_hq51_kernel(
     const int32_t* __restrict__ indices,
     const uint8_t* __restrict__ table,
     half* __restrict__ output,
@@ -128,7 +142,7 @@ __global__ void embedding_hq51k_kernel(
         const int in_block = d % SUPER_BLOCK_SIZE;
         const int group = in_block / GROUP_SIZE;
         const int in_group = in_block % GROUP_SIZE;
-        const uint8_t* block = table + block_index * HQ51K_BLOCK_SIZE;
+        const uint8_t* block = table + block_index * HQ51_BLOCK_SIZE;
 
         float min_f = 0.0f;
         float scoeff = 0.0f;
@@ -144,7 +158,7 @@ __global__ void embedding_hq51k_kernel(
     }
 }
 
-void launch_embedding_hq51k(
+void launch_embedding_hq51(
     const int32_t* indices,
     const uint8_t* table,
     half* output,
@@ -157,7 +171,7 @@ void launch_embedding_hq51k(
     if (batch_size <= 0 || seq_len <= 0 || vocab_size <= 0 || dim <= 0) return;
     int total_tokens = batch_size * seq_len;
     int block_size = min(256, dim);
-    embedding_hq51k_kernel<<<total_tokens, block_size, 0, stream>>>(
+    embedding_hq51_kernel<<<total_tokens, block_size, 0, stream>>>(
         indices, table, output, total_tokens, vocab_size, dim
     );
 }
@@ -202,25 +216,25 @@ __global__ void embedding_hq_symmetric_kernel(
     }
 }
 
-void launch_embedding_hq42k(
+void launch_embedding_hq42(
     const int32_t* indices, const uint8_t* table, half* output,
     int batch_size, int seq_len, int vocab_size, int dim, cudaStream_t stream
 ) {
     const int tokens = batch_size * seq_len;
-    embedding_hq_symmetric_kernel<4, hqs::HQ42K_BLOCK_SIZE>
+    embedding_hq_symmetric_kernel<4, hqs::HQ42_BLOCK_SIZE>
         <<<tokens, min(256, dim), 0, stream>>>(indices, table, output, tokens, vocab_size, dim);
 }
 
-void launch_embedding_hq52k(
+void launch_embedding_hq52(
     const int32_t* indices, const uint8_t* table, half* output,
     int batch_size, int seq_len, int vocab_size, int dim, cudaStream_t stream
 ) {
     const int tokens = batch_size * seq_len;
-    embedding_hq_symmetric_kernel<5, hqs::HQ52K_BLOCK_SIZE>
+    embedding_hq_symmetric_kernel<5, hqs::HQ52_BLOCK_SIZE>
         <<<tokens, min(256, dim), 0, stream>>>(indices, table, output, tokens, vocab_size, dim);
 }
 
-__global__ void embedding_hq62k_kernel(
+__global__ void embedding_hq62_kernel(
     const int32_t* __restrict__ indices,
     const uint8_t* __restrict__ table,
     half* __restrict__ output,
@@ -248,12 +262,12 @@ __global__ void embedding_hq62k_kernel(
         const int in_block = d % SUPER_BLOCK_SIZE;
         const int group = in_block / GROUP_SIZE;
         const int in_group = in_block % GROUP_SIZE;
-        const uint8_t* block = table + block_index * HQ62K_BLOCK_SIZE;
+        const uint8_t* block = table + block_index * HQ62_BLOCK_SIZE;
 
         float min_f = 0.0f;
         float scoeff = 0.0f;
-        decode_hq62k_group(block, group, min_f, scoeff);
-        const uint8_t* payload = block + HQ62K_HEADER_SIZE + group * 6;
+        decode_hq62_group(block, group, min_f, scoeff);
+        const uint8_t* payload = block + HQ62_HEADER_SIZE + group * 6;
         uint64_t packed = uint64_t(payload[0]) |
                           (uint64_t(payload[1]) << 8) |
                           (uint64_t(payload[2]) << 16) |
@@ -265,7 +279,7 @@ __global__ void embedding_hq62k_kernel(
     }
 }
 
-void launch_embedding_hq62k(
+void launch_embedding_hq62(
     const int32_t* indices,
     const uint8_t* table,
     half* output,
@@ -278,7 +292,7 @@ void launch_embedding_hq62k(
     if (batch_size <= 0 || seq_len <= 0 || vocab_size <= 0 || dim <= 0) return;
     int total_tokens = batch_size * seq_len;
     int block_size = min(256, dim);
-    embedding_hq62k_kernel<<<total_tokens, block_size, 0, stream>>>(
+    embedding_hq62_kernel<<<total_tokens, block_size, 0, stream>>>(
         indices, table, output, total_tokens, vocab_size, dim
     );
 }

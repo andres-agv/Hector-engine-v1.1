@@ -426,10 +426,10 @@ void expert_matmul(const half* input, const void* weights, bool hq44, size_t exp
     if (hq44) {
         const uint8_t* matrix = static_cast<const uint8_t*>(weights) + expert * stride;
         if (M < MOE_GEMM_MIN_ROWS) {
-            launch_matmul_hq44k(input, matrix, output, M, K, N, stream);
+            launch_matmul_hq44(input, matrix, output, M, K, N, stream);
             return;
         }
-        launch_dequant_hq44k(matrix, dequant, K, N, stream);
+        launch_dequant_hq44(matrix, dequant, K, N, stream);
         launch_matmul_fp16_cublas(input, dequant, output, M, K, N, stream);
     } else {
         launch_matmul_fp16_cublas(input, static_cast<const half*>(weights) + expert * stride, output,

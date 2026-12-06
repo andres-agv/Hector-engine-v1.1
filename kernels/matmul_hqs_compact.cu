@@ -1,10 +1,10 @@
 // kernels/matmul_hqs_compact.cu
 // ============================================================================
-// MATMUL HQS COMPACT — GEMV for HQ4.1K and HQ5.1K (compact 40-byte header)
+// MATMUL HQS COMPACT — GEMV for HQ4.1 and HQ5.1 (compact 40-byte header)
 // ============================================================================
 //
 // Separated from matmul_hqs.cu to prevent nvcc register pressure spillover
-// that degrades HQ4.1K/HQ5.1K kernel performance.
+// that degrades HQ4.1/HQ5.1 kernel performance.
 //
 
 #include "hqs_common.cuh"
@@ -37,10 +37,10 @@ static_assert((COMPACT_INPUT_CHUNK / hqs::SUPER_BLOCK_SIZE) % 2 == 0,
 // frente al bucle de M GEMVs (el dequant lee el peso UNA vez; el bucle M veces)
 constexpr int COMPACT_GEMM_THRESHOLD = 9;  // medido: el dequant cuesta ~420us fijos, el GEMV 48,8us cada uno -> equilibrio en 9, no en 4
 
-void launch_matmul_hq41k_cublas(const half*, const uint8_t*, half*, int, int, int, cudaStream_t);
-void launch_matmul_hq51k_cublas(const half*, const uint8_t*, half*, int, int, int, cudaStream_t);
-void launch_matmul_hq42k_cublas(const half*, const uint8_t*, half*, int, int, int, cudaStream_t);
-void launch_matmul_hq52k_cublas(const half*, const uint8_t*, half*, int, int, int, cudaStream_t);
+void launch_matmul_hq41_cublas(const half*, const uint8_t*, half*, int, int, int, cudaStream_t);
+void launch_matmul_hq51_cublas(const half*, const uint8_t*, half*, int, int, int, cudaStream_t);
+void launch_matmul_hq42_cublas(const half*, const uint8_t*, half*, int, int, int, cudaStream_t);
+void launch_matmul_hq52_cublas(const half*, const uint8_t*, half*, int, int, int, cudaStream_t);
 
 // Candidatos del autoajuste (warps por fila x filas por bloque).
 //
@@ -55,7 +55,7 @@ constexpr int CCB_WPR = 2, CCB_RPB = 8, CCB_BLOCK = CCB_WPR * CCB_RPB * 32;
 constexpr int CCC_WPR = 2, CCC_RPB = 4, CCC_BLOCK = CCC_WPR * CCC_RPB * 32;
 
 // ============================================================================
-// GEMV HQ4.1K KERNEL
+// GEMV HQ4.1 KERNEL
 // ============================================================================
 
 // Lecturas globales directas y coalescibles; camino rápido sin bounds-check y
@@ -69,7 +69,7 @@ __device__ __forceinline__ void rotate_single_warp(float& a, float& b) {
 }
 
 template<int WARPS_PER_ROW, int ROWS_PER_BLOCK>
-__global__ void gemv_hq41k_kernel(
+__global__ void gemv_hq41_kernel(
     const half* __restrict__ input,
     const uint8_t* __restrict__ weights,
     half* __restrict__ output,
@@ -88,7 +88,7 @@ __global__ void gemv_hq41k_kernel(
     const int row = blockIdx.x * ROWS_PER_BLOCK + row_group;
     const int total_sb = (K + SUPER_BLOCK_SIZE - 1) / SUPER_BLOCK_SIZE;
     const uint8_t* row_weights = row < N
-        ? weights + (size_t)row * total_sb * HQ41K_BLOCK_SIZE
+        ? weights + (size_t)row * total_sb * HQ41_BLOCK_SIZE
         : weights;
     float acc = 0.0f;
     float acc_odd = 0.0f;
@@ -114,7 +114,7 @@ __global__ void gemv_hq41k_kernel(
              row < N && sb < sb_end; sb += WARPS_PER_ROW, rotate_single_warp<WARPS_PER_ROW>(acc, acc_odd)) {
             const int sb_base_k = sb * SUPER_BLOCK_SIZE;
             const uint32_t* blk32 = reinterpret_cast<const uint32_t*>(
-                row_weights + (size_t)sb * HQ41K_BLOCK_SIZE);
+                row_weights + (size_t)sb * HQ41_BLOCK_SIZE);
 
         uint32_t h0 = blk32[0];
         uint32_t h1 = blk32[1];
@@ -189,14 +189,14 @@ __global__ void gemv_hq41k_kernel(
 }
 
 // ============================================================================
-// GEMV HQ5.1K KERNEL
+// GEMV HQ5.1 KERNEL
 // ============================================================================
 
 // Lecturas directas y coalescibles desde global. El staging completo del bloque
 // añadía sincronizaciones y en lm_head quedaba por debajo del ancho de banda que
 // alcanza esta ruta. El decode usa __funnelshift_r para evitar shifts de 64 bit.
 template<int WARPS_PER_ROW, int ROWS_PER_BLOCK>
-__global__ void gemv_hq51k_kernel(
+__global__ void gemv_hq51_kernel(
     const half* __restrict__ input,
     const uint8_t* __restrict__ weights,
     half* __restrict__ output,
@@ -215,7 +215,7 @@ __global__ void gemv_hq51k_kernel(
     const int row = blockIdx.x * ROWS_PER_BLOCK + row_group;
     const int total_sb = (K + SUPER_BLOCK_SIZE - 1) / SUPER_BLOCK_SIZE;
     const uint8_t* row_weights = row < N
-        ? weights + (size_t)row * total_sb * HQ51K_BLOCK_SIZE
+        ? weights + (size_t)row * total_sb * HQ51_BLOCK_SIZE
         : weights;
     float acc = 0.0f;
     float acc_odd = 0.0f;
@@ -238,7 +238,7 @@ __global__ void gemv_hq51k_kernel(
              row < N && sb < sb_end; sb += WARPS_PER_ROW, rotate_single_warp<WARPS_PER_ROW>(acc, acc_odd)) {
             const int sb_base_k = sb * SUPER_BLOCK_SIZE;
             const uint32_t* blk32 = reinterpret_cast<const uint32_t*>(
-                row_weights + (size_t)sb * HQ51K_BLOCK_SIZE);
+                row_weights + (size_t)sb * HQ51_BLOCK_SIZE);
 
         uint32_t h0 = blk32[0];
         uint32_t h1 = blk32[1];
@@ -319,7 +319,7 @@ __global__ void gemv_hq51k_kernel(
 }
 
 // ============================================================================
-// GEMV HQ4.2K / HQ5.2K — header simétrico de 24 bytes
+// GEMV HQ4.2 / HQ5.2 — header simétrico de 24 bytes
 // ============================================================================
 
 template<int BITS, int BLOCK_BYTES, int WARPS_PER_ROW, int ROWS_PER_BLOCK>
@@ -512,53 +512,53 @@ static void launch_symmetric(const half* in, const uint8_t* weights, half* out,
 // ============================================================================
 
 // smem: input y parciales de la reducción entre warps.
-static void launch_hq41k_A(const half* in, const uint8_t* w, half* out, int K, int N, cudaStream_t s) {
+static void launch_hq41_A(const half* in, const uint8_t* w, half* out, int K, int N, cudaStream_t s) {
     int nb = (N + CCA_RPB - 1) / CCA_RPB;
     size_t smem = std::min(K, COMPACT_INPUT_CHUNK) * sizeof(half) + CCA_RPB * CCA_WPR * sizeof(float);
-    gemv_hq41k_kernel<CCA_WPR, CCA_RPB><<<nb, CCA_BLOCK, smem, s>>>(in, w, out, K, N);
+    gemv_hq41_kernel<CCA_WPR, CCA_RPB><<<nb, CCA_BLOCK, smem, s>>>(in, w, out, K, N);
 }
-static void launch_hq41k_B(const half* in, const uint8_t* w, half* out, int K, int N, cudaStream_t s) {
+static void launch_hq41_B(const half* in, const uint8_t* w, half* out, int K, int N, cudaStream_t s) {
     int nb = (N + CCB_RPB - 1) / CCB_RPB;
     size_t smem = std::min(K, COMPACT_INPUT_CHUNK) * sizeof(half) + CCB_RPB * CCB_WPR * sizeof(float);
-    gemv_hq41k_kernel<CCB_WPR, CCB_RPB><<<nb, CCB_BLOCK, smem, s>>>(in, w, out, K, N);
+    gemv_hq41_kernel<CCB_WPR, CCB_RPB><<<nb, CCB_BLOCK, smem, s>>>(in, w, out, K, N);
 }
-static void launch_hq41k_C(const half* in, const uint8_t* w, half* out, int K, int N, cudaStream_t s) {
+static void launch_hq41_C(const half* in, const uint8_t* w, half* out, int K, int N, cudaStream_t s) {
     int nb = (N + CCC_RPB - 1) / CCC_RPB;
     size_t smem = std::min(K, COMPACT_INPUT_CHUNK) * sizeof(half) + CCC_RPB * CCC_WPR * sizeof(float);
-    gemv_hq41k_kernel<CCC_WPR, CCC_RPB><<<nb, CCC_BLOCK, smem, s>>>(in, w, out, K, N);
+    gemv_hq41_kernel<CCC_WPR, CCC_RPB><<<nb, CCC_BLOCK, smem, s>>>(in, w, out, K, N);
 }
-static void launch_hq51k_A(const half* in, const uint8_t* w, half* out, int K, int N, cudaStream_t s) {
+static void launch_hq51_A(const half* in, const uint8_t* w, half* out, int K, int N, cudaStream_t s) {
     int nb = (N + CCA_RPB - 1) / CCA_RPB;
     size_t smem = std::min(K, COMPACT_INPUT_CHUNK) * sizeof(half) + CCA_RPB * CCA_WPR * sizeof(float);
-    gemv_hq51k_kernel<CCA_WPR, CCA_RPB><<<nb, CCA_BLOCK, smem, s>>>(in, w, out, K, N);
+    gemv_hq51_kernel<CCA_WPR, CCA_RPB><<<nb, CCA_BLOCK, smem, s>>>(in, w, out, K, N);
 }
-static void launch_hq51k_B(const half* in, const uint8_t* w, half* out, int K, int N, cudaStream_t s) {
+static void launch_hq51_B(const half* in, const uint8_t* w, half* out, int K, int N, cudaStream_t s) {
     int nb = (N + CCB_RPB - 1) / CCB_RPB;
     size_t smem = std::min(K, COMPACT_INPUT_CHUNK) * sizeof(half) + CCB_RPB * CCB_WPR * sizeof(float);
-    gemv_hq51k_kernel<CCB_WPR, CCB_RPB><<<nb, CCB_BLOCK, smem, s>>>(in, w, out, K, N);
+    gemv_hq51_kernel<CCB_WPR, CCB_RPB><<<nb, CCB_BLOCK, smem, s>>>(in, w, out, K, N);
 }
-static void launch_hq51k_C(const half* in, const uint8_t* w, half* out, int K, int N, cudaStream_t s) {
+static void launch_hq51_C(const half* in, const uint8_t* w, half* out, int K, int N, cudaStream_t s) {
     int nb = (N + CCC_RPB - 1) / CCC_RPB;
     size_t smem = std::min(K, COMPACT_INPUT_CHUNK) * sizeof(half) + CCC_RPB * CCC_WPR * sizeof(float);
-    gemv_hq51k_kernel<CCC_WPR, CCC_RPB><<<nb, CCC_BLOCK, smem, s>>>(in, w, out, K, N);
+    gemv_hq51_kernel<CCC_WPR, CCC_RPB><<<nb, CCC_BLOCK, smem, s>>>(in, w, out, K, N);
 }
-static void launch_hq42k_A(const half* in, const uint8_t* w, half* out, int K, int N, cudaStream_t s) {
-    launch_symmetric<4, hqs::HQ42K_BLOCK_SIZE, CCA_WPR, CCA_RPB>(in, w, out, K, N, s);
+static void launch_hq42_A(const half* in, const uint8_t* w, half* out, int K, int N, cudaStream_t s) {
+    launch_symmetric<4, hqs::HQ42_BLOCK_SIZE, CCA_WPR, CCA_RPB>(in, w, out, K, N, s);
 }
-static void launch_hq42k_B(const half* in, const uint8_t* w, half* out, int K, int N, cudaStream_t s) {
-    launch_symmetric<4, hqs::HQ42K_BLOCK_SIZE, CCB_WPR, CCB_RPB>(in, w, out, K, N, s);
+static void launch_hq42_B(const half* in, const uint8_t* w, half* out, int K, int N, cudaStream_t s) {
+    launch_symmetric<4, hqs::HQ42_BLOCK_SIZE, CCB_WPR, CCB_RPB>(in, w, out, K, N, s);
 }
-static void launch_hq42k_C(const half* in, const uint8_t* w, half* out, int K, int N, cudaStream_t s) {
-    launch_symmetric<4, hqs::HQ42K_BLOCK_SIZE, CCC_WPR, CCC_RPB>(in, w, out, K, N, s);
+static void launch_hq42_C(const half* in, const uint8_t* w, half* out, int K, int N, cudaStream_t s) {
+    launch_symmetric<4, hqs::HQ42_BLOCK_SIZE, CCC_WPR, CCC_RPB>(in, w, out, K, N, s);
 }
-static void launch_hq52k_A(const half* in, const uint8_t* w, half* out, int K, int N, cudaStream_t s) {
-    launch_symmetric<5, hqs::HQ52K_BLOCK_SIZE, CCA_WPR, CCA_RPB>(in, w, out, K, N, s);
+static void launch_hq52_A(const half* in, const uint8_t* w, half* out, int K, int N, cudaStream_t s) {
+    launch_symmetric<5, hqs::HQ52_BLOCK_SIZE, CCA_WPR, CCA_RPB>(in, w, out, K, N, s);
 }
-static void launch_hq52k_B(const half* in, const uint8_t* w, half* out, int K, int N, cudaStream_t s) {
-    launch_symmetric<5, hqs::HQ52K_BLOCK_SIZE, CCB_WPR, CCB_RPB>(in, w, out, K, N, s);
+static void launch_hq52_B(const half* in, const uint8_t* w, half* out, int K, int N, cudaStream_t s) {
+    launch_symmetric<5, hqs::HQ52_BLOCK_SIZE, CCB_WPR, CCB_RPB>(in, w, out, K, N, s);
 }
-static void launch_hq52k_C(const half* in, const uint8_t* w, half* out, int K, int N, cudaStream_t s) {
-    launch_symmetric<5, hqs::HQ52K_BLOCK_SIZE, CCC_WPR, CCC_RPB>(in, w, out, K, N, s);
+static void launch_hq52_C(const half* in, const uint8_t* w, half* out, int K, int N, cudaStream_t s) {
+    launch_symmetric<5, hqs::HQ52_BLOCK_SIZE, CCC_WPR, CCC_RPB>(in, w, out, K, N, s);
 }
 
 // ============================================================================
@@ -595,19 +595,19 @@ static uint64_t tune_key(int K, int N) {
     return (uint64_t(PerDevice<int>::current_device()) << 58) | (uint64_t(K) << 32) | uint64_t(N);
 }
 
-static std::unordered_map<uint64_t, int> s_tune_cache_hq41k;
-static std::unordered_map<uint64_t, int> s_tune_cache_hq51k;
-static std::unordered_map<uint64_t, int> s_tune_cache_hq42k;
-static std::unordered_map<uint64_t, int> s_tune_cache_hq52k;
+static std::unordered_map<uint64_t, int> s_tune_cache_hq41;
+static std::unordered_map<uint64_t, int> s_tune_cache_hq51;
+static std::unordered_map<uint64_t, int> s_tune_cache_hq42;
+static std::unordered_map<uint64_t, int> s_tune_cache_hq52;
 static std::unordered_map<std::string, std::unordered_map<uint64_t,int>> s_tune_cache_v3;
-static std::unordered_map<uint64_t, int> s_tune_cache_hq44k;
-// Sidecar tag for hq44k: bump the suffix whenever the candidate list changes, so
+static std::unordered_map<uint64_t, int> s_tune_cache_hq44;
+// Sidecar tag for hq44: bump the suffix whenever the candidate list changes, so
 // decisions recorded for another variant set are ignored and re-timed.
-static constexpr const char* HQ44K_TUNE_TAG = "hq44k_g16.v2";
-static constexpr int HQ44K_TUNE_VARIANTS = 4;
-static std::unordered_map<uint64_t, int> s_tune_cache_hq8k;
-static constexpr const char* HQ8K_TUNE_TAG = "hq8k.v1";
-static constexpr int HQ8K_TUNE_VARIANTS = 4;
+static constexpr const char* HQ44_TUNE_TAG = "hq44.v2";
+static constexpr int HQ44_TUNE_VARIANTS = 4;
+static std::unordered_map<uint64_t, int> s_tune_cache_hq8;
+static constexpr const char* HQ8_TUNE_TAG = "hq8.v1";
+static constexpr int HQ8_TUNE_VARIANTS = 4;
 
 // ----------------------------------------------------------------------------
 // Sidecar del auto-tune: ~/.helios/tune.cache (o $HELIOS_HOME/.helios)
@@ -671,21 +671,21 @@ static void tune_sidecar_load_once() {
         char fmt[16]; int K, N; char choice;
         if (sscanf(line, "%15s %d %d %c", fmt, &K, &N, &choice) != 4) continue;
         int best = choice - 'A';
-        // hq44k has four candidates; the older formats keep A-C.
-        const int variants = strcmp(fmt, HQ44K_TUNE_TAG) == 0 ? HQ44K_TUNE_VARIANTS :
-                             strcmp(fmt, HQ8K_TUNE_TAG) == 0 ? HQ8K_TUNE_VARIANTS : 3;
+        // hq44 has four candidates; the older formats keep A-C.
+        const int variants = strcmp(fmt, HQ44_TUNE_TAG) == 0 ? HQ44_TUNE_VARIANTS :
+                             strcmp(fmt, HQ8_TUNE_TAG) == 0 ? HQ8_TUNE_VARIANTS : 3;
         if (best < 0 || best >= variants) continue;
         uint64_t key = tune_key(K, N);
-        if      (strcmp(fmt, "hq41k") == 0) s_tune_cache_hq41k[key] = best;
-        else if (strcmp(fmt, "hq51k") == 0) s_tune_cache_hq51k[key] = best;
-        else if (strcmp(fmt, "hq42k") == 0) s_tune_cache_hq42k[key] = best;
-        else if (strcmp(fmt, "hq52k") == 0) s_tune_cache_hq52k[key] = best;
-        else if (strcmp(fmt,"hq33k_g16")==0 || strcmp(fmt,"hq33k_g32")==0 ||
-                 strcmp(fmt,"hq43k_g16")==0 || strcmp(fmt,"hq43k_g32")==0 ||
-                 strcmp(fmt,"hq53k_g16")==0 || strcmp(fmt,"hq53k_g32")==0)
+        if      (strcmp(fmt, "hq41") == 0) s_tune_cache_hq41[key] = best;
+        else if (strcmp(fmt, "hq51") == 0) s_tune_cache_hq51[key] = best;
+        else if (strcmp(fmt, "hq42") == 0) s_tune_cache_hq42[key] = best;
+        else if (strcmp(fmt, "hq52") == 0) s_tune_cache_hq52[key] = best;
+        else if (strcmp(fmt,"hq33_g16")==0 || strcmp(fmt,"hq33_g32")==0 ||
+                 strcmp(fmt,"hq43_g16")==0 || strcmp(fmt,"hq43_g32")==0 ||
+                 strcmp(fmt,"hq53_g16")==0 || strcmp(fmt,"hq53_g32")==0)
             s_tune_cache_v3[fmt][key] = best;
-        else if (strcmp(fmt, HQ44K_TUNE_TAG) == 0) s_tune_cache_hq44k[key] = best;
-        else if (strcmp(fmt, HQ8K_TUNE_TAG) == 0) s_tune_cache_hq8k[key] = best;
+        else if (strcmp(fmt, HQ44_TUNE_TAG) == 0) s_tune_cache_hq44[key] = best;
+        else if (strcmp(fmt, HQ8_TUNE_TAG) == 0) s_tune_cache_hq8[key] = best;
         loaded++;
     }
     fclose(f);
@@ -707,154 +707,154 @@ static void tune_sidecar_append(const char* fmt, int K, int N, int best) {
     fclose(f);
 }
 
-void launch_matmul_hq41k(
+void launch_matmul_hq41(
     const half* input, const uint8_t* weights, half* output,
     int M, int K, int N, cudaStream_t stream
 ) {
     if (M == 1) {
         uint64_t key = tune_key(K, N);
         tune_sidecar_load_once();
-        auto it = s_tune_cache_hq41k.find(key);
-        if (it == s_tune_cache_hq41k.end()) {
-            float ms_a = benchmark_compact_kernel(launch_hq41k_A, input, weights, output, K, N, stream);
-            float ms_b = benchmark_compact_kernel(launch_hq41k_B, input, weights, output, K, N, stream);
-            float ms_c = benchmark_compact_kernel(launch_hq41k_C, input, weights, output, K, N, stream);
+        auto it = s_tune_cache_hq41.find(key);
+        if (it == s_tune_cache_hq41.end()) {
+            float ms_a = benchmark_compact_kernel(launch_hq41_A, input, weights, output, K, N, stream);
+            float ms_b = benchmark_compact_kernel(launch_hq41_B, input, weights, output, K, N, stream);
+            float ms_c = benchmark_compact_kernel(launch_hq41_C, input, weights, output, K, N, stream);
             int best = 0;
             float best_ms = ms_a;
             if (ms_b < best_ms) { best = 1; best_ms = ms_b; }
             if (ms_c < best_ms) { best = 2; best_ms = ms_c; }
-            s_tune_cache_hq41k[key] = best;
-            tune_sidecar_append("hq41k", K, N, best);
+            s_tune_cache_hq41[key] = best;
+            tune_sidecar_append("hq41", K, N, best);
             if (getenv("HELIOS_TUNE_DEBUG")) {
                 // ¿Gana algo el autoajuste? Si A/B/C quedan a menos de un 2%,
                 // no compensa el coste del primer run.
                 float peor = fmaxf(ms_a, fmaxf(ms_b, ms_c));
-                fprintf(stderr, "[tune] hq41k K=%d N=%d  A=%.1fus B=%.1fus C=%.1fus"
+                fprintf(stderr, "[tune] hq41 K=%d N=%d  A=%.1fus B=%.1fus C=%.1fus"
                         "  -> %c  (mejor vs peor: %.1f%%)\n",
                         K, N, ms_a*1000, ms_b*1000, ms_c*1000, 'A'+best,
                         100.0f*(peor/best_ms - 1.0f));
             }
-            it = s_tune_cache_hq41k.find(key);
+            it = s_tune_cache_hq41.find(key);
         }
         switch (it->second) {
-            case 0: launch_hq41k_A(input, weights, output, K, N, stream); break;
-            case 1: launch_hq41k_B(input, weights, output, K, N, stream); break;
-            case 2: launch_hq41k_C(input, weights, output, K, N, stream); break;
+            case 0: launch_hq41_A(input, weights, output, K, N, stream); break;
+            case 1: launch_hq41_B(input, weights, output, K, N, stream); break;
+            case 2: launch_hq41_C(input, weights, output, K, N, stream); break;
         }
     } else if (M >= COMPACT_GEMM_THRESHOLD) {
         // Batch real: dequant una vez + tensor cores. Decode (M=1), incluso
         // con K ancho, nunca materializa la matriz completa en fp16.
-        launch_matmul_hq41k_cublas(input, weights, output, M, K, N, stream);
+        launch_matmul_hq41_cublas(input, weights, output, M, K, N, stream);
     } else {
         for (int m = 0; m < M; m++) {
-            launch_matmul_hq41k(input + m * K, weights, output + m * N, 1, K, N, stream);
+            launch_matmul_hq41(input + m * K, weights, output + m * N, 1, K, N, stream);
         }
     }
 }
 
-void launch_matmul_hq51k(
+void launch_matmul_hq51(
     const half* input, const uint8_t* weights, half* output,
     int M, int K, int N, cudaStream_t stream
 ) {
     if (M == 1) {
         uint64_t key = tune_key(K, N);
         tune_sidecar_load_once();
-        auto it = s_tune_cache_hq51k.find(key);
-        if (it == s_tune_cache_hq51k.end()) {
-            float ms_a = benchmark_compact_kernel(launch_hq51k_A, input, weights, output, K, N, stream);
-            float ms_b = benchmark_compact_kernel(launch_hq51k_B, input, weights, output, K, N, stream);
-            float ms_c = benchmark_compact_kernel(launch_hq51k_C, input, weights, output, K, N, stream);
+        auto it = s_tune_cache_hq51.find(key);
+        if (it == s_tune_cache_hq51.end()) {
+            float ms_a = benchmark_compact_kernel(launch_hq51_A, input, weights, output, K, N, stream);
+            float ms_b = benchmark_compact_kernel(launch_hq51_B, input, weights, output, K, N, stream);
+            float ms_c = benchmark_compact_kernel(launch_hq51_C, input, weights, output, K, N, stream);
             int best = 0;
             float best_ms = ms_a;
             if (ms_b < best_ms) { best = 1; best_ms = ms_b; }
             if (ms_c < best_ms) { best = 2; best_ms = ms_c; }
-            s_tune_cache_hq51k[key] = best;
-            tune_sidecar_append("hq51k", K, N, best);
-            it = s_tune_cache_hq51k.find(key);
+            s_tune_cache_hq51[key] = best;
+            tune_sidecar_append("hq51", K, N, best);
+            it = s_tune_cache_hq51.find(key);
         }
         switch (it->second) {
-            case 0: launch_hq51k_A(input, weights, output, K, N, stream); break;
-            case 1: launch_hq51k_B(input, weights, output, K, N, stream); break;
-            case 2: launch_hq51k_C(input, weights, output, K, N, stream); break;
+            case 0: launch_hq51_A(input, weights, output, K, N, stream); break;
+            case 1: launch_hq51_B(input, weights, output, K, N, stream); break;
+            case 2: launch_hq51_C(input, weights, output, K, N, stream); break;
         }
     } else if (M >= COMPACT_GEMM_THRESHOLD) {
-        launch_matmul_hq51k_cublas(input, weights, output, M, K, N, stream);
+        launch_matmul_hq51_cublas(input, weights, output, M, K, N, stream);
     } else {
         for (int m = 0; m < M; m++) {
-            launch_matmul_hq51k(input + m * K, weights, output + m * N, 1, K, N, stream);
+            launch_matmul_hq51(input + m * K, weights, output + m * N, 1, K, N, stream);
         }
     }
 }
 
-void launch_matmul_hq42k(
+void launch_matmul_hq42(
     const half* input, const uint8_t* weights, half* output,
     int M, int K, int N, cudaStream_t stream
 ) {
     if (M == 1) {
         const uint64_t key = tune_key(K, N);
         tune_sidecar_load_once();
-        auto it = s_tune_cache_hq42k.find(key);
-        if (it == s_tune_cache_hq42k.end()) {
-            const float ms_a = benchmark_compact_kernel(launch_hq42k_A, input, weights, output, K, N, stream);
-            const float ms_b = benchmark_compact_kernel(launch_hq42k_B, input, weights, output, K, N, stream);
-            const float ms_c = benchmark_compact_kernel(launch_hq42k_C, input, weights, output, K, N, stream);
+        auto it = s_tune_cache_hq42.find(key);
+        if (it == s_tune_cache_hq42.end()) {
+            const float ms_a = benchmark_compact_kernel(launch_hq42_A, input, weights, output, K, N, stream);
+            const float ms_b = benchmark_compact_kernel(launch_hq42_B, input, weights, output, K, N, stream);
+            const float ms_c = benchmark_compact_kernel(launch_hq42_C, input, weights, output, K, N, stream);
             int best = 0;
             float best_ms = ms_a;
             if (ms_b < best_ms) { best = 1; best_ms = ms_b; }
             if (ms_c < best_ms) { best = 2; }
-            s_tune_cache_hq42k[key] = best;
-            tune_sidecar_append("hq42k", K, N, best);
+            s_tune_cache_hq42[key] = best;
+            tune_sidecar_append("hq42", K, N, best);
             if (getenv("HELIOS_TUNE_DEBUG"))
-                fprintf(stderr, "[tune] hq42k K=%d N=%d A=%.1fus B=%.1fus C=%.1fus -> %c\n",
+                fprintf(stderr, "[tune] hq42 K=%d N=%d A=%.1fus B=%.1fus C=%.1fus -> %c\n",
                         K, N, ms_a * 1000, ms_b * 1000, ms_c * 1000, 'A' + best);
-            it = s_tune_cache_hq42k.find(key);
+            it = s_tune_cache_hq42.find(key);
         }
         switch (it->second) {
-            case 0: launch_hq42k_A(input, weights, output, K, N, stream); break;
-            case 1: launch_hq42k_B(input, weights, output, K, N, stream); break;
-            case 2: launch_hq42k_C(input, weights, output, K, N, stream); break;
+            case 0: launch_hq42_A(input, weights, output, K, N, stream); break;
+            case 1: launch_hq42_B(input, weights, output, K, N, stream); break;
+            case 2: launch_hq42_C(input, weights, output, K, N, stream); break;
         }
     } else if (M >= COMPACT_GEMM_THRESHOLD) {
-        launch_matmul_hq42k_cublas(input, weights, output, M, K, N, stream);
+        launch_matmul_hq42_cublas(input, weights, output, M, K, N, stream);
     } else {
         for (int m = 0; m < M; ++m)
-            launch_matmul_hq42k(input + m * K, weights, output + m * N, 1, K, N, stream);
+            launch_matmul_hq42(input + m * K, weights, output + m * N, 1, K, N, stream);
     }
 }
 
-void launch_matmul_hq52k(
+void launch_matmul_hq52(
     const half* input, const uint8_t* weights, half* output,
     int M, int K, int N, cudaStream_t stream
 ) {
     if (M == 1) {
         const uint64_t key = tune_key(K, N);
         tune_sidecar_load_once();
-        auto it = s_tune_cache_hq52k.find(key);
-        if (it == s_tune_cache_hq52k.end()) {
-            const float ms_a = benchmark_compact_kernel(launch_hq52k_A, input, weights, output, K, N, stream);
-            const float ms_b = benchmark_compact_kernel(launch_hq52k_B, input, weights, output, K, N, stream);
-            const float ms_c = benchmark_compact_kernel(launch_hq52k_C, input, weights, output, K, N, stream);
+        auto it = s_tune_cache_hq52.find(key);
+        if (it == s_tune_cache_hq52.end()) {
+            const float ms_a = benchmark_compact_kernel(launch_hq52_A, input, weights, output, K, N, stream);
+            const float ms_b = benchmark_compact_kernel(launch_hq52_B, input, weights, output, K, N, stream);
+            const float ms_c = benchmark_compact_kernel(launch_hq52_C, input, weights, output, K, N, stream);
             int best = 0;
             float best_ms = ms_a;
             if (ms_b < best_ms) { best = 1; best_ms = ms_b; }
             if (ms_c < best_ms) { best = 2; }
-            s_tune_cache_hq52k[key] = best;
-            tune_sidecar_append("hq52k", K, N, best);
+            s_tune_cache_hq52[key] = best;
+            tune_sidecar_append("hq52", K, N, best);
             if (getenv("HELIOS_TUNE_DEBUG"))
-                fprintf(stderr, "[tune] hq52k K=%d N=%d A=%.1fus B=%.1fus C=%.1fus -> %c\n",
+                fprintf(stderr, "[tune] hq52 K=%d N=%d A=%.1fus B=%.1fus C=%.1fus -> %c\n",
                         K, N, ms_a * 1000, ms_b * 1000, ms_c * 1000, 'A' + best);
-            it = s_tune_cache_hq52k.find(key);
+            it = s_tune_cache_hq52.find(key);
         }
         switch (it->second) {
-            case 0: launch_hq52k_A(input, weights, output, K, N, stream); break;
-            case 1: launch_hq52k_B(input, weights, output, K, N, stream); break;
-            case 2: launch_hq52k_C(input, weights, output, K, N, stream); break;
+            case 0: launch_hq52_A(input, weights, output, K, N, stream); break;
+            case 1: launch_hq52_B(input, weights, output, K, N, stream); break;
+            case 2: launch_hq52_C(input, weights, output, K, N, stream); break;
         }
     } else if (M >= COMPACT_GEMM_THRESHOLD) {
-        launch_matmul_hq52k_cublas(input, weights, output, M, K, N, stream);
+        launch_matmul_hq52_cublas(input, weights, output, M, K, N, stream);
     } else {
         for (int m = 0; m < M; ++m)
-            launch_matmul_hq52k(input + m * K, weights, output + m * N, 1, K, N, stream);
+            launch_matmul_hq52(input + m * K, weights, output + m * N, 1, K, N, stream);
     }
 }
 
@@ -870,7 +870,7 @@ static void matmul_v3(const half* input,const uint8_t* weights,half* output,
     using Fn = void(*)(const half*,const uint8_t*,half*,int,int,cudaStream_t);
     static const Fn functions[] = {hqs_v3::launch_symmetric<Bits,Group,1,4>,
         hqs_v3::launch_symmetric<Bits,Group,2,8>, hqs_v3::launch_symmetric<Bits,Group,2,4>};
-    const std::string format = "hq" + std::to_string(Bits) + "3k_g" + std::to_string(Group);
+    const std::string format = "hq" + std::to_string(Bits) + "3_g" + std::to_string(Group);
     const uint64_t key = tune_key(K, N);
     tune_sidecar_load_once();
     auto& cache = s_tune_cache_v3[format];
@@ -898,7 +898,7 @@ void launch_matmul_hqs_v3(const half* input,const uint8_t* weights,half* output,
     throw std::runtime_error("Unsupported x.3 format");
 }
 
-void launch_matmul_hq44k_cublas(const half*,const uint8_t*,half*,int,int,int,cudaStream_t);
+void launch_matmul_hq44_cublas(const half*,const uint8_t*,half*,int,int,int,cudaStream_t);
 
 // Decode GEMVs stream weights from DRAM, but a single MLP matrix (~35 MB) fits in
 // L2 (48 MB on the 4070 Ti), so a hot-cache benchmark picks the wrong layout.
@@ -939,12 +939,12 @@ static float benchmark_cold_l2(
     cudaEventDestroy(stop);
     return total / 10.0f;
 }
-void launch_matmul_hq44k(const half* input,const uint8_t* weights,half* output,
+void launch_matmul_hq44(const half* input,const uint8_t* weights,half* output,
                          int M,int K,int N,cudaStream_t stream) {
     if (M<=0 || K<=0 || N<=0) return;
-    if (K%256) throw std::runtime_error("hq44k GEMV requires K divisible by 256");
+    if (K%256) throw std::runtime_error("hq44 GEMV requires K divisible by 256");
     if (M >= COMPACT_GEMM_THRESHOLD) {
-        launch_matmul_hq44k_cublas(input,weights,output,M,K,N,stream);
+        launch_matmul_hq44_cublas(input,weights,output,M,K,N,stream);
         return;
     }
     using Fn = void(*)(const half*,const uint8_t*,half*,int,int,cudaStream_t);
@@ -952,47 +952,47 @@ void launch_matmul_hq44k(const half* input,const uint8_t* weights,half* output,
     static const Fn functions[] = {hqs_v4::launch_gemv2<1,8,4>, hqs_v4::launch_gemv2<2,8,2>,
         hqs_v4::launch_gemv2<2,4,2>, hqs_v4::launch_gemv2<4,2,2>};
     constexpr int count = sizeof(functions)/sizeof(functions[0]);
-    static_assert(count == HQ44K_TUNE_VARIANTS, "update HQ44K_TUNE_TAG and HQ44K_TUNE_VARIANTS with the candidate list");
+    static_assert(count == HQ44_TUNE_VARIANTS, "update HQ44_TUNE_TAG and HQ44_TUNE_VARIANTS with the candidate list");
     const uint64_t key = tune_key(K, N);
     tune_sidecar_load_once();
-    auto it = s_tune_cache_hq44k.find(key);
-    if (it == s_tune_cache_hq44k.end() || it->second >= count) {
+    auto it = s_tune_cache_hq44.find(key);
+    if (it == s_tune_cache_hq44.end() || it->second >= count) {
         int best = 0; float times[count];
         for (int i=0;i<count;++i) times[i]=benchmark_cold_l2(functions[i],input,weights,output,K,N,stream);
         for (int i=1;i<count;++i) if (times[i]<times[best]) best=i;
-        s_tune_cache_hq44k[key]=best; tune_sidecar_append(HQ44K_TUNE_TAG,K,N,best);
-        if (getenv("HELIOS_TUNE_DEBUG")) fprintf(stderr,"[tune] %s K=%d N=%d -> %c\n",HQ44K_TUNE_TAG,K,N,'A'+best);
-        it=s_tune_cache_hq44k.find(key);
+        s_tune_cache_hq44[key]=best; tune_sidecar_append(HQ44_TUNE_TAG,K,N,best);
+        if (getenv("HELIOS_TUNE_DEBUG")) fprintf(stderr,"[tune] %s K=%d N=%d -> %c\n",HQ44_TUNE_TAG,K,N,'A'+best);
+        it=s_tune_cache_hq44.find(key);
     }
     for (int m=0;m<M;++m) functions[it->second](input+size_t(m)*K,weights,output+size_t(m)*N,K,N,stream);
 }
 
-void launch_matmul_hq8k_cublas(const half*,const uint8_t*,half*,int,int,int,cudaStream_t);
+void launch_matmul_hq8_cublas(const half*,const uint8_t*,half*,int,int,int,cudaStream_t);
 
-// HQ8K: same tuner and layouts as hq44k. The cuBLAS path accumulates in FP32.
-void launch_matmul_hq8k(const half* input,const uint8_t* weights,half* output,
+// HQ8: same tuner and layouts as hq44. The cuBLAS path accumulates in FP32.
+void launch_matmul_hq8(const half* input,const uint8_t* weights,half* output,
                         int M,int K,int N,cudaStream_t stream) {
     if (M<=0 || K<=0 || N<=0) return;
-    if (K%256) throw std::runtime_error("hq8k GEMV requires K divisible by 256");
+    if (K%256) throw std::runtime_error("hq8 GEMV requires K divisible by 256");
     if (M >= COMPACT_GEMM_THRESHOLD) {
-        launch_matmul_hq8k_cublas(input,weights,output,M,K,N,stream);
+        launch_matmul_hq8_cublas(input,weights,output,M,K,N,stream);
         return;
     }
     using Fn = void(*)(const half*,const uint8_t*,half*,int,int,cudaStream_t);
     static const Fn functions[] = {hq8::launch_gemv<1,8,4>, hq8::launch_gemv<2,8,2>,
         hq8::launch_gemv<2,4,2>, hq8::launch_gemv<4,2,2>};
     constexpr int count = sizeof(functions)/sizeof(functions[0]);
-    static_assert(count == HQ8K_TUNE_VARIANTS, "update HQ8K_TUNE_TAG and HQ8K_TUNE_VARIANTS with the candidate list");
+    static_assert(count == HQ8_TUNE_VARIANTS, "update HQ8_TUNE_TAG and HQ8_TUNE_VARIANTS with the candidate list");
     const uint64_t key = tune_key(K, N);
     tune_sidecar_load_once();
-    auto it = s_tune_cache_hq8k.find(key);
-    if (it == s_tune_cache_hq8k.end() || it->second >= count) {
+    auto it = s_tune_cache_hq8.find(key);
+    if (it == s_tune_cache_hq8.end() || it->second >= count) {
         int best = 0; float times[count];
         for (int i=0;i<count;++i) times[i]=benchmark_cold_l2(functions[i],input,weights,output,K,N,stream);
         for (int i=1;i<count;++i) if (times[i]<times[best]) best=i;
-        s_tune_cache_hq8k[key]=best; tune_sidecar_append(HQ8K_TUNE_TAG,K,N,best);
-        if (getenv("HELIOS_TUNE_DEBUG")) fprintf(stderr,"[tune] %s K=%d N=%d -> %c\n",HQ8K_TUNE_TAG,K,N,'A'+best);
-        it=s_tune_cache_hq8k.find(key);
+        s_tune_cache_hq8[key]=best; tune_sidecar_append(HQ8_TUNE_TAG,K,N,best);
+        if (getenv("HELIOS_TUNE_DEBUG")) fprintf(stderr,"[tune] %s K=%d N=%d -> %c\n",HQ8_TUNE_TAG,K,N,'A'+best);
+        it=s_tune_cache_hq8.find(key);
     }
     for (int m=0;m<M;++m) functions[it->second](input+size_t(m)*K,weights,output+size_t(m)*N,K,N,stream);
 }

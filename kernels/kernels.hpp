@@ -36,7 +36,7 @@ void register_memory_kernels(Engine& engine);    // copy, embedding
 
 
 
-void launch_matmul_hq31k(
+void launch_matmul_hq31(
     const half* input,
     const uint8_t* weights,
     half* output,
@@ -44,7 +44,7 @@ void launch_matmul_hq31k(
     cudaStream_t stream = nullptr
 );
 
-void launch_matmul_hq41k(
+void launch_matmul_hq41(
     const half* input,
     const uint8_t* weights,
     half* output,
@@ -52,7 +52,7 @@ void launch_matmul_hq41k(
     cudaStream_t stream = nullptr
 );
 
-void launch_matmul_hq51k(
+void launch_matmul_hq51(
     const half* input,
     const uint8_t* weights,
     half* output,
@@ -60,12 +60,12 @@ void launch_matmul_hq51k(
     cudaStream_t stream = nullptr
 );
 
-void launch_matmul_hq42k(
+void launch_matmul_hq42(
     const half* input, const uint8_t* weights, half* output,
     int M, int K, int N, cudaStream_t stream = nullptr
 );
 
-void launch_matmul_hq52k(
+void launch_matmul_hq52(
     const half* input, const uint8_t* weights, half* output,
     int M, int K, int N, cudaStream_t stream = nullptr
 );
@@ -78,15 +78,15 @@ void launch_embedding_hqs_v3(const int32_t*, const uint8_t*, half*, int batch, i
 void launch_dequant_hqs_v3(const uint8_t*, half*, int K, int N,
                            int bits, int group, cudaStream_t stream = nullptr);
 
-// HQS v4 (hq44k_g16): affine 4-bit with 5-bit group scales and mins, 152 B per 256 weights.
-void launch_matmul_hq44k(const half*, const uint8_t*, half*, int M, int K, int N, cudaStream_t stream = nullptr);
-void launch_dequant_hq44k(const uint8_t*, half*, int K, int N, cudaStream_t stream = nullptr);
-void launch_embedding_hq44k(const int32_t* indices, const uint8_t* table, half* output,
+// HQS v4 (hq44): affine 4-bit with 5-bit group scales and mins, 152 B per 256 weights.
+void launch_matmul_hq44(const half*, const uint8_t*, half*, int M, int K, int N, cudaStream_t stream = nullptr);
+void launch_dequant_hq44(const uint8_t*, half*, int K, int N, cudaStream_t stream = nullptr);
+void launch_embedding_hq44(const int32_t* indices, const uint8_t* table, half* output,
                             int batch_size, int seq_len, int vocab_size, int dim, cudaStream_t stream = nullptr);
-// HQ8K: symmetric 8-bit HQS (kernels/hq8_gemv.cuh).
-void launch_matmul_hq8k(const half*, const uint8_t*, half*, int M, int K, int N, cudaStream_t stream = nullptr);
-void launch_dequant_hq8k(const uint8_t*, half*, int K, int N, cudaStream_t stream = nullptr);
-void launch_embedding_hq8k(const int32_t* indices, const uint8_t* table, half* output,
+// HQ8: symmetric 8-bit HQS (kernels/hq8_gemv.cuh).
+void launch_matmul_hq8(const half*, const uint8_t*, half*, int M, int K, int N, cudaStream_t stream = nullptr);
+void launch_dequant_hq8(const uint8_t*, half*, int K, int N, cudaStream_t stream = nullptr);
+void launch_embedding_hq8(const int32_t* indices, const uint8_t* table, half* output,
                            int batch_size, int seq_len, int vocab_size, int dim, cudaStream_t stream = nullptr);
 
 // FP16 x FP16 matmul (for activations, non-quantized weights)
@@ -398,7 +398,8 @@ void launch_qk_norm_rope_fp16(
     half* q, half* k, const half* q_norm_w, const half* k_norm_w,
     int batch_size, int seq_len, int num_heads, int num_kv_heads,
     int head_dim, int rotary_dim, int position_offset, float eps,
-    float theta, float scaling_factor, cudaStream_t stream, const int32_t* positions3 = nullptr);
+    float theta, float scaling_factor, cudaStream_t stream, const int32_t* positions3 = nullptr,
+    int axes3_limit = 1 << 30);
 
 // `positions3`, en las tres: posición de cada fila en tres ejes [seq_len, 3] (Qwen3.5 con
 // imágenes). Sin ella la posición es el puesto en la caché.
@@ -408,13 +409,15 @@ void launch_qk_norm_rope_kv_fp16(
     int batch_size, int seq_len, int num_heads, int num_kv_heads,
     int head_dim, int rotary_dim, int position_offset,
     const int32_t* d_position_offset, int max_seq_len, float eps,
-    float theta, float scaling_factor, cudaStream_t stream, const int32_t* positions3 = nullptr);
+    float theta, float scaling_factor, cudaStream_t stream, const int32_t* positions3 = nullptr,
+    int axes3_limit = 1 << 30);
 
 void launch_qk_norm_rope_fp16_dp(
     half* q, half* k, const half* q_norm_w, const half* k_norm_w,
     int batch_size, int seq_len, int num_heads, int num_kv_heads,
     int head_dim, int rotary_dim, const int32_t* d_position_offset, float eps,
-    float theta, float scaling_factor, cudaStream_t stream, const int32_t* positions3 = nullptr);
+    float theta, float scaling_factor, cudaStream_t stream, const int32_t* positions3 = nullptr,
+    int axes3_limit = 1 << 30);
 
 // Device-pointer variant: position_offset leído de device (CUDA Graph replay)
 void launch_rope_inplace_fp16_dp(
@@ -533,6 +536,14 @@ void launch_attention_prefill_cached_fp16(
     int head_dim, int max_seq_len, float scale, int window_size,
     cudaStream_t stream, int cache_slots = 0);
 
+// Lo mismo, pero ninguna query ve claves desde key_limit: los tokens de relleno de un codificador
+// (FLUX.2) atienden solo al prompt real, como con la máscara de relleno de transformers.
+void launch_attention_prefill_limited_fp16(
+    const half* q, const half* k_cache, const half* v_cache, half* output,
+    int seq_new, int past_len, int num_heads, int num_kv_heads,
+    int head_dim, int max_seq_len, float scale, int key_limit,
+    cudaStream_t stream, int cache_slots = 0);
+
 // Same FP32 arithmetic/partitioning, coalesced shared-memory merge and ring walk.
 void launch_attention_prefill_cached_coalesced_fp16(
     const half* q, const half* k_cache, const half* v_cache, half* output,
@@ -585,6 +596,8 @@ bool launch_attention_prefill_gemm_fp16(
 // mma m16n8k16 con FP16 pide sm_80: en una Turing esos kernels compilan vacíos y
 // hay que ir por la ruta genérica. Mira la GPU activa del hilo.
 bool device_has_m16n8k16();
+// sm_75 or newer: mma.sync m16n8k8 and ldmatrix (the fully bidirectional flash attention).
+bool device_has_mma_turing();
 
 bool launch_attention_prefill_flash_fp16(
     const half* q, const half* k_cache, const half* v_cache, half* output,
@@ -634,7 +647,7 @@ void launch_embedding_fp16(
 );
 
 
-void launch_embedding_hq51k(
+void launch_embedding_hq51(
     const int32_t* indices,
     const uint8_t* table,
     half* output,
@@ -645,19 +658,19 @@ void launch_embedding_hq51k(
     cudaStream_t stream = nullptr
 );
 
-void launch_embedding_hq42k(
+void launch_embedding_hq42(
     const int32_t* indices, const uint8_t* table, half* output,
     int batch_size, int seq_len, int vocab_size, int dim,
     cudaStream_t stream = nullptr
 );
 
-void launch_embedding_hq52k(
+void launch_embedding_hq52(
     const int32_t* indices, const uint8_t* table, half* output,
     int batch_size, int seq_len, int vocab_size, int dim,
     cudaStream_t stream = nullptr
 );
 
-void launch_embedding_hq62k(
+void launch_embedding_hq62(
     const int32_t* indices,
     const uint8_t* table,
     half* output,
@@ -839,6 +852,82 @@ private:
 // out [rows, n, D] <- sigmoide(g) · v por corriente, con g = raíz con signo de (kn · qn) / √D.
 void launch_ple_gate(const half* kn, const half* qn, const half* v, half* out, size_t rows, int n, int D,
                      cudaStream_t stream);
+
+
+// ============================================================================
+// FLUX.2 [klein]: el transformer de difusión (kernels/flux2.cu, src/flux2_dit.cpp)
+// ============================================================================
+// LayerNorm sin afín de filas FP32 con modulación: (x - mu)/sigma * (1 + scale) + shift, a FP16.
+void launch_flux2_ln_mod(const float* x, const half* shift, const half* scale, half* out, int rows, int width, float eps,
+                         cudaStream_t stream);
+// h (FP32) += gate[c] * y: el residuo con puerta de cada bloque.
+void launch_flux2_gated_add(float* h, const half* gate, const half* y, int rows, int width, cudaStream_t stream,
+                            bool tanh_gate = false);
+void launch_flux2_to_f32(const half* in, float* out, size_t count, cudaStream_t stream);
+// silu(primera mitad) * segunda mitad de cada fila, con zancadas de entrada y salida.
+void launch_flux2_swiglu(const half* in, int in_stride, half* out, int out_stride, int rows, int half_width,
+                         cudaStream_t stream);
+// RMSNorm por cabeza de q y k con su peso, y RoPE de pares intercalados con las tablas cos/sin
+// [fila, head_dim] desde la fila row0; v se copia si v_out es otro búfer. Puede ir en el sitio.
+void launch_flux2_qk_prep(const half* q_in, const half* k_in, const half* v_in, int in_stride, half* q_out, half* k_out,
+                          half* v_out, int out_stride, const half* q_norm, const half* k_norm, const float* cos_table,
+                          const float* sin_table, int row0, int rows, int heads, int head_dim, float eps,
+                          cudaStream_t stream);
+// Paso de Euler del flujo: latents (FP32) += dt * velocity, y su copia en FP16.
+void launch_flux2_euler(float* latents, half* latents16, const half* velocity, float dt, size_t count, cudaStream_t stream);
+
+
+// FLUX.2 [klein]: el VAE (kernels/flux2_vae.cu, src/flux2_vae.cpp). FP32, NCHW.
+// GroupNorm con afín (y SiLU si se pide); `partial` tiene 2·groups·(chunks + 1) doubles.
+void launch_vae_group_norm(const float* x, float* out, int channels, size_t hw, int groups, const half* gamma, const half* beta,
+                           float eps, bool silu, double* partial, int chunks, cudaStream_t stream);
+// Solo las estadísticas: devuelve (media, 1/σ) de cada grupo, en `partial`.
+const double* launch_vae_group_stats(const float* x, int channels, size_t hw, int groups, float eps, double* partial, int chunks,
+                                     cudaStream_t stream);
+// GroupNorm aplicado al leer la entrada de una convolución 3×3; `affine` (2·canales floats) es
+// donde se deja como afín por canal.
+struct VaeConvNorm {
+    const double* stats = nullptr;       // GroupNorm; nulo: la norma RMS por píxel de `pixel_scale`
+    const half* gamma = nullptr;
+    const half* beta = nullptr;          // nulo: sin desplazamiento
+    float* affine = nullptr;
+    int channels_per_group = 1;
+    bool silu = false;
+    const float* pixel_scale = nullptr;  // factor por píxel de la entrada (launch_vae_rms_scale)
+};
+// La norma RMS por píxel de Qwen-Image-2.1 (F.normalize sobre canales · √C): scale[p] por píxel.
+void launch_vae_rms_scale(const float* x, int channels, size_t hw, float* scale, cudaStream_t stream);
+// out = x · scale[p] · γ[c]: la norma RMS aplicada sin convolución detrás.
+void launch_vae_rms_apply(const float* x, const float* scale, const half* gamma, float* out, int channels, size_t hw,
+                          cudaStream_t stream);
+// out [out_channels, H, W] += el DupUp3D de in [in_channels, H/2, W/2] (ft copias temporales, la última).
+void launch_vae_dup_up_add(const float* in, float* out, int in_channels, int out_channels, int H, int W, int ft, cudaStream_t stream);
+// out [out_channels, H, W] += el AvgDown3D de in [in_channels, H·fs, W·fs] (ft copias temporales, la
+// primera de relleno con ceros si ft = 2).
+void launch_vae_avg_down_add(const float* in, float* out, int in_channels, int out_channels, int H, int W, int ft, int fs,
+                             cudaStream_t stream);
+// Atención de una cabeza en FP32 (TF32) sobre tokens × dim planos por canal ([dim, tokens]):
+// out = softmax(QᵀK/√dim)·V. `scores`: tokens² floats.
+void launch_vae_attention_f32(const float* q, const float* k, const float* v, float* out, int tokens, int dim, float* scores,
+                              cudaStream_t stream);
+// Convolución k×k (1 o 3) con sesgo; pesos [Co, Ci·k·k] y sesgo en FP16 (los del HNF); H×W es la
+// salida. `mode`: 0, paso 1 con relleno 1; 1, la entrada mide la mitad y se aumenta ×2 por el
+// vecino más cercano; 2, la entrada mide el doble, paso 2 y un cero abajo y a la derecha (solo
+// 3×3). Con `accumulate` se suma a lo que ya hay en `out` (el residuo); con `norm`, la entrada se
+// normaliza al leerla (solo 3×3) y la multiplicación va en FP16; sin ella, en TF32 con los pesos
+// pasados a FP32 en `weight32` (Co·Ci·k·k floats).
+void launch_vae_conv(const float* x, const half* weight, const half* bias, float* out, int in_channels, int out_channels, int H,
+                     int W, int kernel, int mode, bool accumulate, void* workspace, size_t workspace_bytes, float* weight32,
+                     cudaStream_t stream, const VaeConvNorm* norm = nullptr);
+// Convolución 1×1 por franjas de píxeles que puede escribir encima de su entrada: cada franja lee
+// solo sus píxeles y se escribe después de calcularla entera. `out` puede empezar en `x` o en
+// cualquier canal de `x` (con los mismos píxeles por canal).
+void launch_vae_conv1x1_over(const float* x, const half* weight, const half* bias, float* out, int in_channels, int out_channels,
+                             size_t pixels, void* workspace, size_t workspace_bytes, float* weight32, cudaStream_t stream);
+void launch_vae_half_to_float(const half* in, float* out, size_t count, cudaStream_t stream);
+// [C, P] FP32 ↔ [P, C] FP16, para la atención del bloque medio.
+void launch_vae_to_tokens(const float* in, half* out, int channels, size_t pixels, cudaStream_t stream);
+void launch_vae_from_tokens(const half* in, float* out, int channels, size_t pixels, cudaStream_t stream);
 
 } // namespace kernels
 } // namespace helios

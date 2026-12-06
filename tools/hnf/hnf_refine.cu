@@ -486,7 +486,7 @@ int main(int argc, char** argv) try {
         const std::string name = "text.layer" + std::to_string(layer) + ".moe.experts." + kind + ".weight";
         for (const auto& t : index10.tensors) {
             if (t.name != name) continue;
-            if (t.dtype != "hq44k_g16" || t.shape.size() != 3 || t.experts != t.shape[0]) throw std::runtime_error(name + " no es un HQ44 de expertos");
+            if (t.dtype != "hq44" || t.shape.size() != 3 || t.experts != t.shape[0]) throw std::runtime_error(name + " no es un HQ44 de expertos");
             ExpertTensor out;
             out.offset = t.offset;
             out.size = t.size;

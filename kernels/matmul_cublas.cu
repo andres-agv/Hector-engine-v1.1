@@ -1,6 +1,6 @@
 // kernels/matmul_cublas.cu
 // ============================================================================
-// MATMUL via cuBLAS — Dequant HQ4.1K/HQ5.1K/HQ4.2K/HQ5.2K → FP16 → HGEMM
+// MATMUL via cuBLAS — Dequant HQ4.1/HQ5.1/HQ4.2/HQ5.2 → FP16 → HGEMM
 // ============================================================================
 //
 // Strategy:
@@ -62,10 +62,10 @@ static void ensure_dequant_buffer(size_t num_elements, cudaStream_t stream) {
 }
 
 // ============================================================================
-// DEQUANT KERNELS — HQ4.1K/HQ5.1K (header compacto de 40B) → FP16
+// DEQUANT KERNELS — HQ4.1/HQ5.1 (header compacto de 40B) → FP16
 // ============================================================================
 
-__global__ void dequant_hq41k_kernel(
+__global__ void dequant_hq41_kernel(
     const uint8_t* __restrict__ weights,
     half* __restrict__ output,
     int K, int N
@@ -84,7 +84,7 @@ __global__ void dequant_hq41k_kernel(
 
     const int sb_base_k = sb * SUPER_BLOCK_SIZE;
     const uint8_t* block_ptr = weights +
-        ((size_t)row * num_superblocks + sb) * HQ41K_BLOCK_SIZE;
+        ((size_t)row * num_superblocks + sb) * HQ41_BLOCK_SIZE;
 
     float min_f, scoeff;
     decode_compact_group(block_ptr, group_in_sb, min_f, scoeff, 1.0f / Q_MAX_4BIT);
@@ -107,7 +107,7 @@ __global__ void dequant_hq41k_kernel(
     }
 }
 
-__global__ void dequant_hq51k_kernel(
+__global__ void dequant_hq51_kernel(
     const uint8_t* __restrict__ weights,
     half* __restrict__ output,
     int K, int N
@@ -126,7 +126,7 @@ __global__ void dequant_hq51k_kernel(
 
     const int sb_base_k = sb * SUPER_BLOCK_SIZE;
     const uint8_t* block_ptr = weights +
-        ((size_t)row * num_superblocks + sb) * HQ51K_BLOCK_SIZE;
+        ((size_t)row * num_superblocks + sb) * HQ51_BLOCK_SIZE;
 
     float min_f, scoeff;
     decode_compact_group(block_ptr, group_in_sb, min_f, scoeff, 1.0f / Q_MAX_5BIT);
@@ -214,7 +214,7 @@ __global__ void dequant_hq_symmetric_kernel(
 //   and C_output being [M, N] row-major = [N, M] column-major
 //
 
-void launch_matmul_hq41k_cublas(
+void launch_matmul_hq41_cublas(
     const half* input,
     const uint8_t* weights,
     half* output,
@@ -228,7 +228,7 @@ void launch_matmul_hq41k_cublas(
     const int num_superblocks = (K + 255) / 256;
     const int total_groups = num_superblocks * 32;
     dim3 grid_dq(N, (total_groups + 255) / 256);
-    dequant_hq41k_kernel<<<grid_dq, 256, 0, stream>>>(
+    dequant_hq41_kernel<<<grid_dq, 256, 0, stream>>>(
         weights, g_cublas.current().dequant_buffer, K, N
     );
 
@@ -253,7 +253,7 @@ void launch_matmul_hq41k_cublas(
     );
 }
 
-void launch_matmul_hq51k_cublas(
+void launch_matmul_hq51_cublas(
     const half* input,
     const uint8_t* weights,
     half* output,
@@ -267,7 +267,7 @@ void launch_matmul_hq51k_cublas(
     const int num_superblocks = (K + 255) / 256;
     const int total_groups = num_superblocks * 32;
     dim3 grid_dq(N, (total_groups + 255) / 256);
-    dequant_hq51k_kernel<<<grid_dq, 256, 0, stream>>>(
+    dequant_hq51_kernel<<<grid_dq, 256, 0, stream>>>(
         weights, g_cublas.current().dequant_buffer, K, N
     );
 
@@ -315,19 +315,19 @@ static void launch_matmul_hq_symmetric_cublas(
         N, M, K, &alpha, g_cublas.current().dequant_buffer, K, input, K, &beta, output, N);
 }
 
-void launch_matmul_hq42k_cublas(
+void launch_matmul_hq42_cublas(
     const half* input, const uint8_t* weights, half* output,
     int M, int K, int N, cudaStream_t stream
 ) {
-    launch_matmul_hq_symmetric_cublas<4, hqs::HQ42K_BLOCK_SIZE>(
+    launch_matmul_hq_symmetric_cublas<4, hqs::HQ42_BLOCK_SIZE>(
         input, weights, output, M, K, N, stream);
 }
 
-void launch_matmul_hq52k_cublas(
+void launch_matmul_hq52_cublas(
     const half* input, const uint8_t* weights, half* output,
     int M, int K, int N, cudaStream_t stream
 ) {
-    launch_matmul_hq_symmetric_cublas<5, hqs::HQ52K_BLOCK_SIZE>(
+    launch_matmul_hq_symmetric_cublas<5, hqs::HQ52_BLOCK_SIZE>(
         input, weights, output, M, K, N, stream);
 }
 
@@ -352,7 +352,7 @@ void launch_matmul_fp16_cublas(
     // justamente las que se usan como referencia.
     //
     // El coste del fp32 esta en el PREFILL cuantizado (dequant + GEMM), que va
-    // por launch_matmul_hq41k/hq51k_cublas y usa Hgemm a proposito: ver el
+    // por launch_matmul_hq41/hq51_cublas y usa Hgemm a proposito: ver el
     // comentario de ahi y el commit ece66b2.
     float alpha = 1.0f;
     float beta = 0.0f;

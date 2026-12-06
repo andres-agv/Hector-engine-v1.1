@@ -67,6 +67,9 @@ struct KVCacheParams {
     std::string kv_prefix;       // "_kv" → "_kv.layer{N}.k/v"
     uint32_t cache_position;     // Current write position
     uint32_t max_cache_len;      // Maximum cache length
+    // > 0: en el prefill ninguna query ve claves desde esta posición. Es la máscara de relleno
+    // de un codificador (FLUX.2): los rellenos atienden solo al prompt real.
+    uint32_t key_limit = 0;
 };
 
 // External tensors required only by Gemma 4 multimodal prefill. Token tensors
@@ -154,6 +157,9 @@ struct ArchDescriptor {
     // sesión deja en _s.rope3. Con una imagen en el contexto, posición y puesto en la
     // caché dejan de coincidir.
     bool rope_axes3 = false;
+    // Qwen3-VL (el codificador de Qwen-Image-2.1): las frecuencias desde este índice van al eje
+    // del tiempo (3 · la sección de alto de text_mrope_section); Qwen3.5 las reparte todas.
+    uint32_t rope_axes3_limit = 1u << 30;
     // Huecos por capa de la caché de expertos (expert_cache.hpp); 0 si no se usa.
     uint32_t moe_cache_slots = 0;
     uint32_t lin_channels() const { return 2 * lin_key_heads * lin_key_dim + lin_value_heads * lin_value_dim; }

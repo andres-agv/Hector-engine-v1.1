@@ -16,7 +16,10 @@ namespace helios { namespace hnf10 {
 
 constexpr char MAGIC[8] = {'H', 'N', 'F', 'v', '1', '0', '\0', '\0'};
 
-enum Kind : uint32_t { TEXT = 1, VISION = 2, AUDIO = 3, VIDEO = 4, TOKENIZER = 16, CONFIG = 17, TEMPLATE = 18 };
+// DIFFUSION: transformer de difusión que genera imagen (FLUX.2, `dit.*`); AUTOENCODER: el VAE
+// que pasa de latentes a píxeles y al revés (`vae.*`).
+enum Kind : uint32_t { TEXT = 1, VISION = 2, AUDIO = 3, VIDEO = 4, DIFFUSION = 5, AUTOENCODER = 6,
+                       TOKENIZER = 16, CONFIG = 17, TEMPLATE = 18 };
 
 struct Component {
     uint32_t id = 0, kind = 0;

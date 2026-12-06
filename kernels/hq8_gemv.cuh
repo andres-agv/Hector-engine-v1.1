@@ -1,4 +1,4 @@
-// HQ8K: symmetric 8-bit HQS blocks (helios_convert src/hqs/hq8.rs).
+// HQ8: symmetric 8-bit HQS blocks (helios_convert src/hqs/hq8.rs).
 // Superblock of 256 weights, 272 bytes, 16-byte aligned:
 //   [0..1]    d (FP16), largest step of the superblock
 //   [2..9]    q[8] (u8), step of group g = d * q[g] / 255, 32 weights per group

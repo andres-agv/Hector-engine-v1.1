@@ -102,6 +102,11 @@ public:
     const DTypeInfo* get(DTypeID id) const;
     const DTypeInfo* get(const std::string& name) const;
     DTypeID get_id(const std::string& name) const;
+
+    // El nombre de hoy de un formato leído de un fichero. Hasta el 2026-12-06 los HQS
+    // llevaban una K (hq8k, hq52k, hq44k_g16, hq33k_g16…) que solo decía «superbloque de
+    // 256», como las K-quants de llama.cpp; los HNF publicados antes la siguen trayendo.
+    static std::string canonical_name(const std::string& name);
     
     // Iteration
     const std::unordered_map<DTypeID, DTypeInfo>& all() const { return by_id_; }
@@ -146,19 +151,19 @@ namespace dtype {
     struct HqsV3Spec { DTypeID id; int bits; int group; };
     inline const HqsV3Spec* hqs_v3(DTypeID id) {
         static const HqsV3Spec specs[] = {
-            {DTypeRegistry::instance().get_id("hq33k_g16"), 3, 16},
-            {DTypeRegistry::instance().get_id("hq33k_g32"), 3, 32},
-            {DTypeRegistry::instance().get_id("hq43k_g16"), 4, 16},
-            {DTypeRegistry::instance().get_id("hq43k_g32"), 4, 32},
-            {DTypeRegistry::instance().get_id("hq53k_g16"), 5, 16},
-            {DTypeRegistry::instance().get_id("hq53k_g32"), 5, 32}
+            {DTypeRegistry::instance().get_id("hq33_g16"), 3, 16},
+            {DTypeRegistry::instance().get_id("hq33_g32"), 3, 32},
+            {DTypeRegistry::instance().get_id("hq43_g16"), 4, 16},
+            {DTypeRegistry::instance().get_id("hq43_g32"), 4, 32},
+            {DTypeRegistry::instance().get_id("hq53_g16"), 5, 16},
+            {DTypeRegistry::instance().get_id("hq53_g32"), 5, 32}
         };
         for (const auto& spec : specs) if (id == spec.id) return &spec;
         return nullptr;
     }
 
-    inline DTypeID HQ44K() { return DTypeRegistry::instance().get_id("hq44k_g16"); }
-    inline DTypeID HQ8K() { return DTypeRegistry::instance().get_id("hq8k"); }
+    inline DTypeID HQ44() { return DTypeRegistry::instance().get_id("hq44"); }
+    inline DTypeID HQ8() { return DTypeRegistry::instance().get_id("hq8"); }
     // Bloques de 32 para tablas que se leen fila a fila (la de n-gramas del Qwen4): Q8_0 e IQ4_NL.
     inline DTypeID Q8B32() { return DTypeRegistry::instance().get_id("q8_b32"); }
     inline DTypeID IQ4NLB32() { return DTypeRegistry::instance().get_id("iq4nl_b32"); }
@@ -168,12 +173,12 @@ namespace dtype {
     inline DTypeID FP8() { return DTypeRegistry::instance().get_id("fp8"); }
     inline DTypeID INT8() { return DTypeRegistry::instance().get_id("int8"); }
     inline DTypeID INT32() { return DTypeRegistry::instance().get_id("int32"); }
-    inline DTypeID HQ31K() { return DTypeRegistry::instance().get_id("hq31k"); }
-    inline DTypeID HQ41K() { return DTypeRegistry::instance().get_id("hq41k"); }
-    inline DTypeID HQ51K() { return DTypeRegistry::instance().get_id("hq51k"); }
-    inline DTypeID HQ62K() { return DTypeRegistry::instance().get_id("hq62k"); }
-    inline DTypeID HQ42K() { return DTypeRegistry::instance().get_id("hq42k"); }
-    inline DTypeID HQ52K() { return DTypeRegistry::instance().get_id("hq52k"); }
+    inline DTypeID HQ31() { return DTypeRegistry::instance().get_id("hq31"); }
+    inline DTypeID HQ41() { return DTypeRegistry::instance().get_id("hq41"); }
+    inline DTypeID HQ51() { return DTypeRegistry::instance().get_id("hq51"); }
+    inline DTypeID HQ62() { return DTypeRegistry::instance().get_id("hq62"); }
+    inline DTypeID HQ42() { return DTypeRegistry::instance().get_id("hq42"); }
+    inline DTypeID HQ52() { return DTypeRegistry::instance().get_id("hq52"); }
 }
 
 } // namespace helios

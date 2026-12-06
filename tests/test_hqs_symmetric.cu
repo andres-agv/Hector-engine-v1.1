@@ -257,12 +257,12 @@ void test_embedding(Launch launch, const char* name) {
 int main() {
     using namespace helios;
     using namespace helios::hqs;
-    test_matmul<4, HQ42K_BLOCK_SIZE>(kernels::launch_matmul_hq42k, "HQ4.2K matmul");
-    test_matmul<5, HQ52K_BLOCK_SIZE>(kernels::launch_matmul_hq52k, "HQ5.2K matmul");
-    test_prefill_packed_stores<4, HQ42K_BLOCK_SIZE>(kernels::launch_matmul_hq42k);
-    test_prefill_packed_stores<5, HQ52K_BLOCK_SIZE>(kernels::launch_matmul_hq52k);
-    test_embedding<4, HQ42K_BLOCK_SIZE>(kernels::launch_embedding_hq42k, "HQ4.2K embedding");
-    test_embedding<5, HQ52K_BLOCK_SIZE>(kernels::launch_embedding_hq52k, "HQ5.2K embedding");
-    std::cout << "PASS: HQ4.2K/HQ5.2K CUDA matmul and embedding match CPU decode" << std::endl;
+    test_matmul<4, HQ42_BLOCK_SIZE>(kernels::launch_matmul_hq42, "HQ4.2 matmul");
+    test_matmul<5, HQ52_BLOCK_SIZE>(kernels::launch_matmul_hq52, "HQ5.2 matmul");
+    test_prefill_packed_stores<4, HQ42_BLOCK_SIZE>(kernels::launch_matmul_hq42);
+    test_prefill_packed_stores<5, HQ52_BLOCK_SIZE>(kernels::launch_matmul_hq52);
+    test_embedding<4, HQ42_BLOCK_SIZE>(kernels::launch_embedding_hq42, "HQ4.2 embedding");
+    test_embedding<5, HQ52_BLOCK_SIZE>(kernels::launch_embedding_hq52, "HQ5.2 embedding");
+    std::cout << "PASS: HQ4.2/HQ5.2 CUDA matmul and embedding match CPU decode" << std::endl;
     return 0;
 }

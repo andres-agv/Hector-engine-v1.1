@@ -3,7 +3,7 @@
 // HNF v9 LOADER - Carga modelos HELIOS Neural Format
 // ============================================================================
 // Lee HNF v9, carga tensores a GPU, registra en TensorRegistry.
-// Los pesos HQ4.1K/HQ5.1K se cargan SIN dequantizar (fused en kernel).
+// Los pesos HQ4.1/HQ5.1 se cargan SIN dequantizar (fused en kernel).
 //
 
 #pragma once
@@ -56,8 +56,8 @@ enum BlockID : uint32_t {
     BLOCK_AUDIO           = 0x2,
     BLOCK_VIDEO           = 0x3,
     BLOCK_SPATIAL_3D      = 0x4,
-    BLOCK_PERSONALITY     = 0x5,
-    BLOCK_MEMORY          = 0x6,
+    BLOCK_DIFFUSION       = 0x5,   // transformer de difusión (FLUX.2, `dit.*`)
+    BLOCK_AUTOENCODER     = 0x6,   // VAE de imagen (`vae.*`)
     BLOCK_CORTEX          = 0x7,
     BLOCK_CODE_EXEC       = 0x8,
     BLOCK_TOKENIZER       = 0x9,   // HTF multi-domain
@@ -72,7 +72,7 @@ enum BlockID : uint32_t {
 inline const char* block_name(uint32_t id) {
     static const char* names[16] = {
         "text_model", "vision", "audio", "video",
-        "spatial_3d", "personality", "memory", "cortex",
+        "spatial_3d", "diffusion", "autoencoder", "cortex",
         "code_exec", "tokenizer", "execution_hints", "exec_hints_bin",
         "tools", "expert_router", "reserved_0", "reserved_1"
     };
@@ -648,6 +648,12 @@ public:
         tensor_filter_ = std::move(filter);
     }
     bool load_block(const std::string& block_name, Engine& engine);
+    // Los tensores que cumplan esto se cargan en RAM anclada (cudaHostAlloc) y no en la
+    // VRAM: los que se suben por fases con HostWeightStreamer. Vacío: ninguno.
+    void set_host_ram_filter(std::function<bool(const TensorEntry&)> filter) {
+        host_ram_filter_ = std::move(filter);
+    }
+    bool has_host_ram_filter() const { return bool(host_ram_filter_); }
     
     // Unload specific block from GPU (free VRAM)
     // CK calls this before loading a different modality
@@ -712,6 +718,7 @@ public:
         // Con caché de expertos, los expertos de un MoE quedan fuera de la VRAM y allí solo
         // está la caché (expert_cache.hpp). Lo decide la colocación del modelo.
         if (is_cached_expert(entry)) return true;
+        if (host_ram_filter_ && host_ram_filter_(entry)) return true;
         if (is_ngram_table(entry)) return true;
         return embed_offload_requested() &&
                entry.name.find("token_embedding") != std::string::npos &&
@@ -856,6 +863,7 @@ private:
     std::vector<uint8_t> htf_data_;  // Cached HTF blob for lazy loading
     bool htf_loaded_ = false;
     std::function<bool(const TensorEntry&)> tensor_filter_;
+    std::function<bool(const TensorEntry&)> host_ram_filter_;
     
     // Block loading state
     BlockState block_states_[HNF_BLOCK_COUNT];

@@ -5,7 +5,7 @@
 // Micro-banco del GEMV cuantizado — aislado, reproducible, sin conversación
 // ============================================================================
 //
-// El banco nació para investigar un perfil antiguo de gemv_hq41k. El kernel
+// El banco nació para investigar un perfil antiguo de gemv_hq41. El kernel
 // actual ya usa lecturas globales directas y autoajusta tres configuraciones:
 // 4x4, 2x8 y 4x1. Este archivo conserva también la variante antigua con staging
 // para poder comparar, pero no la etiqueta como producción.
@@ -32,7 +32,7 @@ constexpr int SUPER_BLOCK_SIZE = 256;
 constexpr int GROUP_SIZE = 8;
 constexpr int COMPACT_HEADER_SIZE = 40;
 constexpr int HQ4K_PAYLOAD = 128;
-constexpr int HQ41K_BLOCK_SIZE = COMPACT_HEADER_SIZE + HQ4K_PAYLOAD;  // 168
+constexpr int HQ41_BLOCK_SIZE = COMPACT_HEADER_SIZE + HQ4K_PAYLOAD;  // 168
 constexpr float HQ4K_Q_MAX = 15.0f;
 
 // ---------------------------------------------------------------------------
@@ -42,7 +42,7 @@ template<int WPR, int RPB>
 __global__ void gemv_A(const half* __restrict__ input,
                        const uint8_t* __restrict__ weights,
                        half* __restrict__ output, int K, int N) {
-    constexpr int BLK_WORDS = HQ41K_BLOCK_SIZE / 4;  // 42
+    constexpr int BLK_WORDS = HQ41_BLOCK_SIZE / 4;  // 42
     extern __shared__ half s_input[];
     {
         const int BS = WPR * RPB * 32;
@@ -67,12 +67,12 @@ __global__ void gemv_A(const half* __restrict__ input,
                     + warp_in_block * BLK_WORDS;
 
     const int total_sb = (K + SUPER_BLOCK_SIZE - 1) / SUPER_BLOCK_SIZE;
-    const uint8_t* row_w = weights + (size_t)row * total_sb * HQ41K_BLOCK_SIZE;
+    const uint8_t* row_w = weights + (size_t)row * total_sb * HQ41_BLOCK_SIZE;
     float acc = 0.0f;
 
     for (int sb = warp_in_group; sb < total_sb; sb += WPR) {
         const uint32_t* blk32 = reinterpret_cast<const uint32_t*>(
-            row_w + (size_t)sb * HQ41K_BLOCK_SIZE);
+            row_w + (size_t)sb * HQ41_BLOCK_SIZE);
         s_blk[lane] = blk32[lane];
         if (lane < BLK_WORDS - 32) s_blk[32 + lane] = blk32[32 + lane];
         __syncwarp();
@@ -143,11 +143,11 @@ __global__ void gemv_B(const half* __restrict__ input,
 
     float* s_partial = reinterpret_cast<float*>(s_input + K);
     const int total_sb = (K + SUPER_BLOCK_SIZE - 1) / SUPER_BLOCK_SIZE;
-    const uint8_t* row_w = weights + (size_t)row * total_sb * HQ41K_BLOCK_SIZE;
+    const uint8_t* row_w = weights + (size_t)row * total_sb * HQ41_BLOCK_SIZE;
     float acc = 0.0f;
 
     for (int sb = warp_in_group; sb < total_sb; sb += WPR) {
-        const uint8_t* blk = row_w + (size_t)sb * HQ41K_BLOCK_SIZE;
+        const uint8_t* blk = row_w + (size_t)sb * HQ41_BLOCK_SIZE;
         const uint32_t* b32 = reinterpret_cast<const uint32_t*>(blk);
 
         // Header: los 3 fp16 los lee todo el warp (broadcast desde caché L1)
@@ -221,7 +221,7 @@ static Sample bench(LaunchFn launch, const half* in, const uint8_t* w, half* out
 static void NAME(const half* in, const uint8_t* w, half* out, int K, int N) { \
     int nb = (N + RPB - 1) / RPB;                                             \
     size_t smem = K * sizeof(half) + RPB * WPR * sizeof(float)                \
-                + (size_t)(WPR * RPB) * HQ41K_BLOCK_SIZE;                     \
+                + (size_t)(WPR * RPB) * HQ41_BLOCK_SIZE;                     \
     KERNEL<WPR, RPB><<<nb, WPR * RPB * 32, smem, 0>>>(in, w, out, K, N);      \
 }
 
@@ -264,12 +264,12 @@ int main() {
         a_2x8, b_2x8, b_4x4, b_4x1, b_1x16, b_2x16, bt_2x8, bt_1x16
     };
 
-    printf("Micro-banco GEMV HQ4.1K — GB/s y us/llamada\n");
+    printf("Micro-banco GEMV HQ4.1 — GB/s y us/llamada\n");
     printf("* = configuración candidata del autoajuste de producción\n");
 
     for (auto& s : shapes) {
         int sb = (s.K + SUPER_BLOCK_SIZE - 1) / SUPER_BLOCK_SIZE;
-        size_t wbytes = (size_t)s.N * sb * HQ41K_BLOCK_SIZE;
+        size_t wbytes = (size_t)s.N * sb * HQ41_BLOCK_SIZE;
         // Copias suficientes para superar de largo la L2 (~32 MB)
         int copies = (int)((256ull << 20) / wbytes) + 1;
         half *in, *out; uint8_t* w;
@@ -299,7 +299,7 @@ int main() {
     printf("\n--- Independiente vs encadenado (staging histórico 2x8) ---\n");
     for (auto& s2 : shapes) {
         int sb = (s2.K + SUPER_BLOCK_SIZE - 1) / SUPER_BLOCK_SIZE;
-        size_t wb = (size_t)s2.N * sb * HQ41K_BLOCK_SIZE;
+        size_t wb = (size_t)s2.N * sb * HQ41_BLOCK_SIZE;
         int copies = (int)((256ull << 20) / wb) + 1;
         half *in, *out; uint8_t* w;
         cudaMalloc(&in, s2.K * sizeof(half));

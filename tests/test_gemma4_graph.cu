@@ -384,7 +384,7 @@ float read_fp16(const std::vector<uint8_t>& bytes, size_t index) {
     return __half2float(value);
 }
 
-float decode_hq51k(const uint8_t* block, uint32_t index) {
+float decode_hq51(const uint8_t* block, uint32_t index) {
     half d_scale_h{}, d_min_h{}, min_base_h{};
     std::memcpy(&d_scale_h, block, 2);
     std::memcpy(&d_min_h, block + 2, 2);
@@ -408,7 +408,7 @@ float decode_hq51k(const uint8_t* block, uint32_t index) {
     return minimum + float(q) * scale / 31.0f;
 }
 
-float decode_hq41k(const uint8_t* block, uint32_t index) {
+float decode_hq41(const uint8_t* block, uint32_t index) {
     half d_scale_h{}, d_min_h{}, min_base_h{};
     std::memcpy(&d_scale_h, block, 2);
     std::memcpy(&d_min_h, block + 2, 2);
@@ -434,7 +434,7 @@ std::vector<float> cpu_quantized_matmul(
     uint32_t output_width,
     const std::string& dtype) {
     const uint32_t input_width = static_cast<uint32_t>(input.size());
-    const size_t block_bytes = dtype == "hq51k" ? 200 : 168;
+    const size_t block_bytes = dtype == "hq51" ? 200 : 168;
     const size_t blocks_per_row = (input_width + 255) / 256;
     require(weights.size() == size_t(output_width) * blocks_per_row * block_bytes,
             "CPU quantized matmul storage mismatch");
@@ -444,9 +444,9 @@ std::vector<float> cpu_quantized_matmul(
         const uint8_t* row = weights.data() + size_t(n) * blocks_per_row * block_bytes;
         for (uint32_t k = 0; k < input_width; ++k) {
             const uint8_t* block = row + size_t(k / 256) * block_bytes;
-            const float weight = dtype == "hq51k"
-                ? decode_hq51k(block, k % 256)
-                : decode_hq41k(block, k % 256);
+            const float weight = dtype == "hq51"
+                ? decode_hq51(block, k % 256)
+                : decode_hq41(block, k % 256);
             sum = std::fma(input[k], weight, sum);
         }
         output[n] = fp16(sum);
@@ -495,9 +495,9 @@ std::vector<float> cpu_real_mlp_ple_tail(
     const auto gate_weight = bytes("mlp.gate.weight");
     const auto up_weight = bytes("mlp.up.weight");
     std::vector<float> gate = cpu_quantized_matmul(
-        normed_mlp, gate_weight, intermediate, "hq41k");
+        normed_mlp, gate_weight, intermediate, "hq41");
     const std::vector<float> up = cpu_quantized_matmul(
-        normed_mlp, up_weight, intermediate, "hq41k");
+        normed_mlp, up_weight, intermediate, "hq41");
     for (size_t i = 0; i < gate.size(); ++i) {
         const float x = gate[i];
         gate[i] = fp16(fp16(0.5f * x * (1.0f + std::tanh(
@@ -505,14 +505,14 @@ std::vector<float> cpu_real_mlp_ple_tail(
     }
     const auto down_weight = bytes("mlp.down.weight");
     std::vector<float> mlp = cpu_quantized_matmul(
-        gate, down_weight, hidden_size, "hq41k");
+        gate, down_weight, hidden_size, "hq41");
     const auto ln_mlp_post = bytes("ln_mlp_post.weight");
     mlp = cpu_rmsnorm(mlp, &ln_mlp_post, eps);
     for (size_t i = 0; i < hidden.size(); ++i) hidden[i] = fp16(hidden[i] + mlp[i]);
 
     const auto ple_gate_weight = bytes("ple.input_gate.weight");
     std::vector<float> ple_gate = cpu_quantized_matmul(
-        hidden, ple_gate_weight, 256, "hq51k");
+        hidden, ple_gate_weight, 256, "hq51");
     for (size_t i = 0; i < ple_gate.size(); ++i) {
         const float x = ple_gate[i];
         ple_gate[i] = fp16(fp16(0.5f * x * (1.0f + std::tanh(
@@ -520,7 +520,7 @@ std::vector<float> cpu_real_mlp_ple_tail(
     }
     const auto ple_projection_weight = bytes("ple.projection.weight");
     std::vector<float> ple_projection = cpu_quantized_matmul(
-        ple_gate, ple_projection_weight, hidden_size, "hq51k");
+        ple_gate, ple_projection_weight, hidden_size, "hq51");
     const auto ln_ple_post = bytes("ln_ple_post.weight");
     ple_projection = cpu_rmsnorm(ple_projection, &ln_ple_post, eps);
     const auto scalar = bytes("layer_scalar");
@@ -550,7 +550,7 @@ std::vector<float> cpu_real_layer_reference(
     const auto normed_attention = cpu_rmsnorm(hidden, &ln_attn_in, eps);
     const auto v_weight = bytes("attn.v_proj.weight");
     std::vector<float> value = cpu_quantized_matmul(
-        normed_attention, v_weight, head_dim, "hq51k");
+        normed_attention, v_weight, head_dim, "hq51");
     value = cpu_rmsnorm(value, nullptr, eps);
 
     std::vector<float> attention_output(heads * head_dim);
@@ -560,7 +560,7 @@ std::vector<float> cpu_real_layer_reference(
     }
     const auto o_weight = bytes("attn.o_proj.weight");
     std::vector<float> attention_projection = cpu_quantized_matmul(
-        attention_output, o_weight, hidden_size, "hq51k");
+        attention_output, o_weight, hidden_size, "hq51");
     const auto ln_attn_post = bytes("ln_attn_post.weight");
     attention_projection = cpu_rmsnorm(attention_projection, &ln_attn_post, eps);
     for (size_t i = 0; i < hidden.size(); ++i) {
@@ -573,8 +573,8 @@ std::vector<float> cpu_real_layer_reference(
 
 helios::DTypeID dtype_id(const std::string& dtype) {
     if (dtype == "fp16") return helios::dtype::FP16();
-    if (dtype == "hq41k") return helios::dtype::HQ41K();
-    if (dtype == "hq51k") return helios::dtype::HQ51K();
+    if (dtype == "hq41") return helios::dtype::HQ41();
+    if (dtype == "hq51") return helios::dtype::HQ51();
     throw std::runtime_error("unsupported test dtype: " + dtype);
 }
 
@@ -636,7 +636,7 @@ void test_real_first_local_layer(helios::Engine& engine,
     upload_bytes(engine, main.name, {1, hidden}, helios::dtype::FP16(),
                  read_bytes(path, main.offset + uint64_t(token_id) * main_row_bytes,
                             main_row_bytes));
-    upload_bytes(engine, ple.name, {1, ple_width}, helios::dtype::HQ51K(),
+    upload_bytes(engine, ple.name, {1, ple_width}, helios::dtype::HQ51(),
                  read_bytes(path, ple.offset + uint64_t(token_id) * ple_row_bytes,
                             ple_row_bytes));
     upload_tensor(engine, loader, path, "text.ple.model_projection.weight");

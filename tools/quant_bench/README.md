@@ -42,7 +42,7 @@ Los programas en C++/CUDA se compilan con el resto del proyecto y quedan en
 | Fichero | Qué hace |
 |---|---|
 | `tok_codec.cpp` | Codifica y decodifica con el tokenizer del propio HNF. |
-| `argmax_all_positions.cu` | Token más probable del motor en cada posición, por la ruta genérica del grafo (Qwen3 y demás). |
+| `argmax_all_positions.cu` | Token más probable del motor en cada posición, por la ruta genérica del grafo (Qwen3, la familia Qwen3.5 con su estado lineal, Qwen4). Carga el modelo entero en una GPU. |
 | `argmax_all_positions_gemma4.cu` | Lo mismo por la ruta de Gemma 4, generando de a un token. |
 | `prefill_logits_gemma4.cu` | Prefill por lotes en una sola pasada y volcado de los logits de la última posición. Cubre el camino de prefill, que las dos anteriores no ejercen. |
 | `dump_hidden_gemma4.cu` | Vuelca el estado oculto tras cada capa (`capaNN.bin`), para compararlo con los valores de `ref_gemma4.py`. |
@@ -50,8 +50,8 @@ Los programas en C++/CUDA se compilan con el resto del proyecto y quedan en
 | `audit_matmul_dtypes.cu` | Lista qué tipo de dato recibe cada MATMUL del grafo real: dice qué caminos del despachador están vivos. |
 | `ref_qwen3.py` | Referencia fp32 de Qwen3 en numpy sobre el safetensors. No comparte código con el motor. |
 | `ref_gemma4.py` | Lo mismo para Gemma 4. Con `REF_ALL_POSITIONS=1` vuelca el token más probable de cada posición; con `REF_DUMP_LAYERS=<dir>`, los valores intermedios por capa. |
-| `ref_transformers.py` | Ejecuta la implementación oficial (`transformers`, fp32). Es el árbitro cuando dos referencias discrepan. Necesita `torch`. |
-| `hqs_sim.py` | Simulador de los formatos HQ4.1K y HQ5.1K: permite probar variantes sobre los pesos reales sin tocar el conversor ni los kernels. |
+| `ref_transformers.py` | Ejecuta la implementación oficial (`transformers`, fp32). Es el árbitro cuando dos referencias discrepan. Necesita `torch`. Con `REF_BF16_ALMACEN=1` guarda las capas en bf16 y calcula cada una en fp32: el Qwen3.5 9B cabe en unos 25 GB de RAM. |
+| `hqs_sim.py` | Simulador de los formatos HQ4.1 y HQ5.1: permite probar variantes sobre los pesos reales sin tocar el conversor ni los kernels. |
 | `mcnemar_argmax.py` | Compara dos candidatos contra una referencia común con McNemar exacto. Sin numpy. |
 | `compare_logits.py` | Compara dos volcados de logits: error, correlación, KL y solapamiento top-k. |
 | `dist_compare.py` | Descompone el error de reconstrucción del formato en dos checkpoints, para ver si uno es más difícil de cuantizar que otro. |

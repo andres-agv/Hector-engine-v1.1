@@ -1,4 +1,4 @@
-"""Simulador fiel de HQ4.1K / HQ5.1K, portado de src/hqs/{compact,common}.rs.
+"""Simulador fiel de HQ4.1 / HQ5.1, portado de src/hqs/{compact,common}.rs.
 
 Permite probar variantes del formato sobre los pesos reales sin escribir una
 linea de Rust ni de CUDA. Todo se hace en numpy y se mide con la misma metrica

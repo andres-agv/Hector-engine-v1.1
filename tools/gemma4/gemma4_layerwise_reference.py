@@ -99,7 +99,7 @@ class OnePiece(Reader):
 BASELINES = {'q8_0_estandar': 8, 'q4_0_estandar': 4}
 # Expertos y embedding como en el HNF; atención y MLP compartida desde el original
 # con otro formato: cuánto se puede comprimir lo denso sin perder lo ganado en FP16.
-DENSE = {'densa_hq52': 'hq52', 'densa_q8_0': 8, 'densa_hq62': 'hq62k'}
+DENSE = {'densa_hq52': 'hq52', 'densa_q8_0': 8, 'densa_hq62': 'hq62'}
 
 
 def rust_roundtrip(weights, form):
@@ -114,7 +114,7 @@ DENSE_PATTERN = r'\.attn\.[qkvo]_proj|\.mlp\.'
 
 
 def fake_hq52(weights):
-    """Mismo redondeo que quantize_hq52k: bloques de 256, pasos por grupo de 8 en 5 bits."""
+    """Mismo redondeo que quantize_hq52: bloques de 256, pasos por grupo de 8 en 5 bits."""
     blocks = np.asarray(weights, np.float32).reshape(-1, 32, 8)
     ideal = np.maximum(blocks.max(2).clip(0)/15, -blocks.min(2).clip(None, 0)/16)
     d = ideal.max(1, keepdims=True).astype(np.float16).astype(np.float32)

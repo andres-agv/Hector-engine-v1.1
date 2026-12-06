@@ -71,9 +71,9 @@ void DTypeRegistry::register_builtins() {
     info.is_signed = true;
     register_dtype(info);
     
-    // HQ3.1K - HELIOS Quant 3-bit compact header
+    // HQ3.1 - HELIOS Quant 3-bit compact header
     info = DTypeInfo{};
-    info.name = "hq31k";
+    info.name = "hq31";
     info.block_elements = 256;
     info.block_bytes = 136;
     info.is_quantized = true;
@@ -83,9 +83,9 @@ void DTypeRegistry::register_builtins() {
     };
     register_dtype(info);
 
-    // HQ4.1K - HELIOS Quant 4-bit compact header
+    // HQ4.1 - HELIOS Quant 4-bit compact header
     info = DTypeInfo{};
-    info.name = "hq41k";
+    info.name = "hq41";
     info.block_elements = 256;
     info.block_bytes = 168;
     info.is_quantized = true;
@@ -95,9 +95,9 @@ void DTypeRegistry::register_builtins() {
     };
     register_dtype(info);
     
-    // HQ5.1K - HELIOS Quant 5-bit compact header
+    // HQ5.1 - HELIOS Quant 5-bit compact header
     info = DTypeInfo{};
-    info.name = "hq51k";
+    info.name = "hq51";
     info.block_elements = 256;
     info.block_bytes = 200;
     info.is_quantized = true;
@@ -107,10 +107,10 @@ void DTypeRegistry::register_builtins() {
     };
     register_dtype(info);
 
-    // HQ6.2K - 6-bit payload with byte-aligned 8-bit group metadata.
+    // HQ6.2 - 6-bit payload with byte-aligned 8-bit group metadata.
     // This experimental dtype is lookup-only until a matmul kernel exists.
     info = DTypeInfo{};
-    info.name = "hq62k";
+    info.name = "hq62";
     info.block_elements = 256;
     info.block_bytes = 264;
     info.is_quantized = true;
@@ -120,9 +120,9 @@ void DTypeRegistry::register_builtins() {
     };
     register_dtype(info);
 
-    // HQ4.2K/HQ5.2K - symmetric groups, 5-bit step metadata in a 24 B header.
+    // HQ4.2/HQ5.2 - symmetric groups, 5-bit step metadata in a 24 B header.
     info = DTypeInfo{};
-    info.name = "hq42k";
+    info.name = "hq42";
     info.block_elements = 256;
     info.block_bytes = 152;
     info.is_quantized = true;
@@ -131,7 +131,7 @@ void DTypeRegistry::register_builtins() {
     register_dtype(info);
 
     info = DTypeInfo{};
-    info.name = "hq52k";
+    info.name = "hq52";
     info.block_elements = 256;
     info.block_bytes = 184;
     info.is_quantized = true;
@@ -141,7 +141,7 @@ void DTypeRegistry::register_builtins() {
     // Experimental x.3 layouts. Register after existing types to preserve IDs.
     for (int bits : {3,4,5}) for (int group : {16,32}) {
         info = DTypeInfo{};
-        info.name = "hq" + std::to_string(bits) + "3k_g" + std::to_string(group);
+        info.name = "hq" + std::to_string(bits) + "3_g" + std::to_string(group);
         info.element_bits = bits;
         info.block_elements = 256;
         const size_t bytes = (group == 16 ? 12 : 8) + bits * 32;
@@ -153,7 +153,7 @@ void DTypeRegistry::register_builtins() {
     }
     // HQS v4: affine, d/dmin FP16 + 16x(5-bit scale, 5-bit min) + 4-bit codes.
     info = DTypeInfo{};
-    info.name = "hq44k_g16";
+    info.name = "hq44";
     info.element_bits = 4;
     info.block_elements = 256;
     info.block_bytes = 152;
@@ -161,9 +161,9 @@ void DTypeRegistry::register_builtins() {
     info.is_signed = false;
     info.calc_size = [](size_t n) -> size_t { return ((n + 255) / 256) * 152; };
     register_dtype(info);
-    // HQ8K: symmetric 8-bit, FP16 step, u8 step per 32 weights, int8 codes.
+    // HQ8: symmetric 8-bit, FP16 step, u8 step per 32 weights, int8 codes.
     info = DTypeInfo{};
-    info.name = "hq8k";
+    info.name = "hq8";
     info.element_bits = 8;
     info.block_elements = 256;
     info.block_bytes = 272;
@@ -218,6 +218,18 @@ const DTypeInfo* DTypeRegistry::get(const std::string& name) const {
     auto it = by_name_.find(name);
     if (it == by_name_.end()) return nullptr;
     return get(it->second);
+}
+
+std::string DTypeRegistry::canonical_name(const std::string& name) {
+    // hqNNk -> hqNN y hqNNk_gMM -> hqNN_gMM; hq44k_g16 -> hq44, el único HQ44. Los de una
+    // cifra (hq4k, hq5k) son formatos retirados con otro diseño: se dejan como están.
+    if (name.size() < 4 || name.compare(0, 2, "hq") != 0) return name;
+    size_t k = 2;
+    while (k < name.size() && name[k] >= '0' && name[k] <= '9') ++k;
+    if (k - 2 < 2 && name.compare(2, k - 2, "8") != 0) return name;
+    if (k == name.size() || name[k] != 'k' || (k + 1 < name.size() && name[k + 1] != '_')) return name;
+    std::string out = name.substr(0, k) + name.substr(k + 1);
+    return out == "hq44_g16" ? "hq44" : out;
 }
 
 DTypeID DTypeRegistry::get_id(const std::string& name) const {

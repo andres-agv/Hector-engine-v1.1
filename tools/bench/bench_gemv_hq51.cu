@@ -1,4 +1,4 @@
-// Micro-banco del GEMV HQ5.1K usado por lm_head.
+// Micro-banco del GEMV HQ5.1 usado por lm_head.
 // No toca producción: compara el staging actual con lecturas globales directas.
 
 #include <cstdio>
@@ -9,7 +9,7 @@
 
 constexpr int SUPER_BLOCK_SIZE = 256;
 constexpr int GROUP_SIZE = 8;
-constexpr int HQ51K_BLOCK_SIZE = 200;
+constexpr int HQ51_BLOCK_SIZE = 200;
 constexpr float HQ5K_Q_MAX = 31.0f;
 
 template<bool DIRECT, int WPR, int RPB>
@@ -19,7 +19,7 @@ __global__ void gemv_hq51(
     half* __restrict__ output,
     int K, int N
 ) {
-    constexpr int BLK_WORDS = HQ51K_BLOCK_SIZE / 4;
+    constexpr int BLK_WORDS = HQ51_BLOCK_SIZE / 4;
     extern __shared__ half s_input[];
     {
         const int block_size = WPR * RPB * 32;
@@ -45,12 +45,12 @@ __global__ void gemv_hq51(
 
     const int total_sb = (K + SUPER_BLOCK_SIZE - 1) / SUPER_BLOCK_SIZE;
     const uint8_t* row_weights =
-        weights + (size_t)row * total_sb * HQ51K_BLOCK_SIZE;
+        weights + (size_t)row * total_sb * HQ51_BLOCK_SIZE;
     float acc = 0.0f;
 
     for (int sb = warp_in_group; sb < total_sb; sb += WPR) {
         const uint32_t* global_blk = reinterpret_cast<const uint32_t*>(
-            row_weights + (size_t)sb * HQ51K_BLOCK_SIZE);
+            row_weights + (size_t)sb * HQ51_BLOCK_SIZE);
         const uint32_t* blk = global_blk;
         if constexpr (!DIRECT) {
             s_blk[lane] = global_blk[lane];
@@ -117,7 +117,7 @@ static void NAME(const half* in, const uint8_t* weights, half* out,           \
                  int K, int N) {                                              \
     int blocks = (N + RPB - 1) / RPB;                                         \
     size_t smem = K * sizeof(half) + RPB * WPR * sizeof(float);                \
-    if (!DIRECT) smem += (size_t)(WPR * RPB) * HQ51K_BLOCK_SIZE;               \
+    if (!DIRECT) smem += (size_t)(WPR * RPB) * HQ51_BLOCK_SIZE;               \
     gemv_hq51<DIRECT, WPR, RPB><<<blocks, WPR * RPB * 32, smem>>>(             \
         in, weights, out, K, N);                                               \
 }
@@ -172,11 +172,11 @@ int main() {
         direct_2x8, direct_4x1, direct_1x16
     };
 
-    std::printf("Micro-banco GEMV HQ5.1K — lm_head\n");
+    std::printf("Micro-banco GEMV HQ5.1 — lm_head\n");
     std::printf("* = configuración candidata del autoajuste de producción\n");
     for (const Shape& shape : shapes) {
         int superblocks = (shape.K + SUPER_BLOCK_SIZE - 1) / SUPER_BLOCK_SIZE;
-        size_t bytes = (size_t)shape.N * superblocks * HQ51K_BLOCK_SIZE;
+        size_t bytes = (size_t)shape.N * superblocks * HQ51_BLOCK_SIZE;
         int copies = bytes < (512ull << 20) ? 2 : 1;
 
         half* input = nullptr;

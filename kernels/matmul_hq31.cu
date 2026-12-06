@@ -1,5 +1,5 @@
-// MATMUL HQ3.1K — formato compacto de 136 bytes por 256 pesos.
-// Ruta aditiva: no comparte dispatch ni modifica los kernels HQ4.1K/HQ5.1K.
+// MATMUL HQ3.1 — formato compacto de 136 bytes por 256 pesos.
+// Ruta aditiva: no comparte dispatch ni modifica los kernels HQ4.1/HQ5.1.
 
 #include "hqs_common.cuh"
 #include "per_device.hpp"
@@ -10,13 +10,13 @@
 namespace helios {
 namespace kernels {
 
-constexpr int HQ31K_MAX_K_SHARED = 16384;
+constexpr int HQ31_MAX_K_SHARED = 16384;
 constexpr int H31A_WPR = 4, H31A_RPB = 4, H31A_BLOCK = H31A_WPR * H31A_RPB * 32;
 constexpr int H31B_WPR = 2, H31B_RPB = 8, H31B_BLOCK = H31B_WPR * H31B_RPB * 32;
 constexpr int H31C_WPR = 4, H31C_RPB = 1, H31C_BLOCK = H31C_WPR * H31C_RPB * 32;
 
 template<int WARPS_PER_ROW, int ROWS_PER_BLOCK>
-__global__ void gemv_hq31k_kernel(
+__global__ void gemv_hq31_kernel(
     const half* __restrict__ input,
     const uint8_t* __restrict__ weights,
     half* __restrict__ output,
@@ -46,11 +46,11 @@ __global__ void gemv_hq31k_kernel(
     float* s_partial = reinterpret_cast<float*>(s_input + K);
     const int total_sb = (K + SUPER_BLOCK_SIZE - 1) / SUPER_BLOCK_SIZE;
     const uint8_t* row_weights =
-        weights + (size_t)row * total_sb * HQ31K_BLOCK_SIZE;
+        weights + (size_t)row * total_sb * HQ31_BLOCK_SIZE;
     float acc = 0.0f;
 
     for (int sb = warp_in_group; sb < total_sb; sb += WARPS_PER_ROW) {
-        const uint8_t* block = row_weights + (size_t)sb * HQ31K_BLOCK_SIZE;
+        const uint8_t* block = row_weights + (size_t)sb * HQ31_BLOCK_SIZE;
         const uint32_t* words = reinterpret_cast<const uint32_t*>(block);
 
         uint32_t h0 = words[0];
@@ -117,15 +117,15 @@ static void NAME(const half* input, const uint8_t* weights, half* output,      \
                  int K, int N, cudaStream_t stream) {                          \
     int blocks = (N + RPB - 1) / RPB;                                          \
     size_t smem = K * sizeof(half) + RPB * WPR * sizeof(float);                 \
-    gemv_hq31k_kernel<WPR, RPB><<<blocks, BLOCK, smem, stream>>>(               \
+    gemv_hq31_kernel<WPR, RPB><<<blocks, BLOCK, smem, stream>>>(               \
         input, weights, output, K, N);                                          \
 }
 
-HQ31_LAUNCHER(launch_hq31k_A, H31A_WPR, H31A_RPB, H31A_BLOCK)
-HQ31_LAUNCHER(launch_hq31k_B, H31B_WPR, H31B_RPB, H31B_BLOCK)
-HQ31_LAUNCHER(launch_hq31k_C, H31C_WPR, H31C_RPB, H31C_BLOCK)
+HQ31_LAUNCHER(launch_hq31_A, H31A_WPR, H31A_RPB, H31A_BLOCK)
+HQ31_LAUNCHER(launch_hq31_B, H31B_WPR, H31B_RPB, H31B_BLOCK)
+HQ31_LAUNCHER(launch_hq31_C, H31C_WPR, H31C_RPB, H31C_BLOCK)
 
-static float benchmark_hq31k(
+static float benchmark_hq31(
     Hq31Launcher launcher, const half* input, const uint8_t* weights,
     half* output, int K, int N, cudaStream_t stream
 ) {
@@ -145,44 +145,44 @@ static float benchmark_hq31k(
     return ms / 10.0f;
 }
 
-static std::unordered_map<uint64_t, int> s_hq31k_tune_cache;
+static std::unordered_map<uint64_t, int> s_hq31_tune_cache;
 
-static void launch_hq31k_gemv(
+static void launch_hq31_gemv(
     const half* input, const uint8_t* weights, half* output,
     int K, int N, cudaStream_t stream
 ) {
     uint64_t key = (uint64_t(PerDevice<int>::current_device()) << 58) |
                    (uint64_t(uint32_t(K)) << 32) | uint32_t(N);
-    auto it = s_hq31k_tune_cache.find(key);
-    if (it == s_hq31k_tune_cache.end()) {
-        float a = benchmark_hq31k(launch_hq31k_A, input, weights, output, K, N, stream);
-        float b = benchmark_hq31k(launch_hq31k_B, input, weights, output, K, N, stream);
-        float c = benchmark_hq31k(launch_hq31k_C, input, weights, output, K, N, stream);
+    auto it = s_hq31_tune_cache.find(key);
+    if (it == s_hq31_tune_cache.end()) {
+        float a = benchmark_hq31(launch_hq31_A, input, weights, output, K, N, stream);
+        float b = benchmark_hq31(launch_hq31_B, input, weights, output, K, N, stream);
+        float c = benchmark_hq31(launch_hq31_C, input, weights, output, K, N, stream);
         int best = 0;
         float best_ms = a;
         if (b < best_ms) { best = 1; best_ms = b; }
         if (c < best_ms) { best = 2; }
-        it = s_hq31k_tune_cache.emplace(key, best).first;
+        it = s_hq31_tune_cache.emplace(key, best).first;
     }
     switch (it->second) {
-        case 0: launch_hq31k_A(input, weights, output, K, N, stream); break;
-        case 1: launch_hq31k_B(input, weights, output, K, N, stream); break;
-        default: launch_hq31k_C(input, weights, output, K, N, stream); break;
+        case 0: launch_hq31_A(input, weights, output, K, N, stream); break;
+        case 1: launch_hq31_B(input, weights, output, K, N, stream); break;
+        default: launch_hq31_C(input, weights, output, K, N, stream); break;
     }
 }
 
-void launch_matmul_hq31k(
+void launch_matmul_hq31(
     const half* input, const uint8_t* weights, half* output,
     int M, int K, int N, cudaStream_t stream
 ) {
     // Primera integración conservadora: GEMV correcto para decode y un bucle
     // de GEMV para prefill. El camino GEMM se añadirá después de certificar el
     // formato contra un HNF real.
-    if (K > HQ31K_MAX_K_SHARED) {
-        throw std::runtime_error("HQ3.1K GEMV K exceeds shared-memory limit");
+    if (K > HQ31_MAX_K_SHARED) {
+        throw std::runtime_error("HQ3.1 GEMV K exceeds shared-memory limit");
     }
     for (int m = 0; m < M; m++) {
-        launch_hq31k_gemv(input + (size_t)m * K, weights,
+        launch_hq31_gemv(input + (size_t)m * K, weights,
                           output + (size_t)m * N, K, N, stream);
     }
 }
