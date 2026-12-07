@@ -511,7 +511,7 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
    hay que darles `HELIOS_CHAT_BIN` y `HELIOS_RUNTIME_BIN`.
 2. Comparar el contrato NDJSON (`tools/RUNTIME_PROTOCOL.md`) con el servidor HTTP
    y decidir si Hexos pasa a HTTP. Toca el repositorio `hexos-core`: revisarlo antes.
-3. Partir los ficheros largos: `graph_builder.cpp`, `hnf_loader.cpp`,
+3. Partir los ficheros largos: `graph_builder.cpp`,
    `inference_session.cpp`, `helios_server.cpp`.
 
 Velocidad en dos estados (medido el 2026-12-03 en la RTX 5070 Laptop, Windows):

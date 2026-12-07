@@ -1,0 +1,263 @@
+// expert_cache.cpp
+// Montaje y desmontaje de la caché de expertos (expert_cache.hpp): reserva, anillo,
+// huecos de VRAM por capa y los tensores que ve el grafo.
+
+#include "expert_cache.hpp"
+#include "../kernels/kernels.hpp"
+
+#include <algorithm>
+#include <iostream>
+#include <thread>
+
+namespace helios {
+
+ExpertCache::ExpertCache(Engine& engine, const ArchDescriptor& arch, uint32_t slots, const HnfLoader* loader)
+    : engine_(engine), loader_(loader) {
+    const uint32_t E = arch.moe_experts;
+    K_ = arch.moe_top_k;
+    E_ = E;
+    slots_ = std::min(slots, E);
+    // El modo lo eligió la carga según la RAM (host_ram.hpp) y el cargador lo aplicó.
+    const ExpertMemory mode = loader ? loader->expert_memory() : ExpertMemory::Completa;
+    reserve_ = slots_ < E && mode == ExpertMemory::Reserva;
+    mapeo_ = slots_ < E && mode == ExpertMemory::Mapeo;
+    if (slots_ < K_) throw std::invalid_argument("la caché de expertos necesita al menos top-k huecos");
+    if (reserve_ && slots_ <= K_) {
+        throw std::invalid_argument("la reserva de expertos necesita más huecos que expertos por token");
+    }
+    std::vector<uint32_t> indices;
+    for (uint32_t l = 0; l < arch.num_layers; ++l) {
+        if (engine.tensors().exists(expert_name(arch, l, "gate_up"))) indices.push_back(l);
+    }
+    // La reserva de todas las capas se pide antes de tocar nada. Su tamaño ya lo contó
+    // la carga al elegir el modo; si aun así no se puede anclar, no hay copia completa a
+    // la que volver (el cargador no la leyó) y la carga falla con un error claro.
+    std::vector<void*> pool;
+    const auto t_pool = std::chrono::steady_clock::now();
+    if (reserve_) {
+        used_ = slots_ - 1;
+        for (uint32_t l : indices) {
+            for (const char* which : {"gate_up", "down"}) {
+                const TensorInfo& all = engine.tensors().at(expert_name(arch, l, which));
+                // La RAM se contó al empezar la carga y otro proceso puede habérsela
+                // llevado desde entonces: pasó una vez en Windows con el 26B (2026-12-04),
+                // a los 9,9 de 11,2 GiB, muy probablemente porque otro modelo se estaba
+                // cargando a la vez. Se espera y se reintenta antes de rendirse.
+                void* host = nullptr;
+                cudaError_t pinned = cudaErrorMemoryAllocation;
+                for (int attempt = 0; attempt < kPinAttempts; ++attempt) {
+                    pinned = cudaHostAlloc(&host, all.size_bytes / E * (E - used_), cudaHostAllocMapped);
+                    if (pinned == cudaSuccess) break;
+                    (void)cudaGetLastError();
+                    host = nullptr;
+                    if (attempt + 1 < kPinAttempts) {
+                        std::cerr << "[caché de expertos] no pude anclar la reserva a los "
+                                  << (reserve_bytes_ >> 20) << " MiB: reintento en 1 s" << std::endl;
+                        std::this_thread::sleep_for(std::chrono::seconds(1));
+                    }
+                }
+                if (pinned != cudaSuccess) break;
+                pool.push_back(host);
+                reserve_bytes_ += all.size_bytes / E * (E - used_);
+            }
+            if (pool.size() % 2) break;
+        }
+        if (pool.size() != indices.size() * 2) {
+            (void)cudaGetLastError();
+            for (void* host : pool) cudaFreeHost(host);
+            throw std::runtime_error("no pude anclar la reserva de expertos (" +
+                                     std::to_string(reserve_bytes_ >> 20) + " MiB pedidos hasta el fallo, tras " +
+                                     std::to_string(kPinAttempts) + " intentos); cierra programas que usen "
+                                     "mucha RAM y vuelve a cargar, o prueba HELIOS_EXPERTOS_RAM=completa");
+        }
+    }
+    if (!reserve_) used_ = slots_;
+    if (mapeo_ && !indices.empty()) {
+        // El anillo: sitio para todos los que no están en VRAM de una capa (en el prefill
+        // pueden faltar todos), del tamaño de la capa más grande.
+        ring_experts_ = E - used_;
+        size_t gate_up_stride = 0, down_stride = 0;
+        for (uint32_t l : indices) {
+            gate_up_stride = std::max(gate_up_stride, engine.tensors().at(expert_name(arch, l, "gate_up")).size_bytes / E);
+            down_stride = std::max(down_stride, engine.tensors().at(expert_name(arch, l, "down")).size_bytes / E);
+        }
+        ring_gate_up_bytes_ = gate_up_stride * ring_experts_;
+        ring_down_bytes_ = down_stride * ring_experts_;
+        void* host = nullptr;
+        if (cudaHostAlloc(&host, ring_gate_up_bytes_, cudaHostAllocMapped) != cudaSuccess) {
+            (void)cudaGetLastError();
+            throw std::runtime_error("no pude anclar el anillo de expertos (" + std::to_string(ring_gate_up_bytes_ >> 20) + " MiB)");
+        }
+        ring_gate_up_ = static_cast<uint8_t*>(host);
+        if (cudaHostAlloc(&host, ring_down_bytes_, cudaHostAllocMapped) != cudaSuccess) {
+            (void)cudaGetLastError();
+            cudaFreeHost(ring_gate_up_);
+            ring_gate_up_ = nullptr;
+            throw std::runtime_error("no pude anclar el anillo de expertos (" + std::to_string(ring_down_bytes_ >> 20) + " MiB)");
+        }
+        ring_down_ = static_cast<uint8_t*>(host);
+        check(cudaHostGetDevicePointer(&ring_gate_up_device_, ring_gate_up_, 0), "ver el anillo desde la tarjeta");
+        check(cudaHostGetDevicePointer(&ring_down_device_, ring_down_, 0), "ver el anillo desde la tarjeta");
+    }
+    const double pool_s = seconds_since(t_pool);
+    // Si algo falla a medias (el fichero no se lee, la VRAM no da), el destructor no
+    // llega a ejecutarse: se suelta aquí todo lo pedido, incluida la parte de la reserva
+    // que aún no adoptó ningún tensor, para que un servidor pueda cargar otro modelo.
+    try {
+        build_layers(arch, indices, pool);
+    } catch (...) {
+        for (size_t j = adopted_; j < pool.size(); ++j) cudaFreeHost(pool[j]);
+        close_file();
+        release();
+        throw;
+    }
+    if (layers_.empty()) return;
+    if (reserve_) {
+        std::cerr << "[caché de expertos] " << layers_.size() << " capas: anclar la reserva " << pool_s
+                  << " s, llenar la VRAM " << fill_s_ << " s, llenar la reserva " << reserve_s_ << " s" << std::endl;
+    }
+    if (mapeo_) {
+        std::cerr << "[caché de expertos] " << layers_.size() << " capas en mapeo: anillo de " << ring_experts_
+                  << " expertos (" << ((ring_gate_up_bytes_ + ring_down_bytes_) >> 20) << " MiB anclados), llenar la VRAM "
+                  << fill_s_ << " s" << std::endl;
+    }
+}
+
+ExpertCache::~ExpertCache() {
+    release();
+    if (tokens_) {
+        std::cerr << "[caché de expertos] " << layers_.size() << " capas, " << slots_ << " de " << E_
+                  << " huecos: " << tokens_ << " tokens, " << double(misses_) / double(tokens_)
+                  << " lecturas de RAM por token, " << uploads_ << " expertos subidos" << std::endl;
+    }
+    if (fetch_calls_) {
+        std::cerr << "[caché de expertos] mapeo: " << fetch_calls_ << " capas con fallos, " << fetched_
+                  << " expertos copiados al anillo (" << (fetched_bytes_ >> 20) << " MiB) en " << fetch_s_ << " s" << std::endl;
+    }
+}
+
+void ExpertCache::build_layers(const ArchDescriptor& arch, const std::vector<uint32_t>& indices,
+                               const std::vector<void*>& pool) {
+    const uint32_t E = E_;
+    for (size_t i = 0; i < indices.size(); ++i) {
+        const uint32_t l = indices[i];
+        // Se apunta antes de llenarla: si la segunda parte falla, release() suelta la primera.
+        layers_.emplace_back();
+        Layer& layer = layers_.back();
+        layer.index = l;
+        layer.gate_up = part(expert_name(arch, l, "gate_up"), GraphBuilder::expert_cache_name(arch, l, "gate_up"),
+                             reserve_ ? pool[2 * i] : nullptr, ring_gate_up_, ring_gate_up_device_, ring_gate_up_bytes_);
+        layer.down = part(expert_name(arch, l, "down"), GraphBuilder::expert_cache_name(arch, l, "down"),
+                          reserve_ ? pool[2 * i + 1] : nullptr, ring_down_, ring_down_device_, ring_down_bytes_);
+        layer.slot_of.resize(E);
+        layer.expert_in.assign(slots_, -1);
+        layer.last_used.assign(slots_, 0);
+        for (uint32_t s = 0; s < used_; ++s) { layer.slot_of[s] = int32_t(s); layer.expert_in[s] = int32_t(s); }
+        // Los demás, en la RAM: en su sitio de la reserva o, sin ella, en el suyo de siempre.
+        // En mapeo no están en ningún sitio que la tarjeta lea hasta que fetch() los trae.
+        for (uint32_t e = used_; e < E; ++e) layer.slot_of[e] = mapeo_ ? -1 : -1 - int32_t(reserve_ ? e - used_ : e);
+        layer.spare = used_;
+    }
+    close_file();
+    if (layers_.empty()) return;
+    // Mapas y registros de todas las capas, seguidos: se leen y escriben de una vez.
+    check(cudaMalloc(&maps_, layers_.size() * E * sizeof(int32_t)), "reservar los mapas de la caché");
+    check(cudaMalloc(&records_, layers_.size() * K_ * sizeof(int32_t)), "reservar los registros de la caché");
+    check(cudaMemset(records_, 0xFF, layers_.size() * K_ * sizeof(int32_t)), "limpiar los registros");
+    host_records_.resize(layers_.size() * K_);
+    for (size_t i = 0; i < layers_.size(); ++i) {
+        view(GraphBuilder::expert_cache_name(arch, layers_[i].index, "map"), maps_ + i * E, E);
+        view(GraphBuilder::expert_cache_name(arch, layers_[i].index, "record"), records_ + i * K_, K_);
+        push_map(i);
+        if (mapeo_) kernels::set_moe_fetch_hook(maps_ + i * E, &ExpertCache::fetch_hook, this);
+    }
+}
+
+void ExpertCache::release() {
+    engine_.activate();
+    if (maps_) {
+        for (size_t i = 0; i < layers_.size(); ++i) kernels::set_moe_fetch_hook(maps_ + i * E_, nullptr, nullptr);
+    }
+    for (const platform::Mapping& mapping : mappings_) platform::unmap(mapping.base, mapping.size);
+    mappings_.clear();
+    if (ring_gate_up_) cudaFreeHost(ring_gate_up_);
+    if (ring_down_) cudaFreeHost(ring_down_);
+    ring_gate_up_ = ring_down_ = nullptr;
+    for (const std::string& name : names_) engine_.tensors().remove(name);
+    names_.clear();
+    for (Layer& layer : layers_) {
+        cudaFree(layer.gate_up.cache);
+        cudaFree(layer.down.cache);
+        layer.gate_up.cache = layer.down.cache = nullptr;
+    }
+    if (maps_) cudaFree(maps_);
+    if (records_) cudaFree(records_);
+    maps_ = nullptr;
+    records_ = nullptr;
+}
+
+ExpertCache::Part ExpertCache::part(const std::string& source, const std::string& cached, void* reserve,
+                                    uint8_t* ring, void* ring_device, size_t ring_bytes) {
+    const TensorInfo& all = engine_.tensors().at(source);
+    if (all.shape.size() != 3 || all.shape[0] != E_) throw std::runtime_error(source + ": no son expertos empaquetados");
+    // Sin datos: el cargador lo dejó para que se lea aquí del fichero (modos Reserva y Mapeo).
+    const bool from_file = all.ptr == nullptr;
+    if (from_file && !reserve && !mapeo_) {
+        throw std::runtime_error(source + ": los expertos sin cargar solo valen con reserva o mapeo");
+    }
+    if (mapeo_ && !from_file) throw std::runtime_error(source + ": en mapeo el cargador no debía leer los expertos");
+    if (!from_file && !all.host_mapped && !all.file_mapped) {
+        throw std::runtime_error(source + ": con caché de expertos, la copia completa tiene que estar en RAM");
+    }
+    Part p;
+    p.all = static_cast<const uint8_t*>(all.ptr);
+    p.stride = all.size_bytes / E_;
+    check(cudaMalloc(&p.cache, p.stride * slots_), "reservar la caché de expertos");
+    try {
+        fill(p, all, source, cached, reserve, from_file);
+        if (mapeo_) {
+            // La copia completa se queda en el fichero mapeado (de ahí copia fetch() y sube
+            // after_token), y el tensor de expertos de la capa pasa a ser el anillo.
+            const TensorEntry* entry = file_entry(source);
+            if (!entry) throw std::runtime_error(source + ": no está en el fichero");
+            const platform::Mapping mapping =
+                platform::map_file_readonly(loader_->file_path(), entry->offset, size_t(entry->size));
+            if (!mapping) throw std::runtime_error(source + ": no pude mapear los expertos del fichero");
+            mappings_.push_back(mapping);
+            platform::advise(mapping.base, mapping.size, platform::Advice::Random);
+            p.all = static_cast<const uint8_t*>(mapping.data);
+            p.ring = ring;
+            engine_.tensors().point_storage(source, ring_device, ring_bytes, true);
+        }
+    } catch (...) {
+        cudaFree(p.cache);
+        throw;
+    }
+    return p;
+}
+
+const TensorEntry* ExpertCache::file_entry(const std::string& name) const {
+    if (!loader_ || loader_->file_path().empty()) return nullptr;
+    for (const TensorEntry& candidate : loader_->tensors()) {
+        if (candidate.name == name) return &candidate;
+    }
+    return nullptr;
+}
+
+void ExpertCache::view(const std::string& name, int32_t* ptr, uint32_t count) {
+    TensorInfo info;
+    info.ptr = ptr;
+    info.shape = {count};
+    info.dtype = dtype::INT32();
+    info.size_bytes = size_t(count) * sizeof(int32_t);
+    info.owns_memory = false;
+    engine_.tensors().register_tensor(name, info);
+    names_.push_back(name);
+}
+
+void ExpertCache::push_map(size_t i) {
+    check(cudaMemcpy(maps_ + i * E_, layers_[i].slot_of.data(), E_ * sizeof(int32_t), cudaMemcpyHostToDevice),
+          "actualizar el mapa de la caché");
+}
+
+}  // namespace helios

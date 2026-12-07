@@ -117,6 +117,12 @@ set(ENGINE_SOURCES
     src/command.cpp
     src/engine.cpp
     src/hnf_loader.cpp
+    src/hnf_loader_blocks.cpp
+    src/hnf_loader_placement.cpp
+    src/hnf_loader_vision.cpp
+    src/hnf_loader_fuse.cpp
+    src/hnf_loader_hints.cpp
+    src/hnf_loader_gemma4.cpp
     src/hnf10.cpp
     src/model_capabilities.cpp
     src/multimodal_adapter.cpp
@@ -146,8 +152,15 @@ set(ENGINE_SOURCES
     src/png_write.cpp
     src/sampler.cpp
     src/htf_tokenizer.cpp
+    src/htf_tokenizer_domains.cpp
+    src/htf_tokenizer_bpe.cpp
+    src/htf_tokenizer_encode.cpp
+    src/htf_pretokenizer.cpp
     src/chat_template.cpp
     src/tool_format.cpp
+    src/expert_cache.cpp
+    src/expert_cache_policy.cpp
+    src/expert_cache_io.cpp
     src/inference_session.cpp
 )
 
