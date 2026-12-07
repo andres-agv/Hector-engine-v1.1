@@ -18,6 +18,11 @@ Motor de inferencia local C++/CUDA para modelos HNF. Responde siempre en españo
 - Mantén README, CMake y pruebas al día con cada cambio: el usuario quiere el
   repositorio ordenado y sin cosas a medias.
 - Di qué has comprobado y qué no. No des por hecho que algo funciona sin ejecutarlo.
+- Ningún fichero propio de `src/`, `kernels/`, `tools/` o `tests/` pasa de 700
+  líneas: lo comprueba `FileSizeTest` (`cmake/check_file_sizes.cmake`; fuera
+  quedan `third_party/`, `heredado/` y `src/unicode_tables.hpp`, que se genera).
+  Cuando uno crece, se parte por responsabilidades en ese momento: los ficheros
+  de miles de líneas hacían que cada optimización se enredara con todo lo demás.
 
 ## Compilar y probar (Windows)
 

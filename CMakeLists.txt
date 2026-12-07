@@ -480,6 +480,15 @@ target_link_libraries(hnf_config_dump PRIVATE helios-engine)
 
 # Enable testing
 enable_testing()
+
+# Ningún fichero propio pasa de 700 líneas (ver cmake/check_file_sizes.cmake).
+# Fuera quedan third_party/, heredado/ (código viejo de referencia) y las tablas
+# Unicode, que se generan.
+add_test(NAME FileSizeTest COMMAND ${CMAKE_COMMAND}
+    -DROOT=${CMAKE_SOURCE_DIR} -DMAX_LINES=700 "-DDIRS=src;kernels;tools;tests"
+    "-DEXCLUDE=unicode_tables\\.hpp$"
+    -P ${CMAKE_SOURCE_DIR}/cmake/check_file_sizes.cmake)
+
 add_test(NAME TensorRegistryTest COMMAND test_tensor)
 add_test(NAME MemoryPoolTest COMMAND test_memory)
 add_test(NAME CommandBufferTest COMMAND test_command)
