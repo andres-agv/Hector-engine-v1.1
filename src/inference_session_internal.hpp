@@ -1,0 +1,337 @@
+#pragma once
+
+// Lo que comparten los ficheros de la sesión de inferencia (inference_session.hpp):
+// el estado del modelo (Model::Impl) y el de cada sesión (InferenceSession::Impl).
+// Solo lo incluyen esos ficheros; no es interfaz del motor. Quién lleva qué:
+//   inference_session.cpp          API pública de la sesión, anillos y attach
+//   inference_model.cpp            Model::load: plan de VRAM y RAM, pesos, ventana
+//   inference_session_kv.cpp       KV y estado lineal: rebobinar, vaciar, copias
+//   inference_session_prompt.cpp   codificar mensajes, anclas y prefijo reaprovechado
+//   inference_session_forward.cpp  un paso del grafo: decode y prefill por tandas
+//   inference_session_turn.cpp     run_turn: el turno entero
+//   qwen35_vision_adapter.*        la visión de la familia Qwen3.5
+
+#include "inference_session.hpp"
+#include "linear_state.hpp"
+#include "expert_cache.hpp"
+
+#include <atomic>
+#include <cstdint>
+#include <limits>
+#include <mutex>
+#include <optional>
+
+#include <cuda_runtime.h>
+
+#include "engine.hpp"
+#include "graph_builder.hpp"
+#include "gemma4_kv_cache.hpp"
+#include "gemma4_split.hpp"
+#include "hnf_loader.hpp"
+#include "htf_tokenizer.hpp"
+#include "kv_cache.hpp"
+#include "multimodal_adapter.hpp"
+#include "sampler.hpp"
+
+namespace helios {
+
+// Tanda del prefill de TEXTO. Cada tanda descuantiza todos los pesos una vez,
+// así que tandas mayores amortizan ese coste fijo. Con la atención por GEMMs ya
+// no se vuelve cuadrática dentro de la tanda. Medido a 15k tokens: 1024 frente
+// a 512 baja el prefill un 15 % (12B) y un 20 % (E4B); 2048 apenas añade y
+// empeora Qwen. Las capas deslizantes de Gemma reservan ventana + tanda.
+constexpr uint32_t kPrefillChunk = 1024;
+// Techo del turno CON IMAGEN, que el adaptador prefillea de una vez y no puede
+// trocear. Es independiente del anterior: los dos caminos están separados en
+// run_turn. Solo comparten los buffers, dimensionados al mayor de los dos.
+constexpr uint32_t kMultimodalPrefill = 6144;
+constexpr uint32_t kScratchTokens =
+    kPrefillChunk > kMultimodalPrefill ? kPrefillChunk : kMultimodalPrefill;
+
+// La tanda más grande que un prefill de este modelo empuja de una vez. La usan dos
+// reservas que tienen que coincidir: la memoria de trabajo del modelo y el anillo de las
+// capas deslizantes de cada sesión, que guarda ventana + tanda.
+//
+// Gemma de solo texto nunca pasa de kPrefillChunk. Tampoco el adaptador unificado, que
+// solo prefillea el adjunto (<= 752 tokens) y deja el texto de alrededor a las tandas
+// normales, ni una torre con bloque de imagen bidireccional (26B, ~282 tokens). Solo la
+// torre que mete la imagen entera de un golpe (E2B/E4B) necesita el techo multimodal.
+// Los demás modelos tampoco: la visión de la familia Qwen3.5 (y del Qwen4) entra en tandas
+// de kPrefillChunk. Hasta el 2026-12-06 se les reservaban 6144, y la memoria de trabajo
+// del Qwen 3.5 9B ocupaba 1376 MiB: en 8 GB no quedaba sitio para la ventana.
+//
+// Hasta el 2026-11-13 el anillo miraba solo si el HNF traía visión y reservaba 6144 huecos
+// de tanda también en el 26B, cuya memoria de trabajo es de 1024: sitio que ningún prefill
+// podía llegar a usar, en cada capa deslizante y en cada sesión, la auxiliar incluida.
+inline uint32_t max_prefill_tanda(const HnfLoader& loader, bool is_gemma4) {
+    const bool image_block_only = loader.config().get<std::string>(
+        "use_bidirectional_attention", "") == "vision";
+    return is_gemma4 && loader.has_gemma4_vision_config() && !image_block_only
+               ? kScratchTokens : kPrefillChunk;
+}
+
+// Declared before Engine in Model so the stream outlives every GPU resource.
+struct OwnedStream {
+    cudaStream_t handle = nullptr;
+    ~OwnedStream() { if (handle) cudaStreamDestroy(handle); }
+};
+
+// ============================================================================
+// Estado COMPARTIDO: los pesos y todo lo que se deriva de ellos.
+// ============================================================================
+struct Model::Impl {
+    OwnedStream compute_stream;
+    EngineConfig engine_config;
+    bool use_cuda_graphs = true;
+    std::unique_ptr<Engine> engine;
+    HnfLoader loader;
+    // Dónde va cada cosa (gemma4_placement). Con reparto, la segunda GPU lleva las capas
+    // [split_boundary, N); split_boundary puede ser 0 (todas allí, embedding y cabeza aquí).
+    Gemma4Placement placement;
+    uint32_t split_boundary = 0;
+    bool split_active() const { return placement.fit == Gemma4Fit::Split; }
+    OwnedStream secondary_stream;
+    std::unique_ptr<Engine> secondary_engine;
+    HnfLoader secondary_loader;
+    GraphBuilder secondary_gb;
+    std::unique_ptr<Gemma4SplitForward> split;
+    // Caché de expertos de cada motor (HELIOS_EXPERTOS_CACHE), para un MoE que no cabe.
+    std::unique_ptr<ExpertCache> expert_cache, secondary_expert_cache;
+    // Before `multimodal`: the unified adapter reads this loader's hints and
+    // must be destroyed first.
+    HnfLoader modality_loader;
+    const HTFTokenizer* tokenizer = nullptr;
+    ModelConfig model_config;
+    GraphBuilder gb;
+    ArchDescriptor arch{};
+    Model::Info info;
+    std::unique_ptr<MultimodalAdapter> multimodal;
+
+    bool is_gemma4 = false;
+    int32_t turn_start = 0, turn_end = 0, eos_id = 0;
+    std::optional<int32_t> think_open, think_close;
+    // El formato propio de los modelos ChatML (los que no son Gemma), el que usa `encode`
+    // cuando la conversación no llega formateada con la plantilla. Las marcas vienen del HNF
+    // (propiedades chat_*, que escribe el conversor); si el fichero no las trae, las de la
+    // familia Qwen3.5, que eran las que el motor llevaba escritas.
+    struct ChatMarks {
+        std::string turn_open = "<|im_start|>", turn_close = "<|im_end|>";
+        std::string think_open = "<think>", think_close = "</think>";
+        std::string assistant_thinking;                                  // tras «assistant\n», con presupuesto
+        std::string assistant_no_thinking = "<think>\n\n</think>\n\n";     // y sin él
+        std::string system_thinking, system_no_thinking;                 // un `system` al empezar (Qwen4)
+    } chat;
+    uint32_t max_seq_len = 4096;
+    float base_temperature = 0.7f;
+
+    // Parametros mecanicos del muestreo: se leen del entorno UNA vez, con los
+    // pesos. Cada sesion se hace su propio muestreador a partir de ellos.
+    float cfg_rep = 1.0f, cfg_freq = 0.0f, cfg_topp = 0.95f;
+    int cfg_topk = 64;
+    int penalty_window = 384;
+    int seed = 0;
+
+    size_t sesiones = 0;
+
+    // Las sesiones comparten los buffers de trabajo del grafo, asi que un
+    // turno excluye a otro. Serializar es la respuesta honesta mientras el
+    // scratch sea comun: fingir concurrencia daria resultados corruptos en
+    // vez de lentos.
+    std::timed_mutex en_uso;
+};
+
+// ============================================================================
+// Estado POR SESION: lo que define una conversacion, y nada mas.
+// ============================================================================
+struct InferenceSession::Impl {
+    std::shared_ptr<Model> modelo;   // mantiene vivos los pesos
+    Model::Impl& M;
+
+    // Alias con los nombres de siempre: el cuerpo del turno no se entera de
+    // que ahora hay dos objetos.
+    Engine* engine;
+    HnfLoader& loader;
+    GraphBuilder& gb;
+    const HTFTokenizer* tokenizer;
+    ModelConfig model_config;
+    ArchDescriptor arch;
+    MultimodalAdapter* multimodal;
+    ModelInfo info;
+    bool is_gemma4;
+    int32_t turn_start, turn_end, eos_id;
+    std::optional<int32_t> think_open, think_close;
+
+    // --- lo que de verdad es de esta conversacion ---
+    KVCacheConfig kv_config;
+    KVCache kv_cache;
+    Gemma4KVCache gemma_kv_cache;
+    Gemma4KVCache secondary_kv_cache;
+    // Qwen3.5: el estado de las capas lineales, que no llevan caché. Con el modelo
+    // repartido, la caché y el estado de las capas de la segunda GPU viven allí.
+    LinearState linear;
+    KVCache secondary_plain_cache;
+    LinearState secondary_linear;
+    std::vector<char> saved_rings;
+    std::vector<char> secondary_saved_rings;
+    Sampler sampler;
+    SamplingConfig sample_config;
+    CommandBuffer decode_cb;
+    CommandBuffer decode_rest, decode_head;
+    bool decode_cb_built = false;
+    bool graph_unavailable = false;
+    uint32_t graph_captures = 0, graph_replays = 0, graph_fallbacks = 0;
+
+    // Los tokens que hay AHORA MISMO en el KV, en orden. Sirve para saber qué
+    // parte de un prompt nuevo ya está procesada. Se mantiene junto a position():
+    // si alguna vez dejan de coincidir, se deja de reaprovechar en vez de
+    // arriesgar un contexto corrupto.
+    //
+    // Un adjunto ocupa en el KV muchos puestos que no son tokens del tokenizador:
+    // se anota como su marcador seguido de `kKvFill` hasta completar lo que ocupa.
+    // Así un prompt reenviado, que trae un solo marcador por imagen, se puede
+    // comparar con lo que hay y la imagen ya procesada no se vuelve a pedir.
+    static constexpr int32_t kKvFill = std::numeric_limits<int32_t>::min();
+    std::vector<int32_t> kv_tokens;
+    bool kv_tracked = true;
+    // Snapshot seguro para una petición cancelada mientras espera el modelo.
+    std::atomic<uint32_t> published_position{0};
+
+    // Prefijo propio en el registro de tensores del motor. Sin esto, la
+    // segunda sesion registraria "_kv.layer0.k" encima de la primera y las dos
+    // escribirian en el mismo cache: no serian dos conversaciones, seria una
+    // con dos voces.
+    std::string kv_prefix;
+
+    explicit Impl(std::shared_ptr<Model> m)
+        : modelo(std::move(m)), M(*modelo->impl_),
+          engine(M.engine.get()), loader(M.loader), gb(M.gb),
+          tokenizer(M.tokenizer), model_config(M.model_config), arch(M.arch),
+          multimodal(M.multimodal.get()), info(M.info),
+          is_gemma4(M.is_gemma4), turn_start(M.turn_start),
+          turn_end(M.turn_end), eos_id(M.eos_id),
+          think_open(M.think_open), think_close(M.think_close) {}
+
+    ~Impl();
+
+    void invalidate_graphs();
+
+    // Las mismas piezas de build_gemma4_forward_cached, cada una en su GPU.
+    void build_split(uint32_t seq, uint32_t pos, CommandBuffer& first, CommandBuffer& rest,
+                     CommandBuffer& head);
+
+    uint32_t position() const {
+        return is_gemma4 ? gemma_kv_cache.position() : kv_cache.position();
+    }
+    void advance(uint32_t n) {
+        if (is_gemma4) gemma_kv_cache.advance(n); else kv_cache.advance(n);
+        published_position.store(position(), std::memory_order_relaxed);
+    }
+    // Vuelve al puesto `p` del KV, o a la copia del estado lineal más cercana por debajo.
+    void rewind(uint32_t p);
+    void clear();
+    // El seguimiento solo vale si describe el KV entero: si una cuenta no cuadra,
+    // se renuncia en vez de reaprovechar un contexto que no se sabe cuál es.
+    void untrack() { kv_tracked = false; kv_tokens.clear(); }
+    // Anota un adjunto que ocupa `slots` puestos del KV.
+    void track_attachment(int32_t marker, uint32_t slots) {
+        if (!kv_tracked || slots == 0) return;
+        kv_tokens.push_back(marker);
+        kv_tokens.insert(kv_tokens.end(), slots - 1, kKvFill);
+    }
+    // Qwen3.5 con visión: lo que hay que sumar al puesto en la caché para tener la posición
+    // de un token de texto. Vale 0 hasta que entra una imagen, que ocupa filas×columnas
+    // puestos y solo avanza la posición lo que mide su lado. `rope_steps` guarda, por cada
+    // cambio, a partir de qué puesto rige y cuánto valía antes, para poder rebobinar.
+    int32_t rope_delta = 0;
+    std::vector<std::pair<uint32_t, int32_t>> rope_steps;
+    // Deja en _s.rope3 la posición (igual en los tres ejes) de `n` tokens de texto que van a
+    // ocupar los puestos desde `first`. En los dos motores, si el modelo está repartido.
+    void write_text_positions(uint32_t first, uint32_t n);
+    void write_positions(const std::vector<int32_t>& rows);
+    // Un punto al que se podrá volver. Sin capas lineales no hace nada.
+    void snapshot(bool anchor);
+    // Con el modelo repartido, lo pendiente en las dos tarjetas.
+    void sync_all();
+    bool prefix_usable() const {
+        return kv_tracked && kv_tokens.size() == position();
+    }
+    bool can_rewind(uint32_t p) const {
+        return p <= position() && (!is_gemma4 || gemma_kv_cache.can_rewind_to(p));
+    }
+
+    // Codifica los mensajes NUEVOS como fragmento incremental: la historia ya
+    // está en KV, así que la plantilla completa (con su BOS) solo vale para el
+    // primer prefill de la sesión.
+    // `no_thinking`: el turno no tiene presupuesto para pensar.
+    std::vector<int32_t> encode(const std::vector<ChatMessage>& messages,
+                                const char* marcador, bool no_thinking,
+                                std::string* error_code, std::string* error);
+
+    // `anchors`: índices de `ids`, en orden, delante de los cuales se deja un ancla del
+    // estado lineal (ver `prefill_anchors`); vacío, ninguna.
+    std::optional<int32_t> forward_batch(const std::vector<int32_t>& ids,
+        cudaStream_t stream, const std::atomic<bool>& cancel,
+        uint32_t& processed, const PrefillProgressCallback& on_progress,
+        const std::vector<size_t>& anchors = {});
+
+    // Deja de alimentar el prefijo de `ids` que ya está en el KV: rebobina hasta donde
+    // dejan de coincidir, lo quita de `ids` y devuelve los puestos reaprovechados. Si
+    // no se puede reaprovechar nada, vacía el KV y devuelve 0.
+    uint32_t reuse_prefix(std::vector<int32_t>& ids);
+
+    // Cuántos inicios de turno del prompt, de los últimos, llevan ancla.
+    static constexpr size_t kTurnAnchors = 3;
+
+    // Dónde dejar anclas del estado lineal al leer `ids`: delante de los últimos
+    // `kTurnAnchors` inicios de turno y en la marca de pensamiento (`thinking_anchor`).
+    // Vacío si el modelo no tiene capas lineales.
+    //
+    // Los inicios de turno son donde un prompt nuevo suele apartarse del anterior: un
+    // mensaje editado o regenerado, o una sesión de fondo que repite las mismas
+    // instrucciones con otro mensaje detrás. Sin copia del estado justo ahí, el
+    // rebobinado caía en la copia anterior, a menudo el principio, y no se
+    // reaprovechaba nada (el extractor de la memoria de Hex, con el Qwen 3.5 9B:
+    // 0 de 330 tokens comunes).
+    std::vector<size_t> prefill_anchors(const std::vector<int32_t>& ids) const;
+    // Las de `all` que caen en [begin, end), contadas desde `begin`.
+    static std::vector<size_t> anchors_in(const std::vector<size_t>& all, size_t begin, size_t end) {
+        std::vector<size_t> out;
+        for (size_t a : all) {
+            if (a >= begin && a < end) out.push_back(a - begin);
+        }
+        return out;
+    }
+
+    // Dónde empieza el pensamiento con el que acaba el prompt: el índice de la última
+    // marca de apertura de `ids` si detrás de ella solo hay espacios en blanco y, como
+    // mucho, la marca de cierre (`<think>\n` pensando, `<think>\n\n</think>\n\n` sin
+    // pensar). SIZE_MAX si no acaba así o si el modelo no tiene capas lineales.
+    //
+    // Las plantillas que quitan el razonamiento de los turnos ya contestados (Qwen 3.5 y
+    // 3.6) reescriben el turno siguiente justo ahí: el prompt nuevo coincide con el KV
+    // hasta esa marca y ya no después. Una caché se rebobina a cualquier puesto, pero el
+    // estado recurrente vuelve a su copia más cercana por debajo, y sin una copia en ese
+    // punto cada turno volvía al principio del anterior.
+    size_t thinking_anchor(const std::vector<int32_t>& ids) const;
+    int32_t forward_one(int32_t token, cudaStream_t stream);
+
+    SamplingConfig build_sampling(float temperature) const {
+        SamplingConfig c = temperature < 0.01f
+            ? SamplingConfig::greedy()
+            : SamplingConfig::creative(temperature, M.cfg_topk, M.cfg_topp);
+        c.repetition_penalty = M.cfg_rep;
+        c.frequency_penalty = M.cfg_freq;
+        return c;
+    }
+
+    // El penalty jamás debe caer sobre tokens especiales: penalizar </think>
+    // es lo que rompía el cierre del pensamiento en el oráculo.
+    // Qwen3 pone sus especiales a partir de 151643; Qwen3.5, con otro vocabulario, a
+    // partir de 248044. Con el corte de Qwen3 casi la mitad del vocabulario de Qwen3.5
+    // se quedaría sin penalizar.
+    bool penalizable(int32_t id) const {
+        return is_gemma4 || id < (arch.has_linear() ? 248044 : 151643);
+    }
+};
+
+}  // namespace helios

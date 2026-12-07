@@ -1,0 +1,148 @@
+// Lo que la sesión hace con el prompt antes de procesarlo: codificar los mensajes,
+// decidir dónde dejar anclas del estado lineal y reaprovechar el prefijo que ya está
+// en el KV.
+
+#include "inference_session_internal.hpp"
+
+#include <algorithm>
+
+namespace helios {
+
+std::vector<int32_t> InferenceSession::Impl::encode(
+        const std::vector<ChatMessage>& messages,
+        const char* marcador, bool no_thinking,
+        std::string* error_code, std::string* error) {
+    // El adaptador busca su marcador dentro del turno ya formateado para
+    // expandirlo a los soft tokens de la imagen. Sin él, el prefill visual
+    // falla aunque los píxeles estén perfectos.
+    std::vector<ChatMessage> msgs = messages;
+    if (marcador) {
+        for (auto it = msgs.rbegin(); it != msgs.rend(); ++it) {
+            if (it->role == "user") { it->content = marcador + ("\n" + it->content); break; }
+        }
+    }
+    const std::vector<ChatMessage>& messages_ref = msgs;
+    if (is_gemma4) {
+        // Gemma 4 no admite un `system` nuevo entre turnos: su plantilla lo
+        // fusiona con el primer user. En vez de inventarnos un encaje, se
+        // rechaza y que E2 decida cómo entregar lo efímero.
+        if (position() > 0) {
+            for (const auto& m : messages_ref) {
+                if (m.role == "system") {
+                    *error_code = "unsupported_role_sequence";
+                    *error = "Gemma 4 no admite un mensaje 'system' entre "
+                             "turnos; solo al inicio de la sesión";
+                    return {};
+                }
+            }
+        }
+        Gemma4ChatOptions options;
+        options.add_generation_prompt = true;
+        auto ids = tokenizer->encode(format_gemma4_chat(messages_ref, options),
+                                     false, false);
+        const int32_t bos = tokenizer->bos_token_id().value_or(2);
+        if (position() > 0 && !ids.empty() && ids.front() == bos) {
+            ids.erase(ids.begin());   // el BOS ya está en el KV
+        }
+        return ids;
+    }
+
+    std::vector<int32_t> ids;
+    auto push = [&](const std::string& s) {
+        auto seg = tokenizer->encode(s, false, false);
+        ids.insert(ids.end(), seg.begin(), seg.end());
+    };
+    const auto turn = [&](const std::string& role, const std::string& content) {
+        ids.push_back(turn_start);
+        push(role + "\n" + content);
+        ids.push_back(turn_end);
+        push("\n");
+    };
+    // El Qwen4 empieza toda conversación con un `system` que dice cuánto razonar, antes de
+    // cualquier otro: es lo que hace su codificador de referencia. Va en el primer turno de
+    // la sesión; los siguientes llegan con la historia ya en el KV.
+    const auto& chat = M.chat;
+    const std::string& effort = no_thinking ? chat.system_no_thinking : chat.system_thinking;
+    if (position() == 0 && !effort.empty()) turn("system", effort);
+    for (const auto& m : messages_ref) turn(m.role, m.content);
+    ids.push_back(turn_start);
+    push("assistant\n");
+    // Lo que la plantilla pone al empezar la respuesta. Sin pensar, cierra el pensamiento
+    // (Qwen3.5/3.6: `<think>\n\n</think>\n\n`, Qwen4: `<think></think>`): sin ese bloque
+    // el modelo lo abre él, el motor se lo cierra por presupuesto y la respuesta llega
+    // precedida de saltos de línea. Con presupuesto, la del Qwen4 lo deja abierto.
+    const std::string& start = no_thinking ? chat.assistant_no_thinking : chat.assistant_thinking;
+    if (think_open && think_close && !start.empty()) push(start);
+    return ids;
+}
+
+std::vector<size_t> InferenceSession::Impl::prefill_anchors(const std::vector<int32_t>& ids) const {
+    std::vector<size_t> out;
+    if (!linear.active()) return out;
+    for (size_t i = ids.size(); i-- > 1 && out.size() < kTurnAnchors;) {
+        if (ids[i] == turn_start) out.push_back(i);
+    }
+    const size_t think_at = thinking_anchor(ids);
+    if (think_at != SIZE_MAX) out.push_back(think_at);
+    std::sort(out.begin(), out.end());
+    out.erase(std::unique(out.begin(), out.end()), out.end());
+    return out;
+}
+
+size_t InferenceSession::Impl::thinking_anchor(const std::vector<int32_t>& ids) const {
+    if (!linear.active() || !think_open) return SIZE_MAX;
+    const auto it = std::find(ids.rbegin(), ids.rend(), *think_open);
+    if (it == ids.rend()) return SIZE_MAX;
+    const size_t at = static_cast<size_t>(ids.rend() - it) - 1;
+    constexpr size_t kMaxTail = 8;   // `<think>\n\n</think>\n\n` son 4 tokens
+    if (ids.size() - at - 1 > kMaxTail) return SIZE_MAX;
+    for (size_t i = at + 1; i < ids.size(); ++i) {
+        if (think_close && ids[i] == *think_close) continue;
+        const std::string piece = tokenizer->decode({ids[i]});
+        if (piece.empty() || piece.find_first_not_of(" \t\r\n") != std::string::npos) return SIZE_MAX;
+    }
+    return at;
+}
+
+uint32_t InferenceSession::Impl::reuse_prefix(std::vector<int32_t>& ids) {
+    // `puesto[i]` es el puesto del KV donde empieza el token i del prompt. Coincide
+    // con i hasta el primer adjunto ya procesado, que ocupa muchos puestos para un
+    // solo marcador del prompt (ver `kKvFill`).
+    std::vector<uint32_t> puesto;
+    size_t en_kv = 0;
+    while (puesto.size() < ids.size() && en_kv < kv_tokens.size() &&
+           kv_tokens[en_kv] == ids[puesto.size()]) {
+        puesto.push_back(static_cast<uint32_t>(en_kv));
+        ++en_kv;
+        while (en_kv < kv_tokens.size() && kv_tokens[en_kv] == Impl::kKvFill) ++en_kv;
+    }
+    size_t comun = puesto.size();
+    // Keep the final token for forward when the entire prompt matches.
+    // Validate the actual target before discarding any input IDs.
+    if (comun == ids.size() && comun > 0) --comun;
+    // Dejar el KV vacío no aporta nada y complica el resto; con cero comunes
+    // se reinicia como siempre.
+    const uint32_t destino = comun < puesto.size() ? puesto[comun] : static_cast<uint32_t>(en_kv);
+    if (comun > 0 && can_rewind(destino)) {
+        rewind(destino);
+        // Con capas lineales el rebobinado cae en la copia del estado más cercana, que
+        // puede quedar antes del destino: solo se da por procesado lo que hay de verdad.
+        // Si cae en mitad de un adjunto no hay token del prompt que empiece ahí.
+        if (position() != destino) {
+            const auto at = std::lower_bound(puesto.begin(), puesto.begin() + static_cast<long>(comun),
+                                             position());
+            if (at != puesto.begin() + static_cast<long>(comun) && *at == position()) {
+                comun = static_cast<size_t>(at - puesto.begin());
+            } else {
+                clear();
+                comun = 0;
+            }
+        }
+        ids.erase(ids.begin(), ids.begin() + static_cast<long>(comun));
+        return position();
+    }
+    clear();
+    return 0;
+}
+
+}  // namespace helios

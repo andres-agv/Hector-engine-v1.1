@@ -389,9 +389,11 @@ rutas mantienen cada operación fusionada.
 
 ## Estructura del repositorio
 
-- `src/`: el motor. `inference_session.*` es la ruta única de generación;
+- `src/`: el motor. `inference_session.*` es la ruta única de generación,
+  repartida en `inference_*.cpp` por responsabilidad (el mapa está en
+  `inference_session_internal.hpp`);
   `graph_builder.*` y `gemma4_kv_cache.hpp`, grafos y caché por arquitectura
-  (lo propio del Qwen4 en `graph_qwen4.cpp`);
+  (`graph_*.cpp`, mapa en `graph_builder.hpp`; lo propio del Qwen4 en `graph_qwen4.cpp`);
   `hnf_loader.*` y `htf_tokenizer.*`, pesos, metadatos y tokenizer;
   `model_capabilities.*` y `multimodal_adapter.*`, capacidades y visión.
 - `kernels/`: operaciones CUDA, atención y multiplicaciones cuantizadas.
