@@ -159,6 +159,18 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
   marca cambia el redondeo: en casi empates el texto a temperatura 0 puede
   cambiar respecto a versiones anteriores (medido: «Cat, Dog» / «Dog, Cat»). Las
   pruebas comparan texto solo entre caminos con las mismas tandas.
+- **Copias en los comienzos de turno y anillos propios en préstamo** (2026-12-07,
+  rama `anclas-fondo`): el extractor de memoria de Hex manda en su sesión de fondo
+  las mismas instrucciones con otro mensaje cada vez y solo el E4B reaprovechaba.
+  En Qwen la copia más cercana estaba en 0: ahora el prefill deja copia antes de
+  los tres últimos `<|im_start|>` (`prefill_anchors`, `kTurnAnchors`). En el
+  Gemma 26B la sesión de fondo toma prestados los anillos de `"0"` y el runtime la
+  vaciaba en cada turno: ahora guarda sus anillos al acabar y los recupera en el
+  siguiente (`helios_runtime.cpp`, una copia más en RAM). Medido con
+  `test_runtime_real` de Hex-core en E4B, 9B, 26B y 35B: el segundo extracto
+  reaprovecha 323–328 tokens en los cuatro; el chat principal no cambia de
+  velocidad. Pruebas: el caso nuevo de `Qwen35SessionTest` y el del invitado en
+  `test_borrowed_rings`.
 - **Se mira la RAM antes de anclar** (2026-12-04): `Model::load` compara lo que
   va a RAM anclada con la disponible y se niega con «no hay RAM suficiente»
   (`src/host_ram.hpp`, `HELIOS_RAM_RESERVA_MB`). Nace de dos caídas del equipo

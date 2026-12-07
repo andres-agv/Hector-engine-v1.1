@@ -237,8 +237,10 @@ public:
 
     // Préstamo de anillos: el dueño los guarda en RAM antes del turno de quien
     // los toma prestados y los recupera al acabar. Entre medias el KV del dueño
-    // no vale. Quien los toma debe empezar con reset: su contenido anterior ya
-    // se ha sobrescrito.
+    // no vale. Quien los toma también puede guardar los suyos al acabar y
+    // recuperarlos antes de su turno siguiente (save_rings/restore_rings sobre
+    // sí mismo): así conserva su KV y reaprovecha el prefijo. Si no tiene copia,
+    // debe empezar con reset: su contenido anterior ya se ha sobrescrito.
     bool borrows_rings() const;
     bool save_rings();
     bool restore_rings();

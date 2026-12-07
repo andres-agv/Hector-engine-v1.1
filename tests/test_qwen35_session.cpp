@@ -205,6 +205,17 @@ int main(int argc, char** argv) {
                 "continuing reprocessed " + std::to_string(continued.stats.prefill_tokens) + " tokens");
         require(part.text + continued.text == at_once.text, "cutting and continuing differs from one longer answer");
 
+        // Las mismas instrucciones con otro mensaje (lo que hace el extractor de memoria de
+        // Hex en su sesión de fondo): el prefill deja copia al empezar cada turno, así que
+        // el siguiente vuelve al principio del mensaje y no a cero.
+        const std::string instructions = "<|im_start|>system\nList the facts the person states "
+                                         "about themselves. Answer with JSON only.<|im_end|>\n";
+        const uint32_t instructions_len = fresh(instructions, cut).stats.prefill_tokens;
+        fresh(instructions + no_thinking("My sister is called Lucia."), cut);
+        const auto other = run(main, instructions + no_thinking("My dog is called Byte."), stop, cut);
+        require(other.stats.prefill_reused == instructions_len, "another message after the same instructions reused " +
+                std::to_string(other.stats.prefill_reused) + " tokens instead of " + std::to_string(instructions_len));
+
         // Cuando formatea el motor sin presupuesto de pensamiento, el prompt es el de la
         // plantilla del modelo con `enable_thinking=false`: los mismos tokens y, con las
         // mismas tandas, el mismo texto.

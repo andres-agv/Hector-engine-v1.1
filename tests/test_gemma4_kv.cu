@@ -593,6 +593,19 @@ void test_borrowed_rings() {
     require(std::memcmp(read.data(), original.data(), count * sizeof(half)) == 0,
             "owner ring survives the guest");
 
+    // El invitado también guarda los suyos (a través del préstamo) y los recupera en su
+    // turno siguiente, después de que el dueño haya vuelto a escribir.
+    std::vector<char> guest_saved;
+    cuda_require(cudaMemcpy(guest.k_cache(local), scribble.data(), count * sizeof(half),
+                            cudaMemcpyHostToDevice), "guest writes again");
+    require(guest.save_rings(guest_saved), "guest saves its rings");
+    require(owner.restore_rings(saved), "owner takes its rings back");
+    require(guest.restore_rings(guest_saved), "guest restores its rings");
+    cuda_require(cudaMemcpy(read.data(), guest.k_cache(local), count * sizeof(half),
+                            cudaMemcpyDeviceToHost), "read guest ring");
+    require(std::memcmp(read.data(), scribble.data(), count * sizeof(half)) == 0,
+            "guest ring survives the owner");
+
     guest.free();
     cuda_require(cudaMemcpy(read.data(), owner.k_cache(local), count * sizeof(half),
                             cudaMemcpyDeviceToHost), "ring outlives guest");

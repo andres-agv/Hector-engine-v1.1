@@ -71,7 +71,9 @@ public:
      * Con `ring_owner`, las capas deslizantes con el mismo anillo no reservan
      * nada: usan los buffers de ese caché. Son 640 MiB en el 12B y los turnos van
      * en serie, así que dos sesiones pueden turnarse el mismo sitio. Quien presta
-     * guarda sus anillos con save_rings y quien toma prestado empieza vacío.
+     * guarda sus anillos con save_rings; quien toma prestado guarda también los
+     * suyos al acabar y los recupera antes de su turno siguiente, o empieza vacío
+     * si no tiene copia.
      *
      * Con el modelo partido entre GPUs, cada una reserva solo [first_layer,
      * end_layer); una capa compartida debe quedar en la GPU de su fuente. */

@@ -70,6 +70,15 @@ La capacidad al abrir una sesión debe ser un entero positivo, no mayor que la
 del modelo; cambiarla en una sesión existente devuelve `session_exists`.
 Los estados de sesión informan su capacidad real, no siempre la global.
 
+En Gemma 4, una sesión distinta de `"0"` usa los anillos de la ventana deslizante
+de `"0"` en vez de reservar los suyos (salvo con `HELIOS_ANILLO_PROPIO`). El
+runtime guarda en RAM los de `"0"` antes de cada turno de la otra sesión y los
+devuelve al acabar; la otra sesión guarda también los suyos y los recupera en su
+turno siguiente, así que las dos conservan su KV y siguen reaprovechando prefijo.
+Antes la otra sesión se vaciaba en cada turno: con el Gemma 4 26B el extractor de
+memoria de Hex no reaprovechaba nada; medido el 2026-12-07, el segundo extracto
+reaprovecha 328 tokens y pasa de unos 13 s a unos 7 s.
+
 ## Turnos y prefijos
 
 ```json
@@ -101,14 +110,19 @@ Con capas de atención lineal (familia Qwen3.5) el estado recurrente no se puede
 recortar a cualquier puesto: el runtime vuelve a la copia más cercana por debajo
 de donde el prompt deja de coincidir y procesa de nuevo desde ahí, así que
 `prefill_reused` puede quedar por debajo de lo que coincide. Hay copia al
-principio de cada turno, al final de su prompt, justo antes de la marca de
+principio de cada turno, al final de su prompt, antes de cada uno de los tres
+últimos comienzos de turno del prompt (`<|im_start|>`), justo antes de la marca de
 pensamiento con la que acaba el prompt (`<think>\n`, o `<think>\n\n</think>\n\n`
 sin pensar) y, en una respuesta cortada por `max_tokens`, antes de su último
 token. La plantilla del Qwen 3.5 y 3.6 quita el razonamiento de los turnos ya
 contestados, así que el turno siguiente se aparta justo en esa marca. Medido el
 2026-12-05 con el Qwen 3.6 35B y su plantilla: el turno siguiente reaprovecha
 hasta la marca del anterior (antes, nada) y seguir una respuesta cortada procesa
-un token (antes, todo el tramo).
+un token (antes, todo el tramo). Las copias en los comienzos de turno sirven a
+quien manda las mismas instrucciones con otro mensaje cada vez, como el
+extractor de memoria de Hex en su sesión de fondo: medido el 2026-12-07 con el
+Qwen 3.5 9B y el 3.6 35B, el segundo extracto reaprovecha las instrucciones
+(323 tokens) y procesa unos 30 (antes, 0 y unos 360; en el 35B, de 16,8 s a 6,6 s).
 
 ## Eventos y campos
 

@@ -994,14 +994,22 @@ int main(int argc, char** argv) {
             code = "engine_failure";
             msg = "no pude guardar el KV de la sesión principal";
         } else {
-            if (dueno) session.reset();
+            // Quien toma prestado recupera los anillos de su turno anterior, que guardó
+            // al acabarlo: con ellos su KV vuelve a valer y puede reaprovechar el prefijo
+            // (las instrucciones del extractor de memoria de Hex, iguales cada vez). Antes
+            // se vaciaba siempre, y con el Gemma 4 26B no se reaprovechaba nada. Sin
+            // copia (primer turno, o no se pudo guardar), empieza vacía como antes.
+            if (dueno && !session.restore_rings()) session.reset();
             anillos_ms += ms_desde(t_anillos);
             ok = session.run_turn(messages, adjuntos, gen, on_text,
                                   on_think, on_prefill, g_cancelar,
                                   &st, &reason, &code, &msg, on_progress);
+            const auto t_devolver = std::chrono::steady_clock::now();
+            // Los suyos, para su turno siguiente. Si no se pueden guardar, su KV no
+            // sobrevivirá al turno del dueño: se vacía ya.
+            if (dueno && !session.save_rings()) session.reset();
             // Sin los anillos el KV principal no sirve: se vacía y el adaptador
             // reenvía la conversación en su turno siguiente.
-            const auto t_devolver = std::chrono::steady_clock::now();
             if (dueno && !dueno->restore_rings()) dueno->reset();
             anillos_ms += ms_desde(t_devolver);
         }

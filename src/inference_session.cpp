@@ -589,12 +589,46 @@ struct InferenceSession::Impl {
                                 const char* marcador, bool no_thinking,
                                 std::string* error_code, std::string* error);
 
-    // `anchor_at`: índice de `ids` delante del cual se deja un ancla del estado lineal
-    // (ver `thinking_anchor`); SIZE_MAX, ninguna.
+    // `anchors`: índices de `ids`, en orden, delante de los cuales se deja un ancla del
+    // estado lineal (ver `prefill_anchors`); vacío, ninguna.
     std::optional<int32_t> forward_batch(const std::vector<int32_t>& ids,
         cudaStream_t stream, const std::atomic<bool>& cancel,
         uint32_t& processed, const PrefillProgressCallback& on_progress,
-        size_t anchor_at = SIZE_MAX);
+        const std::vector<size_t>& anchors = {});
+
+    // Cuántos inicios de turno del prompt, de los últimos, llevan ancla.
+    static constexpr size_t kTurnAnchors = 3;
+
+    // Dónde dejar anclas del estado lineal al leer `ids`: delante de los últimos
+    // `kTurnAnchors` inicios de turno y en la marca de pensamiento (`thinking_anchor`).
+    // Vacío si el modelo no tiene capas lineales.
+    //
+    // Los inicios de turno son donde un prompt nuevo suele apartarse del anterior: un
+    // mensaje editado o regenerado, o una sesión de fondo que repite las mismas
+    // instrucciones con otro mensaje detrás. Sin copia del estado justo ahí, el
+    // rebobinado caía en la copia anterior, a menudo el principio, y no se
+    // reaprovechaba nada (el extractor de la memoria de Hex, con el Qwen 3.5 9B:
+    // 0 de 330 tokens comunes).
+    std::vector<size_t> prefill_anchors(const std::vector<int32_t>& ids) const {
+        std::vector<size_t> out;
+        if (!linear.active()) return out;
+        for (size_t i = ids.size(); i-- > 1 && out.size() < kTurnAnchors;) {
+            if (ids[i] == turn_start) out.push_back(i);
+        }
+        const size_t think_at = thinking_anchor(ids);
+        if (think_at != SIZE_MAX) out.push_back(think_at);
+        std::sort(out.begin(), out.end());
+        out.erase(std::unique(out.begin(), out.end()), out.end());
+        return out;
+    }
+    // Las de `all` que caen en [begin, end), contadas desde `begin`.
+    static std::vector<size_t> anchors_in(const std::vector<size_t>& all, size_t begin, size_t end) {
+        std::vector<size_t> out;
+        for (size_t a : all) {
+            if (a >= begin && a < end) out.push_back(a - begin);
+        }
+        return out;
+    }
 
     // Dónde empieza el pensamiento con el que acaba el prompt: el índice de la última
     // marca de apertura de `ids` si detrás de ella solo hay espacios en blanco y, como
@@ -785,10 +819,14 @@ int32_t InferenceSession::Impl::forward_one(int32_t token, cudaStream_t stream) 
 std::optional<int32_t> InferenceSession::Impl::forward_batch(
         const std::vector<int32_t>& ids, cudaStream_t stream,
         const std::atomic<bool>& cancel, uint32_t& processed,
-        const PrefillProgressCallback& on_progress, size_t anchor_at) {
+        const PrefillProgressCallback& on_progress, const std::vector<size_t>& anchors) {
     int32_t next = 0;
     size_t done = 0;
-    if (anchor_at == 0) snapshot(true);
+    size_t next_anchor = 0;   // la primera de `anchors` que falta por dejar
+    while (next_anchor < anchors.size() && anchors[next_anchor] == 0) {
+        snapshot(true);
+        ++next_anchor;
+    }
     const auto start = std::chrono::steady_clock::now();
     const auto report = [&]() {
         processed = static_cast<uint32_t>(done);
@@ -800,8 +838,13 @@ std::optional<int32_t> InferenceSession::Impl::forward_batch(
         if (cancel.load(std::memory_order_relaxed)) return std::nullopt;
         size_t n = std::min(static_cast<size_t>(kPrefillChunk), ids.size() - done);
         // La tanda se corta en el ancla para que el estado quede justo ahí.
-        if (done < anchor_at) n = std::min(n, anchor_at - done);
-        const bool to_anchor = done + n == anchor_at;
+        const bool anchor_left = next_anchor < anchors.size();
+        if (anchor_left) n = std::min(n, anchors[next_anchor] - done);
+        const bool to_anchor = anchor_left && done + n == anchors[next_anchor];
+        if (to_anchor) {
+            ++next_anchor;
+            while (next_anchor < anchors.size() && anchors[next_anchor] <= done + n) ++next_anchor;
+        }
         if (n == 1) {
             next = forward_one(ids[done], stream); done += 1;
             if (to_anchor) snapshot(true);
@@ -1814,8 +1857,9 @@ bool InferenceSession::run_turn(const std::vector<ChatMessage>& messages,
         auto t0 = clock::now();
         int32_t next = 0;
         bool prefill_cancelled = cancel_flag.load(std::memory_order_relaxed);
-        // Donde el turno siguiente se aparta de este si su plantilla quita el pensamiento.
-        const size_t think_at = s.thinking_anchor(ids);
+        // Donde el turno siguiente puede apartarse de este: inicios de turno y, si su
+        // plantilla quita el pensamiento, la marca de pensamiento.
+        const std::vector<size_t> anchors = s.prefill_anchors(ids);
         if (!prefill_cancelled && !attachments.empty()) {
             // Los adaptadores admiten un adjunto por llamada, así que el prompt se
             // recorre de marcador en marcador: el texto que hay antes de cada uno y
@@ -1853,7 +1897,8 @@ bool InferenceSession::run_turn(const std::vector<ChatMessage>& messages,
                                                   ids.begin() + static_cast<long>(marked_end));
                 uint32_t head_tokens = 0;
                 if (!head.empty() &&
-                    !s.forward_batch(head, stream, cancel_flag, head_tokens, on_prefill_progress)) {
+                    !s.forward_batch(head, stream, cancel_flag, head_tokens, on_prefill_progress,
+                                     Impl::anchors_in(anchors, from, head_end))) {
                     prefill_cancelled = true;
                     break;
                 }
@@ -1924,8 +1969,7 @@ bool InferenceSession::run_turn(const std::vector<ChatMessage>& messages,
                     // El texto tras el último adjunto: ahí está el final del prompt.
                     auto result = s.forward_batch(after, stream, cancel_flag,
                                                   after_tokens, on_prefill_progress,
-                                                  think_at != SIZE_MAX && think_at >= from
-                                                      ? think_at - from : SIZE_MAX);
+                                                  Impl::anchors_in(anchors, from, ids.size()));
                     prefill_cancelled = !result.has_value();
                     if (result) next = *result;
                 } else {
@@ -1938,7 +1982,7 @@ bool InferenceSession::run_turn(const std::vector<ChatMessage>& messages,
             }
         } else if (!prefill_cancelled) {
             auto result = s.forward_batch(ids, stream, cancel_flag,
-                                         stats->prefill_tokens, on_prefill_progress, think_at);
+                                         stats->prefill_tokens, on_prefill_progress, anchors);
             prefill_cancelled = !result.has_value();
             if (result) next = *result;
             // El final del prompt: a donde vuelve el turno siguiente si la respuesta que
