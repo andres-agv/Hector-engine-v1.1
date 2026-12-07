@@ -385,7 +385,7 @@ void launch_moe_experts_decode(const half* input, const int32_t* indices, const 
     if (cache) {
         if (K > 256) throw std::invalid_argument("MoE decode: demasiados expertos por token para la caché");
         if (moe_fetch_registered(cache->slot_map)) {
-            // Modo mapeo: los que faltan se traen al anillo antes de calcular.
+            // Mapeo (o reserva): los que faltan se traen antes de calcular.
             cudaStreamCaptureStatus capturing = cudaStreamCaptureStatusNone;
             check(cudaStreamIsCapturing(stream, &capturing), "mirar si se captura");
             if (capturing != cudaStreamCaptureStatusNone) {

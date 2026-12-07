@@ -6,6 +6,7 @@
 #include "../kernels/kernels.hpp"
 
 #include <algorithm>
+#include <cstdlib>
 #include <iostream>
 #include <thread>
 
@@ -72,6 +73,11 @@ ExpertCache::ExpertCache(Engine& engine, const ArchDescriptor& arch, uint32_t sl
         }
     }
     if (!reserve_) used_ = slots_;
+    // Con menos de la mitad de los expertos en VRAM fallan muchos por token (72 de 240 en
+    // el 26B con 21 de 128 huecos) y compensa parar en cada capa; con más, fallan pocos y
+    // gana el decode en CUDA Graph. HELIOS_RESERVA_PREVIA / HELIOS_RESERVA_DIRECTA lo fuerzan.
+    reserve_before_ = reserve_ && (std::getenv("HELIOS_RESERVA_PREVIA") ||
+                                   (!std::getenv("HELIOS_RESERVA_DIRECTA") && 2 * size_t(slots_) < E));
     if (mapeo_ && !indices.empty()) {
         // El anillo: sitio para todos los que no están en VRAM de una capa (en el prefill
         // pueden faltar todos), del tamaño de la capa más grande.
@@ -130,7 +136,10 @@ ExpertCache::~ExpertCache() {
                   << " huecos: " << tokens_ << " tokens, " << double(misses_) / double(tokens_)
                   << " lecturas de RAM por token, " << uploads_ << " expertos subidos" << std::endl;
     }
-    if (fetch_calls_) {
+    if (fetch_calls_ && reserve_) {
+        std::cerr << "[caché de expertos] reserva: " << fetch_calls_ << " capas con fallos, intercambio antes de calcular en "
+                  << fetch_s_ << " s" << std::endl;
+    } else if (fetch_calls_) {
         std::cerr << "[caché de expertos] mapeo: " << fetch_calls_ << " capas con fallos, " << fetched_
                   << " expertos copiados al anillo (" << (fetched_bytes_ >> 20) << " MiB) en " << fetch_s_ << " s" << std::endl;
     }
@@ -169,7 +178,7 @@ void ExpertCache::build_layers(const ArchDescriptor& arch, const std::vector<uin
         view(GraphBuilder::expert_cache_name(arch, layers_[i].index, "map"), maps_ + i * E, E);
         view(GraphBuilder::expert_cache_name(arch, layers_[i].index, "record"), records_ + i * K_, K_);
         push_map(i);
-        if (mapeo_) kernels::set_moe_fetch_hook(maps_ + i * E, &ExpertCache::fetch_hook, this);
+        if (mapeo_ || reserve_before_) kernels::set_moe_fetch_hook(maps_ + i * E, &ExpertCache::fetch_hook, this);
     }
 }
 

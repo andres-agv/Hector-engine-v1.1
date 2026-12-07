@@ -28,7 +28,14 @@
 //   intercambiar sin memoria intermedia, un hueco de VRAM de cada capa se deja libre: el
 //   que sube se copia ahí, el desalojado baja al sitio de la reserva que el otro deja, y su
 //   hueco pasa a ser el libre. Son dos copias por fallo: un 20-25 % más lenta que la
-//   completa con muchos fallos (26B y 35B en una 4070 Ti, 2026-12-04).
+//   completa con muchos fallos (26B y 35B en una 4070 Ti, 2026-12-04). En decode el
+//   intercambio se hace en cada capa, tras el router y antes de calcular (fetch_reserve),
+//   así que el kernel lee los expertos de la VRAM en vez de cruzar el PCIe a por ellos y
+//   luego subirlos: tres pasos por el PCIe por fallo pasan a dos. Como en mapeo, el decode
+//   deja de ir en CUDA Graph, así que solo se hace con menos de la mitad de los expertos en
+//   VRAM (con más, fallan pocos por token). Medido en una RTX 5070 Laptop con el 26B (21 de
+//   128 huecos): de 10-12 a 17-21 tok/s, texto idéntico. HELIOS_RESERVA_PREVIA=1 y
+//   HELIOS_RESERVA_DIRECTA=1 fuerzan uno u otro.
 //
 //   FICHERO (solo Linux). La copia completa es el fichero mapeado: cada lectura son fallos
 //   de página atendidos de 4 KiB en 4 KiB, y si el fichero no cabe en la caché de disco,
@@ -130,7 +137,12 @@ private:
     // Con reserva: el que falta sube al hueco libre, el más antiguo baja al sitio de la
     // reserva que el otro deja, y su hueco pasa a ser el libre. En ningún momento hay un
     // experto sin sitio, y el mapa solo cambia cuando las dos copias han terminado.
-    void swap_in(Layer& layer, int32_t expert);
+    // `stamp` es la marca de uso del que sube, que nunca sale como víctima de su subida.
+    void swap_in(Layer& layer, int32_t expert, uint64_t stamp);
+
+    // Con reserva, en decode: intercambia antes de calcular los que este token pide y no
+    // están en VRAM. En prefill no hace nada (la tanda lee de la reserva).
+    void fetch_reserve(size_t i, const int32_t* indices, size_t count);
 
     static double seconds_since(std::chrono::steady_clock::time_point t) {
         return std::chrono::duration<double>(std::chrono::steady_clock::now() - t).count();
@@ -178,6 +190,7 @@ private:
     bool reserve_ = false;
     size_t reserve_bytes_ = 0;
     bool mapeo_ = false;
+    bool reserve_before_ = false;    // con reserva: intercambio en cada capa (fetch_reserve)
     uint32_t ring_experts_ = 0;      // en mapeo: cuántos expertos caben en el anillo
     uint8_t* ring_gate_up_ = nullptr;
     uint8_t* ring_down_ = nullptr;

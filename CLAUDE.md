@@ -36,7 +36,7 @@ ctest --test-dir build --output-on-failure -j 1
 ```
 
 - Resultado esperado en este equipo (Windows, 2026-12-07, con el E4B y el Qwen3.5 9B
-  configurados): 61 pruebas, 56 pasan y 5 se saltan por falta de modelo
+  configurados): 62 pruebas, 57 pasan y 5 se saltan por falta de modelo
   (`Gemma4VisionRunner26BTest`, `AttentionSplitModelTest`, `Flux2PipelineTest`,
   `QImage21PipelineTest`, `RuntimeImageTest`). `Gemma4GraphModelTest` (capas reales
   contra la CPU) y `RuntimeCancellationTest` (el protocolo, con Python 3) piden
@@ -255,6 +255,14 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
   - fichero: 2,5/2,9 tok/s.
 
   Con el Qwen4 no se ha probado el mapeo (allí el automático elige la reserva).
+- **Reserva con intercambio antes de calcular** (2026-12-07, `expert_cache_policy.cpp`,
+  `fetch_reserve`): si caben en VRAM menos de la mitad de los expertos, la reserva usa
+  el enganche del mapeo y sube los que faltan antes de cada capa, en vez de leerlos
+  del host con el kernel y cambiarlos después (tres cruces del PCIe por fallo). Gemma
+  26B en la 5070 Laptop (21 de 128 huecos): 10-12 a 17-21 tok/s, texto idéntico; el
+  decode pierde el CUDA Graph. `HELIOS_RESERVA_PREVIA=1` / `HELIOS_RESERVA_DIRECTA=1`
+  lo fuerzan; `RuntimeReservaTest` compara los dos textos. Sin medir en el sobremesa
+  ni en Linux.
 - **Lo que describe al modelo va en el HNF** (decidido el 2026-12-04): el motor lo
   lee y lo cuenta, no lo lleva escrito. Aplicado a los modelos ChatML el 2026-12-05:
   el conversor (Hector-convert-v10) guarda las marcas del chat como propiedades `chat_*`

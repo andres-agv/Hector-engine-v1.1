@@ -32,7 +32,7 @@ void ExpertCache::after_token() {
             const int32_t expert = record[k] & ~kernels::MOE_CACHE_MISS;
             ++misses_;
             if (uint32_t(expert) >= E_ || layer.slot_of[size_t(expert)] >= 0) continue;
-            if (reserve_) swap_in(layer, expert);
+            if (reserve_) swap_in(layer, expert, clock_);
             else replace(layer, expert);
             ++uploads_;
             changed = true;
@@ -61,15 +61,16 @@ void ExpertCache::replace(Layer& layer, int32_t expert) {
     upload(layer.down, layer.down.all + size_t(expert) * layer.down.stride, victim);
 }
 
-void ExpertCache::swap_in(Layer& layer, int32_t expert) {
+void ExpertCache::swap_in(Layer& layer, int32_t expert, uint64_t stamp) {
     const uint32_t place = uint32_t(-1 - layer.slot_of[size_t(expert)]);
     const uint32_t target = layer.spare;
     upload(layer.gate_up, layer.gate_up.reserve + size_t(place) * layer.gate_up.stride, target);
     upload(layer.down, layer.down.reserve + size_t(place) * layer.down.stride, target);
     layer.slot_of[size_t(expert)] = int32_t(target);
     layer.expert_in[target] = expert;
-    layer.last_used[target] = clock_;
+    layer.last_used[target] = UINT64_MAX;   // el que acaba de subir no es candidato
     const uint32_t victim = oldest(layer);
+    layer.last_used[target] = stamp;
     const int32_t out = layer.expert_in[victim];
     download(layer.gate_up, victim, place);
     download(layer.down, victim, place);
@@ -80,7 +81,38 @@ void ExpertCache::swap_in(Layer& layer, int32_t expert) {
 
 void ExpertCache::fetch_hook(void* owner, const int32_t* slot_map, const int32_t* indices, size_t count) {
     ExpertCache& cache = *static_cast<ExpertCache*>(owner);
-    cache.fetch(size_t(slot_map - cache.maps_) / cache.E_, indices, count);
+    const size_t layer = size_t(slot_map - cache.maps_) / cache.E_;
+    if (cache.reserve_) cache.fetch_reserve(layer, indices, count);
+    else cache.fetch(layer, indices, count);
+}
+
+void ExpertCache::fetch_reserve(size_t i, const int32_t* indices, size_t count) {
+    if (count > K_) return;
+    const auto t = std::chrono::steady_clock::now();
+    Layer& layer = layers_.at(i);
+    // Lo que este token usa y ya está no puede salir como víctima: la marca del token
+    // (after_token la pone al acabar, con clock_ ya avanzado).
+    const uint64_t stamp = clock_ + 1;
+    for (size_t c = 0; c < count; ++c) {
+        const int32_t expert = indices[c];
+        if (expert < 0 || uint32_t(expert) >= E_) continue;
+        const int32_t slot = layer.slot_of[size_t(expert)];
+        if (slot >= 0) layer.last_used[size_t(slot)] = stamp;
+    }
+    bool changed = false;
+    for (size_t c = 0; c < count; ++c) {
+        const int32_t expert = indices[c];
+        if (expert < 0 || uint32_t(expert) >= E_ || layer.slot_of[size_t(expert)] >= 0) continue;
+        swap_in(layer, expert, stamp);
+        ++misses_;
+        ++uploads_;
+        changed = true;
+    }
+    if (changed) {
+        push_map(i);
+        ++fetch_calls_;
+    }
+    fetch_s_ += seconds_since(t);
 }
 
 void ExpertCache::fetch(size_t i, const int32_t* indices, size_t count) {
