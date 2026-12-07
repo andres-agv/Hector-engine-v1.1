@@ -1,5 +1,5 @@
 // HQ8 prefill and embedding: dequantize to FP16, cuBLAS with FP32 accumulation, and
-// row lookup. The decode GEMV and its tuner live in matmul_hqs_compact.cu.
+// row lookup. The decode GEMV and its tuner live in matmul_hqs_v3_hq44_hq8.cu.
 #include "kernels.hpp"
 #include "cublas_context.hpp"
 #include "hq8_gemv.cuh"

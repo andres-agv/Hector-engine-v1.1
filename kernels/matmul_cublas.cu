@@ -238,7 +238,7 @@ void launch_matmul_hq41_cublas(
     // camino solo se usa en PREFILL por lotes (M >= COMPACT_GEMM_THRESHOLD),
     // donde acumular en fp32 costaba 2x de tiempo sin ganancia de calidad
     // medible (ver tools/quant_bench/prefill_logits_gemma4.cu). El decode va
-    // por los kernels propios de matmul_hqs_compact.cu, que SI acumulan en
+    // por los kernels propios de matmul_hq41_hq51.cu, que SI acumulan en
     // fp32 y no pasan por aqui.
     __half alpha_h = __float2half(1.0f);
     __half beta_h = __float2half(0.0f);
@@ -277,7 +277,7 @@ void launch_matmul_hq51_cublas(
     // camino solo se usa en PREFILL por lotes (M >= COMPACT_GEMM_THRESHOLD),
     // donde acumular en fp32 costaba 2x de tiempo sin ganancia de calidad
     // medible (ver tools/quant_bench/prefill_logits_gemma4.cu). El decode va
-    // por los kernels propios de matmul_hqs_compact.cu, que SI acumulan en
+    // por los kernels propios de matmul_hq41_hq51.cu, que SI acumulan en
     // fp32 y no pasan por aqui.
     __half alpha_h = __float2half(1.0f);
     __half beta_h = __float2half(0.0f);

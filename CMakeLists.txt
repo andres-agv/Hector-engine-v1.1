@@ -158,12 +158,18 @@ set(KERNEL_SOURCES
     kernels/normalization.cu
     kernels/linear.cu
     kernels/matmul_hq31.cu
-    kernels/matmul_hqs_compact.cu
+    kernels/hqs_tune.cu
+    kernels/matmul_hq41_hq51.cu
+    kernels/matmul_hq42_hq52.cu
+    kernels/matmul_hqs_v3_hq44_hq8.cu
     kernels/matmul_cublas.cu
     kernels/hqs_v3.cu
     kernels/hqs_v4.cu
     kernels/hq8.cu
     kernels/attention.cu
+    kernels/attention_decode.cu
+    kernels/rope.cu
+    kernels/kv_cache.cu
     kernels/attention_flash_decode.cu
     kernels/attention_global_grouped.cu
     kernels/attention_prefill_gemm.cu
@@ -177,6 +183,10 @@ set(KERNEL_SOURCES
     kernels/flux2.cu
     kernels/flux2_vae.cu
     kernels/register_kernels.cpp
+    kernels/register_memory_kernels.cpp
+    kernels/register_attention_kernels.cpp
+    kernels/register_qwen_kernels.cpp
+    kernels/register_flux2_kernels.cpp
 )
 
 # ============================================================================
