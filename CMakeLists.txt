@@ -379,7 +379,9 @@ add_library(helios-gptq STATIC src/gptq.cu)
 target_link_libraries(helios-gptq PUBLIC helios-engine CUDA::cublas CUDA::cusolver)
 add_executable(test_gptq tests/test_gptq.cu)
 target_link_libraries(test_gptq PRIVATE helios-gptq)
-add_executable(hnf_refine tools/hnf/hnf_refine.cu)
+add_executable(hnf_refine tools/hnf/hnf_refine.cu
+    tools/hnf/refine/json.cpp tools/hnf/refine/ficheros.cpp tools/hnf/refine/capa.cu
+    tools/hnf/refine/importancia.cu tools/hnf/refine/gptq_capa.cu)
 target_link_libraries(hnf_refine PRIVATE helios-gptq)
 # qwen35_refine usa pread/fsync de POSIX y aún no está portado a Windows.
 if(NOT WIN32)
@@ -390,7 +392,8 @@ endif()
 add_executable(test_gemma4_split tests/test_gemma4_split.cu)
 target_link_libraries(test_gemma4_split PRIVATE helios-engine)
 
-add_executable(test_gemma4_moe_layer tests/test_gemma4_moe_layer.cu)
+add_executable(test_gemma4_moe_layer tests/test_gemma4_moe_layer.cu
+    tests/gemma4_moe_layer/volcado.cu tests/gemma4_moe_layer/payloads.cu)
 target_link_libraries(test_gemma4_moe_layer PRIVATE helios-engine)
 
 # Gemma 4 complete PLE preparation path and real-weight numerical reference
@@ -398,7 +401,8 @@ add_executable(test_gemma4_ple tests/test_gemma4_ple.cu)
 target_link_libraries(test_gemma4_ple PRIVATE helios-engine)
 
 # Gemma 4 heterogeneous scratch and explicit first-layer graph
-add_executable(test_gemma4_graph tests/test_gemma4_graph.cu)
+add_executable(test_gemma4_graph tests/test_gemma4_graph.cu
+    tests/gemma4_graph/sinteticas.cu tests/gemma4_graph/referencia_cpu.cu tests/gemma4_graph/capa_real.cu)
 target_link_libraries(test_gemma4_graph PRIVATE helios-engine)
 
 # Gemma 4 heterogeneous/shared KV layout and local/global cached attention
@@ -571,7 +575,11 @@ if(WIN32)
     set(HELIOS_ICON_RC assets/icono/hector.rc)
 endif()
 
-add_executable(helios_runtime tools/helios_runtime.cpp ${HELIOS_ICON_RC})
+# helios_runtime: main en tools/helios_runtime.cpp y sus piezas en tools/runtime/.
+add_executable(helios_runtime tools/helios_runtime.cpp
+    tools/runtime/salida.cpp tools/runtime/registro.cpp tools/runtime/cola.cpp
+    tools/runtime/sesiones.cpp tools/runtime/turno.cpp tools/runtime/imagen.cpp
+    ${HELIOS_ICON_RC})
 target_link_libraries(helios_runtime PRIVATE helios-engine)
 
 # helios_server: HTTP local (API compatible con OpenAI) con la página de chat
@@ -593,7 +601,10 @@ ${HELIOS_SERVER_PAGE_HEX}
 };
 static const size_t kServerPageSize = ${HELIOS_SERVER_PAGE_SIZE};
 ")
-add_executable(helios_server tools/helios_server.cpp tools/stb_image_impl.cpp ${HELIOS_ICON_RC})
+add_executable(helios_server tools/helios_server.cpp
+    tools/server/chat.cpp tools/server/modelos.cpp tools/server/rutas.cpp
+    tools/server/imagenes.cpp tools/server/ventana.cpp
+    tools/stb_image_impl.cpp ${HELIOS_ICON_RC})
 # stb_image es de terceros: se compila sin avisos.
 if(MSVC)
     set_source_files_properties(tools/stb_image_impl.cpp PROPERTIES COMPILE_OPTIONS "/w")

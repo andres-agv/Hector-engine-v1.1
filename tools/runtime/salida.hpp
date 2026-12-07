@@ -1,0 +1,44 @@
+// Salida de helios_runtime: una línea JSON por evento, solo por stdout.
+#pragma once
+
+#include <cstdint>
+#include <mutex>
+#include <string>
+#include <vector>
+
+namespace helios::runtime {
+
+// Escape de los eventos; json_escape_exact conserva también los retornos de carro.
+std::string json_escape(const std::string& s);
+std::string json_escape_exact(const std::string& s);
+
+// Cerrojo de stdout: ningún evento se escribe a medias entre otros.
+extern std::mutex g_out;
+
+void emit(const std::string& line);
+
+// El campo `tools` de `ready`: cómo llama el modelo a herramientas, o null.
+template <class Info>
+std::string herramientas(const Info& info) {
+    if (info.tool_syntax.empty()) return "null";
+    const auto par = [](const std::string& open, const std::string& close) {
+        return "{\"open\":\"" + json_escape(open) + "\",\"close\":\"" + json_escape(close) + "\"}";
+    };
+    return "{\"syntax\":\"" + json_escape(info.tool_syntax) + "\",\"call\":" +
+           par(info.tool_call_open, info.tool_call_close) + ",\"response\":" +
+           (info.tool_response_open.empty() ? std::string("null")
+                                            : par(info.tool_response_open, info.tool_response_close)) +
+           "}";
+}
+
+std::string state_json(uint32_t before, uint32_t now, uint32_t max_seq);
+void emit_result(const std::string& rid, bool ok, uint32_t before,
+                 uint32_t now, uint32_t max_seq);
+void emit_error(const std::string& rid, const std::string& code,
+                const std::string& msg, uint32_t before, uint32_t now,
+                uint32_t max_seq);
+
+// La línea de cabecera y los píxeles van juntos, sin que otro evento se cuele en medio.
+void emitir_imagen(const std::string& cabecera, const std::vector<uint8_t>& rgb);
+
+}  // namespace helios::runtime
