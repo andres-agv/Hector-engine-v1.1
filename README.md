@@ -392,7 +392,9 @@ rutas mantienen cada operación fusionada.
 - `src/`: el motor. `inference_session.*` es la ruta única de generación;
   `graph_builder.*` y `gemma4_kv_cache.hpp`, grafos y caché por arquitectura
   (lo propio del Qwen4 en `graph_qwen4.cpp`);
-  `hnf_loader.*` y `htf_tokenizer.*`, pesos, metadatos y tokenizer;
+  `hnf_loader*.cpp` y sus formatos (`hnf_format.hpp`, `hnf_gemma4_config.hpp`,
+  `hnf_model_config.hpp`), pesos y metadatos; `htf_tokenizer*.cpp` y
+  `htf_pretokenizer.*`, tokenizer; `expert_cache*`, caché de expertos de un MoE;
   `model_capabilities.*` y `multimodal_adapter.*`, capacidades y visión.
 - `kernels/`: operaciones CUDA, atención y multiplicaciones cuantizadas.
 - `tools/`: en la raíz, lo que se usa para servir modelos: `helios_server.*`,
