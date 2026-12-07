@@ -30,6 +30,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <deque>
+#include <memory>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -98,6 +99,7 @@ public:
         for (const std::string& name : names_) engine.tensors().remove(name);
         names_.clear();
         snapshots_.clear();
+        spare_.clear();
         if (data_) cudaFree(data_);
         data_ = nullptr;
         bytes_ = 0;
@@ -105,7 +107,7 @@ public:
 
     // Sesión vacía: estado a cero y ninguna copia.
     void reset() {
-        snapshots_.clear();
+        while (!snapshots_.empty()) drop_back();
         if (data_ && cudaMemset(data_, 0, bytes_) != cudaSuccess) {
             throw std::runtime_error("no pude poner a cero el estado de las capas lineales");
         }
@@ -120,18 +122,18 @@ public:
         if (!data_) return;
         while (!snapshots_.empty() && snapshots_.back().position >= position) {
             anchor = anchor || (snapshots_.back().position == position && snapshots_.back().anchor);
-            snapshots_.pop_back();
+            drop_back();
         }
         // La más antigua de su clase deja sitio.
         size_t same = 0;
         for (const Snapshot& s : snapshots_) same += s.anchor == anchor ? 1 : 0;
         if (same >= (anchor ? kMaxAnchors : kMaxPassing)) {
             for (auto it = snapshots_.begin(); it != snapshots_.end(); ++it) {
-                if (it->anchor == anchor) { snapshots_.erase(it); break; }
+                if (it->anchor == anchor) { recycle(std::move(it->bytes)); snapshots_.erase(it); break; }
             }
         }
-        Snapshot snapshot{position, anchor, std::vector<char>(bytes_)};
-        if (cudaMemcpy(snapshot.bytes.data(), data_, bytes_, cudaMemcpyDeviceToHost) != cudaSuccess) {
+        Snapshot snapshot{position, anchor, take_buffer()};
+        if (cudaMemcpy(snapshot.bytes.get(), data_, bytes_, cudaMemcpyDeviceToHost) != cudaSuccess) {
             throw std::runtime_error("no pude copiar el estado de las capas lineales");
         }
         snapshots_.push_back(std::move(snapshot));
@@ -140,25 +142,45 @@ public:
     // Restaura la copia más reciente con posición <= position y olvida las posteriores.
     // Devuelve la posición restaurada, o nada si no hay ninguna copia que sirva.
     std::optional<uint32_t> restore_at_or_before(uint32_t position) {
-        while (!snapshots_.empty() && snapshots_.back().position > position) snapshots_.pop_back();
+        while (!snapshots_.empty() && snapshots_.back().position > position) drop_back();
         if (!data_ || snapshots_.empty()) return std::nullopt;
         const Snapshot& snapshot = snapshots_.back();
-        if (cudaMemcpy(data_, snapshot.bytes.data(), bytes_, cudaMemcpyHostToDevice) != cudaSuccess) {
+        if (cudaMemcpy(data_, snapshot.bytes.get(), bytes_, cudaMemcpyHostToDevice) != cudaSuccess) {
             throw std::runtime_error("no pude restaurar el estado de las capas lineales");
         }
         return snapshot.position;
     }
 
 private:
-    struct Snapshot { uint32_t position; bool anchor; std::vector<char> bytes; };
+    // Uninitialized on purpose: a zero-filled std::vector<char> cost ~10 ms of CPU per
+    // copy of 50 MB (Qwen 3.5 9B), several times per turn, while the GPU waited.
+    using Buffer = std::unique_ptr<char[]>;
+    struct Snapshot { uint32_t position; bool anchor; Buffer bytes; };
+
+    // Discarded copies keep their memory for the next one: already committed pages.
+    Buffer take_buffer() {
+        if (spare_.empty()) return Buffer(new char[bytes_]);
+        Buffer buffer = std::move(spare_.back());
+        spare_.pop_back();
+        return buffer;
+    }
+    void recycle(Buffer buffer) {
+        if (buffer && spare_.size() < kMaxSpare) spare_.push_back(std::move(buffer));
+    }
+    void drop_back() {
+        recycle(std::move(snapshots_.back().bytes));
+        snapshots_.pop_back();
+    }
     // 63 MB cada una en el 35B: 1 GB de RAM como mucho. Más atrás se vuelve a procesar.
     static constexpr size_t kMaxAnchors = 8;
     static constexpr size_t kMaxPassing = 8;
+    static constexpr size_t kMaxSpare = 2;
 
     float* data_ = nullptr;
     size_t bytes_ = 0;
     std::vector<std::string> names_;
     std::deque<Snapshot> snapshots_;
+    std::vector<Buffer> spare_;
 };
 
 }  // namespace helios

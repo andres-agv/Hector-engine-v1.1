@@ -5,6 +5,7 @@
 #include "kernels.hpp"
 #include "platform.hpp"
 #include "hqs_v4_gemv.cuh"
+#include "hqs_v4_multi.cuh"
 #include <cuda_runtime.h>
 #include <cmath>
 #include <cstdio>
@@ -109,6 +110,21 @@ static int check_shape(int K, int N, std::mt19937& rng) {
     // El prefill cuantizado usa cublasHgemm (acumulación fp16) a propósito, igual que
     // hq41/hq42: ver matmul_cublas.cu. Su error esperado es de orden 1e-3.
     failures += !(e1 < 1e-3) + !(em < 1e-2);
+
+    // Short batches: the multi-row GEMV (through the dispatch for 2-8 rows, and
+    // directly for the 9-12 rows it takes on large matrices), FP32 accumulation.
+    for (int rows : {2, 3, 5, 8}) {
+        launch_matmul_hq44(dx, dw, dy, rows, K, N); ck(cudaDeviceSynchronize());
+        const double e = rel_error(rows);
+        printf("K=%d N=%d dispatch M=%d (multi-row) %.2e\n", K, N, rows, e);
+        failures += !(e < 1e-3);
+    }
+    for (int rows : {9, 12}) {
+        hqs_v4::launch_gemv_multi<1, 8, 8>(dx, dw, dy, rows, K, N, nullptr); ck(cudaDeviceSynchronize());
+        const double e = rel_error(rows);
+        printf("K=%d N=%d multi-row M=%d %.2e\n", K, N, rows, e);
+        failures += !(e < 1e-3);
+    }
 
     // Embedding (tabla PLE compacta): cada fila buscada es la referencia en FP16; fuera de rango, ceros.
     const int32_t ids_host[4] = {0, N - 1, N / 2, N};

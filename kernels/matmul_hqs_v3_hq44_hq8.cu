@@ -11,6 +11,7 @@
 #include "per_device.hpp"
 #include "hqs_v3_gemv.cuh"
 #include "hqs_v4_gemv.cuh"
+#include "hqs_v4_multi.cuh"
 #include "hq8_gemv.cuh"
 #include "hqs_compact_common.cuh"
 #include "hqs_tune.hpp"
@@ -64,11 +65,28 @@ void launch_matmul_hqs_v3(const half* input,const uint8_t* weights,half* output,
 
 void launch_matmul_hq44_cublas(const half*,const uint8_t*,half*,int,int,int,cudaStream_t);
 
+// Short batches (2-24 rows) read the 4-bit weights once with the multi-row GEMV
+// (hqs_v4_multi.cuh) instead of looping one GEMV per row or expanding the whole
+// matrix to FP16 for cuBLAS. Crossover measured on an RTX 5070 Laptop: always
+// better up to 8 rows (1.5-2.5x); up to 16 rows from 8M weights and up to 24 from
+// 32M; below that cuBLAS wins. HELIOS_NO_MULTI_GEMV=1 turns it off for A/B.
+static bool use_multi_hq44(const half* input, int M, int K, int N) {
+    static const bool disabled = getenv("HELIOS_NO_MULTI_GEMV") != nullptr;
+    if (disabled || M < 2 || !hqs_v4::multi_input_ok(input)) return false;
+    const double weights = double(K) * double(N);
+    return M <= 8 || (M <= 16 && weights >= 8.0 * (1 << 20)) || (M <= 24 && weights >= 32.0 * (1 << 20));
+}
+
 // benchmark_cold_l2 (hqs_tune.cu) mide con la L2 vacía: ver su comentario.
 void launch_matmul_hq44(const half* input,const uint8_t* weights,half* output,
                          int M,int K,int N,cudaStream_t stream) {
     if (M<=0 || K<=0 || N<=0) return;
     if (K%256) throw std::runtime_error("hq44 GEMV requires K divisible by 256");
+    if (use_multi_hq44(input,M,K,N)) {
+        if (M <= 4) hqs_v4::launch_gemv_multi<1,8,4>(input,weights,output,M,K,N,stream);
+        else hqs_v4::launch_gemv_multi<1,8,8>(input,weights,output,M,K,N,stream);
+        return;
+    }
     if (M >= COMPACT_GEMM_THRESHOLD) {
         launch_matmul_hq44_cublas(input,weights,output,M,K,N,stream);
         return;
