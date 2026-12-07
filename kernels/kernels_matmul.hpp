@@ -1,0 +1,94 @@
+// kernels/kernels_matmul.hpp
+// Multiplicaciones: GEMV/GEMM cuantizados por formato, FP16 y cuBLAS.
+
+#pragma once
+
+#include <cuda_runtime.h>
+#include <cuda_fp16.h>
+#include <cstddef>
+#include <cstdint>
+
+namespace helios {
+namespace kernels {
+
+// ============================================================================
+// MATMUL HQS LAUNCH FUNCTIONS
+// ============================================================================
+
+
+
+void launch_matmul_hq31(
+    const half* input,
+    const uint8_t* weights,
+    half* output,
+    int M, int K, int N,
+    cudaStream_t stream = nullptr
+);
+
+void launch_matmul_hq41(
+    const half* input,
+    const uint8_t* weights,
+    half* output,
+    int M, int K, int N,
+    cudaStream_t stream = nullptr
+);
+
+void launch_matmul_hq51(
+    const half* input,
+    const uint8_t* weights,
+    half* output,
+    int M, int K, int N,
+    cudaStream_t stream = nullptr
+);
+
+void launch_matmul_hq42(
+    const half* input, const uint8_t* weights, half* output,
+    int M, int K, int N, cudaStream_t stream = nullptr
+);
+
+void launch_matmul_hq52(
+    const half* input, const uint8_t* weights, half* output,
+    int M, int K, int N, cudaStream_t stream = nullptr
+);
+
+// Experimental x.3. group is part of the on-disk dtype (16 or 32).
+void launch_matmul_hqs_v3(const half*, const uint8_t*, half*, int M, int K, int N,
+                           int bits, int group, cudaStream_t stream = nullptr);
+void launch_embedding_hqs_v3(const int32_t*, const uint8_t*, half*, int batch, int seq,
+                              int vocab, int dim, int bits, int group, cudaStream_t stream = nullptr);
+void launch_dequant_hqs_v3(const uint8_t*, half*, int K, int N,
+                           int bits, int group, cudaStream_t stream = nullptr);
+
+// HQS v4 (hq44): affine 4-bit with 5-bit group scales and mins, 152 B per 256 weights.
+void launch_matmul_hq44(const half*, const uint8_t*, half*, int M, int K, int N, cudaStream_t stream = nullptr);
+void launch_dequant_hq44(const uint8_t*, half*, int K, int N, cudaStream_t stream = nullptr);
+void launch_embedding_hq44(const int32_t* indices, const uint8_t* table, half* output,
+                            int batch_size, int seq_len, int vocab_size, int dim, cudaStream_t stream = nullptr);
+// HQ8: symmetric 8-bit HQS (kernels/hq8_gemv.cuh).
+void launch_matmul_hq8(const half*, const uint8_t*, half*, int M, int K, int N, cudaStream_t stream = nullptr);
+void launch_dequant_hq8(const uint8_t*, half*, int K, int N, cudaStream_t stream = nullptr);
+void launch_embedding_hq8(const int32_t* indices, const uint8_t* table, half* output,
+                           int batch_size, int seq_len, int vocab_size, int dim, cudaStream_t stream = nullptr);
+
+// FP16 x FP16 matmul (for activations, non-quantized weights)
+void launch_matmul_fp16(
+    const half* A,          // [M, K]
+    const half* B,          // [K, N]
+    half* C,                // [M, N]
+    int M, int K, int N,
+    cudaStream_t stream = nullptr
+);
+
+// ============================================================================
+// MATMUL cuBLAS ACCELERATED (dequant + tensor cores)
+// ============================================================================
+
+
+
+void launch_matmul_fp16_cublas(
+    const half* A, const half* B, half* C,
+    int M, int K, int N, cudaStream_t stream = nullptr
+);
+
+} // namespace kernels
+} // namespace helios
