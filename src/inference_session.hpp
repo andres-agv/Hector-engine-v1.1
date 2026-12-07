@@ -57,7 +57,10 @@ public:
         bool use_split_attention = true; // solo geometrías/longitudes validadas; false para A/B
         bool use_coalesced_prefill = true; // geometrías Gemma validadas; false para A/B
         bool use_flash_decode = true;      // decode partido en la secuencia; false para A/B
-        uint32_t flash_decode_min_seq = 1024; // por debajo el kernel de referencia es más rápido
+        // Flash desde el primer token: el umbral se aplica al empezar el turno y
+        // con 1024 los turnos cortos se quedaban con la referencia, que se frena
+        // con el contexto (informe de 2026-12-07). Se deja para A/B.
+        uint32_t flash_decode_min_seq = 0;
         bool use_gemm_prefill = true;      // atención de prefill con GEMMs de cuBLAS; false para A/B
         bool use_flash_prefill = true;     // atención de prefill fusionada (HD128, y HD256/512 de Gemma); false para A/B
     };

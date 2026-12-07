@@ -235,8 +235,8 @@ CommandBuffer GraphBuilder::build_gemma4_layer_cached(
         attention.set("scale", 1.0f).set("device_pos", uint32_t{1})
                  .set("cache_slots", slots);
         // Select once when constructing decode commands; no device-to-host
-        // length read or allocation during capture. A short turn may keep the
-        // reference until its next rebuild, even if it crosses this threshold.
+        // length read or allocation during capture. The session default
+        // threshold is 0, so every turn takes the flash path from its start.
         const bool geometry = H == 16 &&
             ((HD == 256 && KVH == 8 && window == 1024) ||
              (HD == 512 && KVH == 1 && window == 0));
