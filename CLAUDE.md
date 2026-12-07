@@ -144,7 +144,7 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
   imágenes nuevas. Un marcador que no está en el KV y no trae adjunto es
   `image_marker_mismatch`. Un turno admite varios adjuntos: cada adaptador sigue
   procesando uno por llamada y la sesión recorre el prompt de marcador en
-  marcador (`inference_session.cpp`). Contrato en `tools/RUNTIME_PROTOCOL.md`,
+  marcador (`inference_session_turn.cpp`). Contrato en `tools/RUNTIME_PROTOCOL.md`,
   comprobado con el E4B en `tests/test_runtime_cancellation.py` (un adjunto) y
   en `test_runtime_real` de Hex-core (varios). Sin probar con Qwen 3.5 ni con el
   Gemma 26B.

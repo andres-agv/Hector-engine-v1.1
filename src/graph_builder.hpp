@@ -211,6 +211,17 @@ struct CachedDecode {
 // ============================================================================
 // GRAPH BUILDER
 // ============================================================================
+// La implementación va partida por responsabilidad:
+//   graph_builder.cpp       nombres, activaciones, build_forward(_reuse), build_layer,
+//                           salida y validación
+//   graph_detect.cpp        detect_architecture
+//   graph_scratch.cpp       allocate_scratch, allocate_gemma4_scratch, free_scratch,
+//                           set_active_scratch_shape
+//   graph_blocks.cpp        bloques de atención, lineal (Qwen3.5) y MLP
+//   graph_gemma4.cpp        entradas y forward de Gemma 4, entero o por tramos
+//   graph_gemma4_layer.cpp  capas de Gemma 4 y sus piezas (qkv, MoE, MLP + PLE)
+//   graph_qwen4.cpp         hyper-connections y PLE de n-gramas del Qwen4
+//   graph_fuse.cpp          fuse_weights
 
 class GraphBuilder {
 public:

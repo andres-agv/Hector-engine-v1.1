@@ -138,6 +138,12 @@ set(ENGINE_SOURCES
     src/gemma4_unified_embedder.cpp
     src/gemma4_unified_adapter.cpp
     src/graph_builder.cpp
+    src/graph_detect.cpp
+    src/graph_scratch.cpp
+    src/graph_blocks.cpp
+    src/graph_gemma4.cpp
+    src/graph_gemma4_layer.cpp
+    src/graph_fuse.cpp
     src/graph_qwen4.cpp
     src/flux2_text_encoder.cpp
     src/flux2_dit.cpp
@@ -162,6 +168,12 @@ set(ENGINE_SOURCES
     src/expert_cache_policy.cpp
     src/expert_cache_io.cpp
     src/inference_session.cpp
+    src/inference_model.cpp
+    src/inference_session_kv.cpp
+    src/inference_session_prompt.cpp
+    src/inference_session_forward.cpp
+    src/inference_session_turn.cpp
+    src/qwen35_vision_adapter.cpp
 )
 
 # CUDA kernels
