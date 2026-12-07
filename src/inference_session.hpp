@@ -104,6 +104,13 @@ public:
         std::string tool_call_close;
         std::string tool_response_open;
         std::string tool_response_close;
+        // Las marcas del chat con las que el motor formatea (propiedades chat_* del HNF,
+        // o las de su familia si no las trae), para el cliente que escribe el prompt.
+        // `chat_image` y `chat_audio` vacíos: esta carga no admite esa clase de adjunto.
+        std::string chat_turn_open, chat_turn_close, chat_assistant_role;
+        std::string chat_assistant_thinking, chat_assistant_no_thinking;
+        std::string chat_system_thinking, chat_system_no_thinking;
+        std::string chat_image, chat_audio;
     };
 
     // Carga los pesos. Devuelve nullptr y llena `error` si no puede.

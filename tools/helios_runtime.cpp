@@ -134,6 +134,8 @@ int main(int argc, char** argv) {
                     ",\"close\":\"" + json_escape(info.thinking_close) + "\"}") +
          // Cómo llama a herramientas, o null si no llama.
          ",\"tools\":" + herramientas(info) +
+         // Las marcas con las que el motor formatea el chat (del HNF o de su familia).
+         ",\"chat\":" + marcas_chat(info) +
          memoria + "}}");
 
     // La sesión por defecto se abre DESPUÉS de `ready`: el protocolo exige que

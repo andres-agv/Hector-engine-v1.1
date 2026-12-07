@@ -59,11 +59,11 @@ def main():
     gen = {"temperature": 0, "max_visible_tokens": 16, "max_thinking_tokens": 0,
            "preformatted": True, "reuse_prefix": True, "close_turn": False,
            "prefill_progress": True}
-    # The chat marks come from the template the model announces: Gemma 4 or ChatML (Qwen).
+    # The chat marks the engine announces in ready (from the HNF, or its family's).
     chat = {}
 
     def prompt(body):
-        return chat["bos"] + chat["user"] + body + chat["end"] + chat["model"]
+        return chat["bos"] + chat["system"] + chat["user"] + body + chat["end"] + chat["model"]
 
     def follow_up(text, answer, body):
         return text + answer + chat["end"] + chat["user"] + body + chat["end"] + chat["model"]
@@ -105,17 +105,19 @@ def main():
         else:
             missing, _ = until("error", "template")
             check(missing["code"] == "no_chat_template", "missing template not reported")
-        source = template["chat_template"] if announced else ""
-        chat["bos"] = ready["model"]["bos_token"] or ""
-        if "<|im_start|>" in source:
-            chat.update(user="<|im_start|>user\n", end="<|im_end|>\n", model="<|im_start|>assistant\n",
-                        stop="<|im_end|>", image="<|vision_start|><|image_pad|><|vision_end|>")
-            if thinking and thinking.get("open"):
-                # Thinking off, as the template writes it: an empty reasoning block.
-                chat["model"] += thinking["open"] + "\n\n" + thinking["close"] + "\n\n"
-        else:
-            chat.update(user="<|turn>user\n", end="<turn|>\n", model="<|turn>model\n",
-                        stop="<turn|>", image="<|image|>")
+        marks = ready["model"]["chat"]
+        for key in ("turn_open", "turn_close", "assistant_role", "assistant_no_thinking"):
+            check(isinstance(marks.get(key), str), "chat." + key + " missing from ready")
+        check((marks["image"] is not None) == bool(ready["model"]["multimodal"] and
+                                                   ready["model"]["vision_adapter"]),
+              "chat.image does not match the vision announced")
+        # A system turn at the start (Qwen4's reasoning effort), as the engine writes it.
+        system = marks["system_no_thinking"]
+        chat.update(bos=ready["model"]["bos_token"] or "",
+                    user=marks["turn_open"] + "user\n", end=marks["turn_close"] + "\n",
+                    model=marks["turn_open"] + marks["assistant_role"] + "\n" + marks["assistant_no_thinking"],
+                    stop=marks["turn_close"], image=marks["image"],
+                    system="" if system is None else marks["turn_open"] + "system\n" + system + marks["turn_close"] + "\n")
         gen["stop_tokens"] = [chat["stop"]]
         # Wrong targets must not cancel an unrelated active turn. After an
         # explicit rejection, another progress event proves work continued.
@@ -207,6 +209,16 @@ def main():
             check("azul" in second["visible_text"].lower(), "the second image was not seen")
             check(second["usage"]["prefill_reused"] >= again["model_state"]["cache_position"] - 2,
                   "the second image made the engine process the first again")
+
+            # Without preformatting the engine writes the image mark of this model itself.
+            send({"type": "reset", "request_id": "before-plain"})
+            until("result", "before-plain")
+            image("plain-red", (255, 0, 0))
+            send({"type": "turn", "request_id": "plain", "attachment_ids": ["plain-red"],
+                  "messages": [{"role": "user", "content": "¿De qué color es esta imagen? Una sola palabra."}],
+                  "generation": dict(gen, preformatted=False, reuse_prefix=False)})
+            plain, _ = until("completed", "plain")
+            check("roj" in plain["visible_text"].lower(), "the engine's own format lost the image")
 
             # With an empty KV the images of the prompt are gone: it says so.
             send({"type": "reset", "request_id": "after-image"})

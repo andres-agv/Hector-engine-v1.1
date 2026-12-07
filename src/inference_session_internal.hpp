@@ -114,13 +114,29 @@ struct Model::Impl {
     // cuando la conversación no llega formateada con la plantilla. Las marcas vienen del HNF
     // (propiedades chat_*, que escribe el conversor); si el fichero no las trae, las de la
     // familia Qwen3.5, que eran las que el motor llevaba escritas.
+    // Gemma 4 lee las mismas propiedades; sin ellas, las suyas (`gemma4_chat_marks`).
     struct ChatMarks {
         std::string turn_open = "<|im_start|>", turn_close = "<|im_end|>";
         std::string think_open = "<think>", think_close = "</think>";
+        std::string assistant_role = "assistant";                        // el rol de la respuesta
         std::string assistant_thinking;                                  // tras «assistant\n», con presupuesto
         std::string assistant_no_thinking = "<think>\n\n</think>\n\n";     // y sin él
         std::string system_thinking, system_no_thinking;                 // un `system` al empezar (Qwen4)
+        // Lo que el prompt escribe en el sitio de cada adjunto; vacío si no los admite.
+        std::string image = "<|vision_start|><|image_pad|><|vision_end|>", audio;
     } chat;
+    static ChatMarks gemma4_chat_marks() {
+        ChatMarks m;
+        m.turn_open = "<|turn>";
+        m.turn_close = "<turn|>";
+        m.think_open = "<|channel>";
+        m.think_close = "<channel|>";
+        m.assistant_role = "model";
+        m.assistant_no_thinking.clear();
+        m.image = "<|image|>";
+        m.audio = "<|audio|>";
+        return m;
+    }
     uint32_t max_seq_len = 4096;
     float base_temperature = 0.7f;
 

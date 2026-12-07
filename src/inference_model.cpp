@@ -296,7 +296,9 @@ std::shared_ptr<Model> Model::load(const Config& config, std::string* error) {
             return nullptr;
         }
         s.is_gemma4 = s.loader.has_gemma4_config();
-        if (!s.is_gemma4) {
+        // Las marcas del chat vienen del HNF; las que no trae, las de su familia.
+        if (s.is_gemma4) s.chat = Model::Impl::gemma4_chat_marks();
+        {
             const auto mark = [&](const char* key, std::string& value) {
                 value = s.model_config.get<std::string>(key, value);
             };
@@ -304,14 +306,17 @@ std::shared_ptr<Model> Model::load(const Config& config, std::string* error) {
             mark("chat_turn_close", s.chat.turn_close);
             mark("chat_think_open", s.chat.think_open);
             mark("chat_think_close", s.chat.think_close);
+            mark("chat_assistant_role", s.chat.assistant_role);
             mark("chat_assistant_thinking", s.chat.assistant_thinking);
             mark("chat_assistant_no_thinking", s.chat.assistant_no_thinking);
             mark("chat_system_thinking", s.chat.system_thinking);
             mark("chat_system_no_thinking", s.chat.system_no_thinking);
+            mark("chat_image", s.chat.image);
+            mark("chat_audio", s.chat.audio);
         }
 
-        auto ts = s.tokenizer->token_to_id(s.is_gemma4 ? "<|turn>" : s.chat.turn_open);
-        auto te = s.tokenizer->token_to_id(s.is_gemma4 ? "<turn|>" : s.chat.turn_close);
+        auto ts = s.tokenizer->token_to_id(s.chat.turn_open);
+        auto te = s.tokenizer->token_to_id(s.chat.turn_close);
         if (!ts || !te) {
             *error = "el modelo no trae tokens de turno canonicos";
             return nullptr;
@@ -563,13 +568,25 @@ std::shared_ptr<Model> Model::load(const Config& config, std::string* error) {
         if (const auto id = s.tokenizer->eos_token_id()) s.info.eos_token = s.tokenizer->id_to_token(*id);
         // Se anuncia lo que hay en el tokenizer: sin la marca que cierra, no razona.
         {
-            const std::string open = s.is_gemma4 ? "<|channel>" : s.chat.think_open;
-            const std::string close = s.is_gemma4 ? "<channel|>" : s.chat.think_close;
+            const std::string& open = s.chat.think_open;
+            const std::string& close = s.chat.think_close;
             if (s.tokenizer->token_to_id(close)) {
                 s.info.thinking_close = close;
                 if (s.tokenizer->token_to_id(open)) s.info.thinking_open = open;
             }
         }
+        // Las marcas del chat; las de los adjuntos, solo si esta carga los admite.
+        s.info.chat_turn_open = s.chat.turn_open;
+        s.info.chat_turn_close = s.chat.turn_close;
+        s.info.chat_assistant_role = s.chat.assistant_role;
+        s.info.chat_assistant_thinking = s.chat.assistant_thinking;
+        s.info.chat_assistant_no_thinking = s.chat.assistant_no_thinking;
+        s.info.chat_system_thinking = s.chat.system_thinking;
+        s.info.chat_system_no_thinking = s.chat.system_no_thinking;
+        if (s.multimodal && s.multimodal->marker_token(AttachmentKind::ImageRgb8) >= 0)
+            s.info.chat_image = s.chat.image;
+        if (s.multimodal && s.multimodal->marker_token(AttachmentKind::AudioPcmF32) >= 0)
+            s.info.chat_audio = s.chat.audio;
         // Y cómo llama a herramientas, si su plantilla sabe ofrecérselas.
         {
             const ToolFormat tools = detect_tool_format(

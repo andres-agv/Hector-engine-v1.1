@@ -38,6 +38,10 @@ std::vector<int32_t> InferenceSession::Impl::encode(
         }
         Gemma4ChatOptions options;
         options.add_generation_prompt = true;
+        options.turn_open = M.chat.turn_open;
+        options.turn_close = M.chat.turn_close;
+        options.model_role = M.chat.assistant_role;
+        if (const auto id = tokenizer->bos_token_id()) options.bos = tokenizer->id_to_token(*id);
         auto ids = tokenizer->encode(format_gemma4_chat(messages_ref, options),
                                      false, false);
         const int32_t bos = tokenizer->bos_token_id().value_or(2);
@@ -66,7 +70,7 @@ std::vector<int32_t> InferenceSession::Impl::encode(
     if (position() == 0 && !effort.empty()) turn("system", effort);
     for (const auto& m : messages_ref) turn(m.role, m.content);
     ids.push_back(turn_start);
-    push("assistant\n");
+    push(chat.assistant_role + "\n");
     // Lo que la plantilla pone al empezar la respuesta. Sin pensar, cierra el pensamiento
     // (Qwen3.5/3.6: `<think>\n\n</think>\n\n`, Qwen4: `<think></think>`): sin ese bloque
     // el modelo lo abre él, el motor se lo cierra por presupuesto y la respuesta llega

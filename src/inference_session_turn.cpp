@@ -128,7 +128,7 @@ bool InferenceSession::run_turn(const std::vector<ChatMessage>& messages,
     std::string marcadores;
     for (size_t i = 0; i < attachments.size(); ++i) {
         if (i) marcadores += "\n";
-        marcadores += audio ? "<|audio|>" : "<|image|>";
+        marcadores += audio ? s.M.chat.audio : s.M.chat.image;
     }
     std::vector<int32_t> ids = gen.preformatted
         ? s.tokenizer->encode(messages[0].content, false, false)

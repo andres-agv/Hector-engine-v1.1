@@ -43,19 +43,21 @@ std::string strip_thinking(const std::string& value) {
 
 std::string format_gemma4_chat(const std::vector<ChatMessage>& messages,
                                const Gemma4ChatOptions& options) {
-    std::string out = "<bos>";
+    const std::string& open = options.turn_open;
+    const std::string close = options.turn_close + "\n";
+    std::string out = options.bos;
     size_t first_message = 0;
     const bool has_system = !messages.empty() &&
         (messages.front().role == "system" || messages.front().role == "developer");
 
     if (options.enable_thinking || has_system) {
-        out += "<|turn>system\n";
+        out += open + "system\n";
         if (options.enable_thinking) out += "<|think|>\n";
         if (has_system) {
             out += trim(messages.front().content);
             first_message = 1;
         }
-        out += "<turn|>\n";
+        out += close;
     }
 
     for (size_t i = first_message; i < messages.size(); ++i) {
@@ -63,16 +65,16 @@ std::string format_gemma4_chat(const std::vector<ChatMessage>& messages,
         if (message.role == "system" || message.role == "developer") {
             throw std::invalid_argument("Gemma 4 system/developer message must be first");
         }
-        const std::string role = message.role == "assistant" ? "model" : message.role;
-        if (role != "user" && role != "model") {
+        const std::string role = message.role == "assistant" ? options.model_role : message.role;
+        if (role != "user" && role != options.model_role) {
             throw std::invalid_argument("unsupported Gemma 4 text-chat role: " + message.role);
         }
-        out += "<|turn>" + role + "\n";
-        out += role == "model" ? strip_thinking(message.content) : trim(message.content);
-        out += "<turn|>\n";
+        out += open + role + "\n";
+        out += role == options.model_role ? strip_thinking(message.content) : trim(message.content);
+        out += close;
     }
 
-    if (options.add_generation_prompt) out += "<|turn>model\n";
+    if (options.add_generation_prompt) out += open + options.model_role + "\n";
     return out;
 }
 

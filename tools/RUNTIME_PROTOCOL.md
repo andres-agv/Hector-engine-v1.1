@@ -45,6 +45,25 @@ plantilla, el prompt se envía preformateado y, si el modelo escribe la marca de
 apertura de la respuesta justo tras la llamada (Gemma 4), el cliente la pone en
 `stop_tokens` para cortar ahí. El motor no ejecuta herramientas ni cambia por
 anunciarlo. Un `ready` sin `tools` es de un runtime anterior.
+`chat` son las marcas con las que el motor formatea la conversación cuando no llega
+preformateada (2026-12-07). Salen de las propiedades `chat_*` del HNF y, si el fichero
+no las trae, de las de su familia (Gemma 4 o Qwen3.5):
+
+```json
+"chat": {"turn_open": "<|im_start|>", "turn_close": "<|im_end|>", "assistant_role": "assistant",
+         "assistant_thinking": "<think>\n", "assistant_no_thinking": "<think>\n\n</think>\n\n",
+         "system_thinking": null, "system_no_thinking": null,
+         "image": "<|vision_start|><|image_pad|><|vision_end|>", "audio": null}
+```
+
+Un turno es `turn_open` + rol + `\n` + contenido + `turn_close` + `\n`; la respuesta
+empieza con `turn_open` + `assistant_role` + `\n` y `assistant_thinking` o
+`assistant_no_thinking`, según haya presupuesto para pensar. `system_*`, si no es `null`,
+es un turno `system` al principio de la conversación (el Qwen4). `image` y `audio` son lo
+que el prompt lleva en el sitio de cada adjunto, o `null` si esta carga no los admite.
+Sirven para quien escribe el prompt sin la plantilla Jinja; Gemma 4 tiene además reglas
+que las marcas no recogen (el `system` solo al principio). Un `ready` sin `chat` es de un
+runtime anterior.
 `chat_template_bytes` es el tamaño de la plantilla Jinja que viaja en el HNF (0 si
 no trae). La petición `chat_template` la devuelve byte a byte en el campo
 `chat_template` de su `result`. El motor no la interpreta: es para que el cliente

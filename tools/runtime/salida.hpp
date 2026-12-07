@@ -31,6 +31,22 @@ std::string herramientas(const Info& info) {
            "}";
 }
 
+// Las marcas con las que el motor formatea el chat; null en lo que este modelo no tiene.
+template <class Info>
+std::string marcas_chat(const Info& info) {
+    const auto texto = [](const std::string& v) {
+        return v.empty() ? std::string("null") : "\"" + json_escape(v) + "\"";
+    };
+    return "{\"turn_open\":\"" + json_escape(info.chat_turn_open) +
+           "\",\"turn_close\":\"" + json_escape(info.chat_turn_close) +
+           "\",\"assistant_role\":\"" + json_escape(info.chat_assistant_role) +
+           "\",\"assistant_thinking\":\"" + json_escape(info.chat_assistant_thinking) +
+           "\",\"assistant_no_thinking\":\"" + json_escape(info.chat_assistant_no_thinking) +
+           "\",\"system_thinking\":" + texto(info.chat_system_thinking) +
+           ",\"system_no_thinking\":" + texto(info.chat_system_no_thinking) +
+           ",\"image\":" + texto(info.chat_image) + ",\"audio\":" + texto(info.chat_audio) + "}";
+}
+
 std::string state_json(uint32_t before, uint32_t now, uint32_t max_seq);
 void emit_result(const std::string& rid, bool ok, uint32_t before,
                  uint32_t now, uint32_t max_seq);
