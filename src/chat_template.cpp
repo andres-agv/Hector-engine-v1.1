@@ -74,7 +74,7 @@ std::string format_gemma4_chat(const std::vector<ChatMessage>& messages,
         out += close;
     }
 
-    if (options.add_generation_prompt) out += open + options.model_role + "\n";
+    if (options.add_generation_prompt) out += open + options.model_role + "\n" + options.assistant_start;
     return out;
 }
 

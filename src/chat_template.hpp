@@ -17,6 +17,9 @@ struct Gemma4ChatOptions {
     std::string bos = "<bos>";
     std::string turn_open = "<|turn>", turn_close = "<turn|>";
     std::string model_role = "model";
+    // What the template writes after "<|turn>model\n" (chat_assistant_*): nothing in the
+    // E2B/E4B; an empty thought, "<|channel>thought\n<channel|>", in the 12B without thinking.
+    std::string assistant_start;
 };
 
 // Text-only subset of Google's canonical Gemma 4 template.  Media and tool

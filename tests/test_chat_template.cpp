@@ -44,6 +44,12 @@ int main() {
                 "<|turn>user\nPiensa<turn|>\n<|turn>model\n",
             "thinking trigger");
 
+    Gemma4ChatOptions empty_thought;
+    empty_thought.assistant_start = "<|channel>thought\n<channel|>";
+    require(format_gemma4_chat({{"user", "Hola"}}, empty_thought) ==
+                "<bos><|turn>user\nHola<turn|>\n<|turn>model\n<|channel>thought\n<channel|>",
+            "answer start from the HNF (12B without thinking)");
+
     bool rejected = false;
     try {
         (void)format_gemma4_chat({{"user", "a"}, {"system", "late"}});

@@ -41,6 +41,9 @@ std::vector<int32_t> InferenceSession::Impl::encode(
         options.turn_open = M.chat.turn_open;
         options.turn_close = M.chat.turn_close;
         options.model_role = M.chat.assistant_role;
+        // Lo que su plantilla pone al empezar la respuesta: sin él, el 12B escribe el
+        // pensamiento vacío él mismo y llega al texto visible.
+        options.assistant_start = no_thinking ? M.chat.assistant_no_thinking : M.chat.assistant_thinking;
         if (const auto id = tokenizer->bos_token_id()) options.bos = tokenizer->id_to_token(*id);
         auto ids = tokenizer->encode(format_gemma4_chat(messages_ref, options),
                                      false, false);
