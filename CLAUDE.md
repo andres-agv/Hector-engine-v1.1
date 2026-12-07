@@ -106,8 +106,8 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
 
 - `src/`, `kernels/`: el motor. `src/inference_session.*` es la ruta única de
   generación; todo lo nuevo va sobre ella.
-- `tools/helios_server.*`: servidor HTTP local y su página. `tools/helios_runtime.cpp`:
-  servicio NDJSON que usa Hexos.
+- `tools/helios_server.*`: servidor HTTP local y su página; sus piezas, en `tools/server/`.
+  `tools/helios_runtime.cpp`: servicio NDJSON que usa Hexos; sus piezas, en `tools/runtime/`.
 - El resto de `tools/` va en subcarpetas: `hnf/` (inspección y refinado),
   `gemma4/`, `qwen35/`, `qwen4/`, `flux2/` (volcados y referencias en Python), `bench/` y
   `quant_bench/`. En la raíz de `tools/` solo queda lo que sirve modelos.
@@ -166,7 +166,7 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
   los tres últimos `<|im_start|>` (`prefill_anchors`, `kTurnAnchors`). En el
   Gemma 26B la sesión de fondo toma prestados los anillos de `"0"` y el runtime la
   vaciaba en cada turno: ahora guarda sus anillos al acabar y los recupera en el
-  siguiente (`helios_runtime.cpp`, una copia más en RAM). Medido con
+  siguiente (`tools/runtime/sesiones.cpp`, una copia más en RAM). Medido con
   `test_runtime_real` de Hex-core en E4B, 9B, 26B y 35B: el segundo extracto
   reaprovecha 323–328 tokens en los cuatro; el chat principal no cambia de
   velocidad. Pruebas: el caso nuevo de `Qwen35SessionTest` y el del invitado en
@@ -511,8 +511,8 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
    hay que darles `HELIOS_CHAT_BIN` y `HELIOS_RUNTIME_BIN`.
 2. Comparar el contrato NDJSON (`tools/RUNTIME_PROTOCOL.md`) con el servidor HTTP
    y decidir si Hexos pasa a HTTP. Toca el repositorio `hexos-core`: revisarlo antes.
-3. Partir los ficheros largos: `graph_builder.cpp`,
-   `inference_session.cpp`, `helios_server.cpp`.
+3. Ficheros largos: partidos el 2026-12-07; `FileSizeTest` falla si un fichero
+   propio pasa de 700 líneas (ver «Reglas de trabajo»).
 
 Velocidad en dos estados (medido el 2026-12-03 en la RTX 5070 Laptop, Windows):
 tras unos 30 s sin trabajo la GPU baja a P4 y la generación token a token no la

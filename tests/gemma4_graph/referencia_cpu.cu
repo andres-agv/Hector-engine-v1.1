@@ -1,0 +1,280 @@
+// Referencia de CPU de una capa real de Gemma 4: matmul cuantizado, RMSNorm, cola MLP/PLE.
+#include "referencia_cpu.hpp"
+
+namespace gemma4_graph_test {
+
+const helios::TensorEntry& tensor_named(const helios::HnfLoader& loader,
+                                         const std::string& name) {
+    for (const auto& tensor : loader.tensors()) {
+        if (tensor.name == name) return tensor;
+    }
+    throw std::runtime_error("missing tensor: " + name);
+}
+
+std::vector<uint8_t> read_bytes(const std::string& path, uint64_t offset,
+                                size_t size) {
+    std::ifstream input(path, std::ios::binary);
+    require(input.good(), "cannot open HNF: " + path);
+    input.seekg(static_cast<std::streamoff>(offset), std::ios::beg);
+    require(input.good(), "cannot seek inside HNF");
+    std::vector<uint8_t> result(size);
+    input.read(reinterpret_cast<char*>(result.data()),
+               static_cast<std::streamsize>(size));
+    require(input.gcount() == static_cast<std::streamsize>(size),
+            "short HNF tensor read");
+    return result;
+}
+
+namespace {
+
+float fp16(float value) {
+    return __half2float(__float2half(value));
+}
+
+float read_fp16(const std::vector<uint8_t>& bytes, size_t index) {
+    require((index + 1) * sizeof(half) <= bytes.size(), "FP16 read outside tensor");
+    half value{};
+    std::memcpy(&value, bytes.data() + index * sizeof(half), sizeof(value));
+    return __half2float(value);
+}
+
+float decode_hq51(const uint8_t* block, uint32_t index) {
+    half d_scale_h{}, d_min_h{}, min_base_h{};
+    std::memcpy(&d_scale_h, block, 2);
+    std::memcpy(&d_min_h, block + 2, 2);
+    std::memcpy(&min_base_h, block + 4, 2);
+    const uint32_t group = index / 8;
+    const uint32_t in_group = index % 8;
+    const uint8_t scale_packed = block[8 + group / 2];
+    const uint8_t minimum_packed = block[24 + group / 2];
+    const uint8_t q_scale = group % 2 == 0 ? scale_packed >> 4 : scale_packed & 15;
+    const uint8_t q_min = group % 2 == 0 ? minimum_packed >> 4 : minimum_packed & 15;
+    const float scale = __half2float(d_scale_h) * float(q_scale) / 15.0f;
+    const float minimum = __half2float(min_base_h) +
+                          __half2float(d_min_h) * float(q_min) / 15.0f;
+    const uint8_t* payload = block + 40 + group * 5;
+    const uint64_t packed = uint64_t(payload[0]) |
+                            (uint64_t(payload[1]) << 8) |
+                            (uint64_t(payload[2]) << 16) |
+                            (uint64_t(payload[3]) << 24) |
+                            (uint64_t(payload[4]) << 32);
+    const uint32_t q = uint32_t((packed >> (in_group * 5)) & 31);
+    return minimum + float(q) * scale / 31.0f;
+}
+
+float decode_hq41(const uint8_t* block, uint32_t index) {
+    half d_scale_h{}, d_min_h{}, min_base_h{};
+    std::memcpy(&d_scale_h, block, 2);
+    std::memcpy(&d_min_h, block + 2, 2);
+    std::memcpy(&min_base_h, block + 4, 2);
+    const uint32_t group = index / 8;
+    const uint32_t in_group = index % 8;
+    const uint8_t scale_packed = block[8 + group / 2];
+    const uint8_t minimum_packed = block[24 + group / 2];
+    const uint8_t q_scale = group % 2 == 0 ? scale_packed >> 4 : scale_packed & 15;
+    const uint8_t q_min = group % 2 == 0 ? minimum_packed >> 4 : minimum_packed & 15;
+    const float coefficient = __half2float(d_scale_h) * float(q_scale) /
+                              (15.0f * 15.0f);
+    const float minimum = __half2float(min_base_h) +
+                          __half2float(d_min_h) * float(q_min) / 15.0f;
+    const uint8_t packed = block[40 + group * 4 + in_group / 2];
+    const uint8_t q = in_group % 2 == 0 ? packed >> 4 : packed & 15;
+    return minimum + float(q) * coefficient;
+}
+
+std::vector<float> cpu_quantized_matmul(
+    const std::vector<float>& input,
+    const std::vector<uint8_t>& weights,
+    uint32_t output_width,
+    const std::string& dtype) {
+    const uint32_t input_width = static_cast<uint32_t>(input.size());
+    const size_t block_bytes = dtype == "hq51" ? 200 : 168;
+    const size_t blocks_per_row = (input_width + 255) / 256;
+    require(weights.size() == size_t(output_width) * blocks_per_row * block_bytes,
+            "CPU quantized matmul storage mismatch");
+    std::vector<float> output(output_width);
+    for (uint32_t n = 0; n < output_width; ++n) {
+        float sum = 0.0f;
+        const uint8_t* row = weights.data() + size_t(n) * blocks_per_row * block_bytes;
+        for (uint32_t k = 0; k < input_width; ++k) {
+            const uint8_t* block = row + size_t(k / 256) * block_bytes;
+            const float weight = dtype == "hq51"
+                ? decode_hq51(block, k % 256)
+                : decode_hq41(block, k % 256);
+            sum = std::fma(input[k], weight, sum);
+        }
+        output[n] = fp16(sum);
+    }
+    return output;
+}
+
+std::vector<float> cpu_rmsnorm(const std::vector<float>& input,
+                               const std::vector<uint8_t>* weight,
+                               float eps) {
+    float sum = 0.0f;
+    for (float value : input) sum += value * value;
+    const float inverse = 1.0f / std::sqrt(sum / float(input.size()) + eps);
+    std::vector<float> output(input.size());
+    for (size_t i = 0; i < input.size(); ++i) {
+        const float scale = weight ? read_fp16(*weight, i) : 1.0f;
+        output[i] = fp16(input[i] * inverse * scale);
+    }
+    return output;
+}
+
+std::vector<uint8_t> real_tensor_bytes(const helios::HnfLoader& loader,
+                                       const std::string& path,
+                                       const std::string& name) {
+    const auto& entry = tensor_named(loader, name);
+    return read_bytes(path, entry.offset, entry.size);
+}
+
+}  // namespace
+
+std::vector<float> cpu_real_mlp_ple_tail(
+    const helios::HnfLoader& loader,
+    const std::string& path,
+    uint32_t layer_index,
+    std::vector<float> hidden,
+    const std::vector<float>& ple_segment) {
+    const float eps = loader.config().rms_norm_eps();
+    const uint32_t hidden_size = loader.config().hidden_size();
+    const uint32_t intermediate =
+        loader.gemma4_config().layers.at(layer_index).intermediate_size;
+    const std::string prefix = "text.layer" + std::to_string(layer_index) + '.';
+    auto bytes = [&](const std::string& suffix) {
+        return real_tensor_bytes(loader, path, prefix + suffix);
+    };
+
+    const auto ln_mlp_in = bytes("ln_mlp_in.weight");
+    const auto normed_mlp = cpu_rmsnorm(hidden, &ln_mlp_in, eps);
+    const auto gate_weight = bytes("mlp.gate.weight");
+    const auto up_weight = bytes("mlp.up.weight");
+    std::vector<float> gate = cpu_quantized_matmul(
+        normed_mlp, gate_weight, intermediate, "hq41");
+    const std::vector<float> up = cpu_quantized_matmul(
+        normed_mlp, up_weight, intermediate, "hq41");
+    for (size_t i = 0; i < gate.size(); ++i) {
+        const float x = gate[i];
+        gate[i] = fp16(fp16(0.5f * x * (1.0f + std::tanh(
+            0.7978845608f * (x + 0.044715f * x * x * x)))) * up[i]);
+    }
+    const auto down_weight = bytes("mlp.down.weight");
+    std::vector<float> mlp = cpu_quantized_matmul(
+        gate, down_weight, hidden_size, "hq41");
+    const auto ln_mlp_post = bytes("ln_mlp_post.weight");
+    mlp = cpu_rmsnorm(mlp, &ln_mlp_post, eps);
+    for (size_t i = 0; i < hidden.size(); ++i) hidden[i] = fp16(hidden[i] + mlp[i]);
+
+    const auto ple_gate_weight = bytes("ple.input_gate.weight");
+    std::vector<float> ple_gate = cpu_quantized_matmul(
+        hidden, ple_gate_weight, 256, "hq51");
+    for (size_t i = 0; i < ple_gate.size(); ++i) {
+        const float x = ple_gate[i];
+        ple_gate[i] = fp16(fp16(0.5f * x * (1.0f + std::tanh(
+            0.7978845608f * (x + 0.044715f * x * x * x)))) * ple_segment[i]);
+    }
+    const auto ple_projection_weight = bytes("ple.projection.weight");
+    std::vector<float> ple_projection = cpu_quantized_matmul(
+        ple_gate, ple_projection_weight, hidden_size, "hq51");
+    const auto ln_ple_post = bytes("ln_ple_post.weight");
+    ple_projection = cpu_rmsnorm(ple_projection, &ln_ple_post, eps);
+    const auto scalar = bytes("layer_scalar");
+    for (size_t i = 0; i < hidden.size(); ++i) {
+        hidden[i] = fp16(fp16(hidden[i] + ple_projection[i]) * read_fp16(scalar, 0));
+    }
+    return hidden;
+}
+
+std::vector<float> cpu_real_layer_reference(
+    const helios::HnfLoader& loader,
+    const std::string& path,
+    uint32_t layer_index,
+    std::vector<float> hidden,
+    const std::vector<float>& ple_segment) {
+    const float eps = loader.config().rms_norm_eps();
+    const auto& layer_config = loader.gemma4_config().layers.at(layer_index);
+    const uint32_t hidden_size = loader.config().hidden_size();
+    const uint32_t heads = loader.config().num_attention_heads();
+    const uint32_t head_dim = layer_config.head_dim;
+    const std::string prefix = "text.layer" + std::to_string(layer_index) + '.';
+    auto bytes = [&](const std::string& suffix) {
+        return real_tensor_bytes(loader, path, prefix + suffix);
+    };
+
+    const auto ln_attn_in = bytes("ln_attn_in.weight");
+    const auto normed_attention = cpu_rmsnorm(hidden, &ln_attn_in, eps);
+    const auto v_weight = bytes("attn.v_proj.weight");
+    std::vector<float> value = cpu_quantized_matmul(
+        normed_attention, v_weight, head_dim, "hq51");
+    value = cpu_rmsnorm(value, nullptr, eps);
+
+    std::vector<float> attention_output(heads * head_dim);
+    for (uint32_t head = 0; head < heads; ++head) {
+        std::copy(value.begin(), value.end(),
+                  attention_output.begin() + size_t(head) * head_dim);
+    }
+    const auto o_weight = bytes("attn.o_proj.weight");
+    std::vector<float> attention_projection = cpu_quantized_matmul(
+        attention_output, o_weight, hidden_size, "hq51");
+    const auto ln_attn_post = bytes("ln_attn_post.weight");
+    attention_projection = cpu_rmsnorm(attention_projection, &ln_attn_post, eps);
+    for (size_t i = 0; i < hidden.size(); ++i) {
+        hidden[i] = fp16(hidden[i] + attention_projection[i]);
+    }
+
+    return cpu_real_mlp_ple_tail(
+        loader, path, layer_index, std::move(hidden), ple_segment);
+}
+
+namespace {
+
+helios::DTypeID dtype_id(const std::string& dtype) {
+    if (dtype == "fp16") return helios::dtype::FP16();
+    if (dtype == "hq41") return helios::dtype::HQ41();
+    if (dtype == "hq51") return helios::dtype::HQ51();
+    throw std::runtime_error("unsupported test dtype: " + dtype);
+}
+
+}  // namespace
+
+void upload_bytes(helios::Engine& engine, const std::string& name,
+                  const std::vector<uint32_t>& shape, helios::DTypeID dtype,
+                  const std::vector<uint8_t>& bytes) {
+    void* destination = engine.tensors().allocate_and_register(name, shape, dtype);
+    require(engine.tensors().at(name).size_bytes == bytes.size(),
+            "real tensor storage mismatch: " + name);
+    cuda_require(cudaMemcpy(destination, bytes.data(), bytes.size(),
+                            cudaMemcpyHostToDevice), "upload " + name);
+}
+
+void upload_tensor(helios::Engine& engine, const helios::HnfLoader& loader,
+                   const std::string& path, const std::string& name) {
+    const auto& entry = tensor_named(loader, name);
+    upload_bytes(engine, entry.name, entry.shape, dtype_id(entry.dtype),
+                 read_bytes(path, entry.offset, entry.size));
+}
+
+void execute_checked_fp16(helios::Engine& engine,
+                          const helios::CommandBuffer& commands,
+                          const std::string& label) {
+    for (size_t index = 0; index < commands.size(); ++index) {
+        const auto& command = commands[index];
+        engine.execute_command(command);
+        engine.sync();
+        const helios::TensorInfo* output = engine.tensors().get(command.output);
+        if (!output || output->dtype != helios::dtype::FP16()) continue;
+        std::vector<half> values(output->numel());
+        cuda_require(cudaMemcpy(values.data(), output->ptr,
+                                values.size() * sizeof(half), cudaMemcpyDeviceToHost),
+                     "inspect " + label + " command output");
+        for (half encoded : values) {
+            require(std::isfinite(__half2float(encoded)),
+                    label + " first produced a non-finite value at command " +
+                    std::to_string(index) + " (" + helios::op_name(command.op) +
+                    " -> " + command.output + ")");
+        }
+    }
+}
+
+}  // namespace gemma4_graph_test
