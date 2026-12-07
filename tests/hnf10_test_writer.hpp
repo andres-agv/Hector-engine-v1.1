@@ -31,7 +31,7 @@ inline std::vector<uint8_t> xxh3_128(const void* data, size_t length) {
     return out;
 }
 
-enum Kind : uint32_t { TEXT = 1, VISION = 2, TOKENIZER = 16, CONFIG = 17, TEMPLATE = 18 };
+enum Kind : uint32_t { TEXT = 1, VISION = 2, AUDIO = 3, TOKENIZER = 16, CONFIG = 17, TEMPLATE = 18 };
 
 struct Tensor {
     std::string name, dtype;

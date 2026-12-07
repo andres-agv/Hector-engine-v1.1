@@ -259,6 +259,60 @@ void test_tensor_values() {
     std::cout << "PASSED" << std::endl;
 }
 
+// Las propiedades de un componente de visión o de audio van a la configuración de ese bloque,
+// no a la del texto: así la visión del Gemma 4 12B puede traer su propio rms_norm_eps aunque el
+// texto ya lo tenga en la configuración binaria.
+std::string create_unified_hnf(const std::string& path, bool repeated_vision_key) {
+    hnf10_test::Component text{1, hnf10_test::TEXT, true, "texto", {
+        {"text.token_embedding.weight", "fp16", {4, 8}, fp16_bytes(32, 0x3C00)},
+    }, {}};
+    hnf10_test::Component vision{2, hnf10_test::VISION, false, "visión", {
+        {"vision.pos_embedding", "fp16", {2, 8}, fp16_bytes(16, 0x3C00)},
+    }, {}};
+    hnf10_test::Component audio{3, hnf10_test::AUDIO, false, "audio", {
+        {"embed_audio.embedding_projection.weight", "fp16", {8, 4}, fp16_bytes(32, 0x3C00)},
+    }, {}};
+    hnf10_test::Component config{4, hnf10_test::CONFIG, true, "configuración", {}, mock_config()};
+    std::vector<hnf10_test::RealProperty> properties = {
+        {2, "rms_norm_eps", 1e-6}, {2, "mm_posemb_size", 10},
+        {3, "rms_norm_eps", 1e-5}, {4, "final_logit_softcapping", 30},
+    };
+    if (repeated_vision_key) properties.push_back({2, "mm_posemb_size", 12});
+    try { hnf10_test::write(path, hnf10_test::build({text, vision, audio, config}, properties)); }
+    catch (const std::exception& e) { return e.what(); }
+    return "";
+}
+
+// assert no comprueba nada en Release (NDEBUG); esta sí.
+void expect(bool ok, int line = __builtin_LINE()) {
+    if (!ok) { std::cerr << "FAILED at test_hnf_loader.cpp:" << line << std::endl; std::exit(1); }
+}
+
+void test_component_properties() {
+    std::cout << "Test: Vision and audio properties go to their own block... ";
+    const std::string path = helios::platform::temp_path("test_unified.hnf");
+    expect(create_unified_hnf(path, false).empty());
+    HnfLoader loader;
+    expect(loader.load_metadata(path));
+    expect(loader.has_config_for_block(BLOCK_VISION) && loader.has_config_for_block(BLOCK_AUDIO));
+    const ModelConfig& vision = loader.config_for_block(BLOCK_VISION);
+    expect(vision.get<double>("mm_posemb_size", 0.0) == 10.0);  // el escritor de pruebas solo guarda reales
+    expect(vision.get<double>("rms_norm_eps", 0.0) == 1e-6);
+    expect(loader.config_for_block(BLOCK_AUDIO).get<double>("rms_norm_eps", 0.0) == 1e-5);
+    expect(!loader.config().has("mm_posemb_size"));
+    expect(loader.config().get<double>("final_logit_softcapping", 0.0) == 30.0);
+    expect(!loader.config_for_block(BLOCK_TEXT_MODEL).has("mm_posemb_size"));
+    expect(loader.tensors_for_block(BLOCK_VISION).size() == 1);
+    expect(loader.tensors_for_block(BLOCK_AUDIO).size() == 1);
+
+    expect(create_unified_hnf(path, true).empty());
+    HnfLoader repeated;
+    expect(!repeated.load_metadata(path));
+    expect(repeated.last_error().find("mm_posemb_size") != std::string::npos);
+    std::remove(path.c_str());
+    std::cout << "PASSED" << std::endl;
+}
+
 void test_print_info() {
     std::cout << "Test: Print info..." << std::endl;
     
@@ -331,6 +385,7 @@ int main() {
     test_tensor_loading();
     test_tensor_values();
     test_model_capabilities();
+    test_component_properties();
     test_print_info();
     
     // Cleanup

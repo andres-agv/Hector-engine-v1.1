@@ -101,11 +101,13 @@ bool HnfLoader::open_hnf10(std::ifstream& f) {
     for (uint32_t i = 0; i < HNF_BLOCK_COUNT; ++i) { blocks_[i] = BlockEntry{i, i, 0, 0, 0}; block_vram_[i] = 0; block_working_[i] = 0; block_weight_[i] = 0; }
     const hnf10::Component* text = nullptr;
     std::map<uint32_t, std::string> block_of;   // id de componente -> nombre de bloque de sus tensores
+    std::map<uint32_t, BlockID> settings_of;    // id de componente -> bloque cuya configuración ajustan sus propiedades
     for (const auto& c : contents.components) {
         uint32_t block = HNF_BLOCK_COUNT;
         switch (c.kind) {
             case hnf10::TEXT: block = BLOCK_TEXT_MODEL; text = &c; block_of[c.id] = "text_model"; break;
-            case hnf10::VISION: block = BLOCK_VISION; block_of[c.id] = "vision"; break;
+            case hnf10::VISION: block = BLOCK_VISION; block_of[c.id] = "vision"; settings_of[c.id] = BLOCK_VISION; break;
+            case hnf10::AUDIO: block = BLOCK_AUDIO; block_of[c.id] = "audio"; settings_of[c.id] = BLOCK_AUDIO; break;
             case hnf10::DIFFUSION: block = BLOCK_DIFFUSION; block_of[c.id] = "diffusion"; break;
             case hnf10::AUTOENCODER: block = BLOCK_AUTOENCODER; block_of[c.id] = "autoencoder"; break;
             case hnf10::TOKENIZER: block = BLOCK_TOKENIZER; break;
@@ -144,7 +146,8 @@ bool HnfLoader::open_hnf10(std::ifstream& f) {
         tensors_.push_back(std::move(entry));
     }
     if (!read_execution_hints(f)) return false;
-    // Propiedades de la configuración: solo campos que el binario no trae (una autoridad).
+    // Propiedades: las de un componente de visión o audio ajustan la configuración de ese bloque;
+    // las demás, la del texto. Solo campos que el binario no trae para ese bloque (una autoridad).
     for (const auto& p : contents.properties) {
         ConfigValue value;
         switch (p.type) {
@@ -153,6 +156,13 @@ bool HnfLoader::open_hnf10(std::ifstream& f) {
             case 3: value = p.real; break;
             case 4: value = p.text; break;
             default: continue;
+        }
+        const auto own = settings_of.find(p.component);
+        if (own != settings_of.end()) {
+            ModelConfig& target = block_configs_[own->second];
+            if (target.has(p.key)) { last_error_ = "HNFv10: " + p.key + " está dos veces en la configuración de " + block_name(own->second); return false; }
+            target.set(p.key, value);
+            continue;
         }
         if (config_.has(p.key)) { last_error_ = "HNFv10: " + p.key + " está a la vez en la configuración binaria y en propiedades"; return false; }
         config_.set(p.key, value);
