@@ -296,8 +296,9 @@ std::shared_ptr<Model> Model::load(const Config& config, std::string* error) {
             return nullptr;
         }
         s.is_gemma4 = s.loader.has_gemma4_config();
-        // Las marcas del chat vienen del HNF; las que no trae, las de su familia.
-        if (s.is_gemma4) s.chat = Model::Impl::gemma4_chat_marks();
+        // Las marcas del chat vienen del HNF. Las que un Qwen no trae son las de Qwen3.5
+        // (los convertidos antes de las marcas); un Gemma tiene que traerlas.
+        if (s.is_gemma4) s.chat = Model::Impl::chat_from_hnf_only();
         {
             const auto mark = [&](const char* key, std::string& value) {
                 value = s.model_config.get<std::string>(key, value);
@@ -313,6 +314,11 @@ std::shared_ptr<Model> Model::load(const Config& config, std::string* error) {
             mark("chat_system_no_thinking", s.chat.system_no_thinking);
             mark("chat_image", s.chat.image);
             mark("chat_audio", s.chat.audio);
+        }
+        if (s.chat.turn_open.empty() || s.chat.turn_close.empty() || s.chat.assistant_role.empty()) {
+            *error = "el HNF no trae las marcas del chat (chat_turn_open, chat_turn_close, "
+                     "chat_assistant_role): hay que convertirlo de nuevo";
+            return nullptr;
         }
 
         auto ts = s.tokenizer->token_to_id(s.chat.turn_open);

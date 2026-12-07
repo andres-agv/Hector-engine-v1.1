@@ -270,8 +270,9 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
   de esfuerzo del Qwen4; tabla en `docs/HNFV10.md` del conversor) tras comprobar que
   la plantilla las escribe, y `encode` las lee, con las de la familia Qwen3.5 si el
   HNF no las trae (el 3.6 y los demás ya convertidos siguen igual). Desde el
-  2026-12-07 Gemma lee las mismas propiedades, con las suyas si no las trae
-  (`gemma4_chat_marks`), y hay tres más: `chat_assistant_role` (`assistant`/`model`),
+  2026-12-07 Gemma lee las mismas propiedades, sin respaldo: un Gemma sin
+  `chat_turn_open`, `chat_turn_close` y `chat_assistant_role` no carga (los Gemma
+  anteriores se reconvierten), y hay tres más: `chat_assistant_role` (`assistant`/`model`),
   `chat_image` y `chat_audio` (lo que el prompt lleva en el sitio de cada adjunto; sin
   ellas el turno sin preformatear de Qwen con imagen fallaba). `ready.chat` las anuncia.
   Pendiente en el conversor: que Gemma las escriba y que todas escriban las tres nuevas.
