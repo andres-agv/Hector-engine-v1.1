@@ -749,6 +749,11 @@ if(Python3_Interpreter_FOUND)
              "-DPRE=${CMAKE_CURRENT_SOURCE_DIR}/tests/test_runtime_cancellation.py;$<TARGET_FILE:helios_runtime>"
              "-DMODEL=${HELIOS_TEST_GEMMA4_HNF}" -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_with_model.cmake)
     set_tests_properties(RuntimeCancellationTest PROPERTIES SKIP_REGULAR_EXPRESSION "SALTADA:" TIMEOUT 900)
+    # La misma prueba con ChatML y atención lineal (Qwen 3.5).
+    add_test(NAME RuntimeCancellationQwenTest COMMAND ${CMAKE_COMMAND} -DEXE=${Python3_EXECUTABLE}
+             "-DPRE=${CMAKE_CURRENT_SOURCE_DIR}/tests/test_runtime_cancellation.py;$<TARGET_FILE:helios_runtime>"
+             "-DMODEL=${HELIOS_TEST_QWEN35_HNF}" -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_with_model.cmake)
+    set_tests_properties(RuntimeCancellationQwenTest PROPERTIES SKIP_REGULAR_EXPRESSION "SALTADA:" TIMEOUT 900)
     # Expertos en la reserva de RAM con el 26B: mismo texto intercambiando antes de cada capa y después.
     add_test(NAME RuntimeReservaTest COMMAND ${CMAKE_COMMAND} -DEXE=${Python3_EXECUTABLE}
              "-DPRE=${CMAKE_CURRENT_SOURCE_DIR}/tests/test_runtime_reserva.py;$<TARGET_FILE:helios_runtime>"

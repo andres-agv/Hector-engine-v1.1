@@ -36,7 +36,7 @@ ctest --test-dir build --output-on-failure -j 1
 ```
 
 - Resultado esperado en este equipo (Windows, 2026-12-07, con el E4B y el Qwen3.5 9B
-  configurados): 62 pruebas, 57 pasan y 5 se saltan por falta de modelo
+  configurados): 63 pruebas, 58 pasan y 5 se saltan por falta de modelo
   (`Gemma4VisionRunner26BTest`, `AttentionSplitModelTest`, `Flux2PipelineTest`,
   `QImage21PipelineTest`, `RuntimeImageTest`). `Gemma4GraphModelTest` (capas reales
   contra la CPU) y `RuntimeCancellationTest` (el protocolo, con Python 3) piden

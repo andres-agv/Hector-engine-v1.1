@@ -58,10 +58,15 @@ def main():
 
     gen = {"temperature": 0, "max_visible_tokens": 16, "max_thinking_tokens": 0,
            "preformatted": True, "reuse_prefix": True, "close_turn": False,
-           "stop_tokens": ["<turn|>"], "prefill_progress": True}
+           "prefill_progress": True}
+    # The chat marks come from the template the model announces: Gemma 4 or ChatML (Qwen).
+    chat = {}
 
     def prompt(body):
-        return "<bos><|turn>user\n" + body + "<turn|>\n<|turn>model\n"
+        return chat["bos"] + chat["user"] + body + chat["end"] + chat["model"]
+
+    def follow_up(text, answer, body):
+        return text + answer + chat["end"] + chat["user"] + body + chat["end"] + chat["model"]
 
     def turn(rid, body):
         send({"type": "turn", "request_id": rid,
@@ -100,6 +105,18 @@ def main():
         else:
             missing, _ = until("error", "template")
             check(missing["code"] == "no_chat_template", "missing template not reported")
+        source = template["chat_template"] if announced else ""
+        chat["bos"] = ready["model"]["bos_token"] or ""
+        if "<|im_start|>" in source:
+            chat.update(user="<|im_start|>user\n", end="<|im_end|>\n", model="<|im_start|>assistant\n",
+                        stop="<|im_end|>", image="<|vision_start|><|image_pad|><|vision_end|>")
+            if thinking and thinking.get("open"):
+                # Thinking off, as the template writes it: an empty reasoning block.
+                chat["model"] += thinking["open"] + "\n\n" + thinking["close"] + "\n\n"
+        else:
+            chat.update(user="<|turn>user\n", end="<turn|>\n", model="<|turn>model\n",
+                        stop="<turn|>", image="<|image|>")
+        gen["stop_tokens"] = [chat["stop"]]
         # Wrong targets must not cancel an unrelated active turn. After an
         # explicit rejection, another progress event proves work continued.
         body = "El servidor registra eventos de red, memoria, disco y conexiones activas.\n" * 384
@@ -135,7 +152,11 @@ def main():
         turn("repeat", short)
         repeated, _ = until("completed", "repeat")
         check(repeated["visible_text"] == first["visible_text"], "repeat changed output")
-        check(repeated["usage"]["prefill_tokens"] == 1 and repeated["usage"]["prefill_reused"] > 0,
+        # Attention-only models rewind to the last prompt token; linear-attention ones
+        # (Qwen) to the snapshot taken before the last stretch of the turn.
+        usage = repeated["usage"]
+        check(usage["prefill_reused"] > 0 and 1 <= usage["prefill_tokens"] <= 8 and
+              usage["prefill_tokens"] + usage["prefill_reused"] == first["usage"]["prefill_tokens"],
               "runtime did not honor preformatted/reuse_prefix")
         gen["stop_tokens"] = ["<|not_a_real_stop_token_for_this_test|>"]
         turn("invalid-stop", short)
@@ -146,7 +167,7 @@ def main():
         # An image already processed stays in the KV: a later turn resends the whole
         # prompt with its marker and no attachment, and nothing is processed again.
         if ready["model"]["multimodal"]:
-            gen["stop_tokens"] = ["<turn|>"]
+            gen["stop_tokens"] = [chat["stop"]]
             send({"type": "reset", "request_id": "before-image"})
             until("result", "before-image")
 
@@ -163,22 +184,23 @@ def main():
                 send({"type": "turn", "request_id": rid, "attachment_ids": attachments,
                       "messages": [{"role": "user", "content": text}], "generation": gen})
 
-            question = "<bos><|turn>user\n<|image|>¿De qué color es esta imagen? Una sola palabra.<turn|>\n<|turn>model\n"
+            question = prompt(chat["image"] + "¿De qué color es esta imagen? Una sola palabra.")
             image("red", (255, 0, 0))
             image_turn("see", question, ["red"])
             seen, _ = until("completed", "see")
             check("roj" in seen["visible_text"].lower(), "the model did not see the image")
             with_image = seen["model_state"]["cache_position"]
-            check(with_image > 200, "the image did not take its place in the KV")
+            # A 224 px image is 256 vectors in Gemma 4 and 49 in Qwen; the text alone is ~25 tokens.
+            check(with_image > 64, "the image did not take its place in the KV")
 
-            follow = question + seen["visible_text"] + "<turn|>\n<|turn>user\nDilo otra vez, en mayúsculas.<turn|>\n<|turn>model\n"
+            follow = follow_up(question, seen["visible_text"], "Dilo otra vez, en mayúsculas.")
             image_turn("again", follow, [])
             again, _ = until("completed", "again")
             check(again["usage"]["prefill_reused"] >= with_image - 2, "the image was processed again")
             check("ROJ" in again["visible_text"], "the follow-up lost the image")
 
             # A second image: only the new one is processed.
-            third = follow + again["visible_text"] + "<turn|>\n<|turn>user\n<|image|>¿Y esta otra? Una sola palabra.<turn|>\n<|turn>model\n"
+            third = follow_up(follow, again["visible_text"], chat["image"] + "¿Y esta otra? Una sola palabra.")
             image("blue", (0, 0, 255))
             image_turn("second", third, ["blue"])
             second, _ = until("completed", "second")
