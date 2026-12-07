@@ -35,14 +35,15 @@ cmake --build build
 ctest --test-dir build --output-on-failure -j 1
 ```
 
-- Resultado esperado en este equipo: 50 pruebas, 47 pasan y 3 se saltan por falta
-  de modelo (`Gemma4VisionRunner26BTest`, `AttentionSplitModelTest`,
-  `Qwen35SessionTest`). Sin `HELIOS_TEST_GEMMA4_HNF` se saltan seis más. Esa cuenta
-  es de antes de FLUX.2, que añadió `Flux2KernelsTest` y `Flux2PipelineTest` (esta
-  pide `HELIOS_TEST_FLUX2_HNF`), y de Qwen-Image (`QImage21PipelineTest`, con
-  `HELIOS_TEST_QIMAGE21_HNF`), `PngWriteTest` y `RuntimeImageTest` (Python 3, también con
-  `HELIOS_TEST_QIMAGE21_HNF`): en Linux son 56, 54 pasan y 2 se saltan (2026-12-06). Sin repasar
-  aún en Windows.
+- Resultado esperado en este equipo (Windows, 2026-12-07, con el E4B y el Qwen3.5 9B
+  configurados): 59 pruebas, 54 pasan y 5 se saltan por falta de modelo
+  (`Gemma4VisionRunner26BTest`, `AttentionSplitModelTest`, `Flux2PipelineTest`,
+  `QImage21PipelineTest`, `RuntimeImageTest`). `Gemma4GraphModelTest` (capas reales
+  contra la CPU) y `RuntimeCancellationTest` (el protocolo, con Python 3) piden
+  `HELIOS_TEST_GEMMA4_HNF`; antes no estaban en CTest y se habían quedado atrás sin
+  que se notara (la primera esperaba los formatos del E4B antiguo; la segunda leía
+  la tubería en cp1252 en Windows). En Linux eran 56, 54 pasan y 2 se saltan
+  (2026-12-06), antes de esas dos y de `FileSizeTest`.
 - Las pruebas con pesos reales cargan un modelo en la GPU: para antes cualquier
   `helios_server` que esté corriendo (con 8 GB no caben dos).
 - Una prueba que no está en CTest se queda atrás sin que nadie lo note: las que

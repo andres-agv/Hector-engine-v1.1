@@ -27,6 +27,8 @@ std::vector<float> cpu_real_layer_reference(
     std::vector<float> hidden,
     const std::vector<float>& ple_segment);
 
+helios::DTypeID dtype_id(const std::string& dtype);
+
 void upload_bytes(helios::Engine& engine, const std::string& name,
                   const std::vector<uint32_t>& shape, helios::DTypeID dtype,
                   const std::vector<uint8_t>& bytes);

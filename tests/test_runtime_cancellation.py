@@ -19,6 +19,10 @@ def main():
     proc = subprocess.Popen(
         [sys.argv[1], "--model", sys.argv[2], "--ctx", "16384", "--temp", "0"],
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1,
+        # The protocol is UTF-8. Without this, Windows reads and writes the pipe in
+        # the console code page (cp1252) and the template no longer measures what
+        # ready announced.
+        encoding="utf-8",
     )
     events = queue.Queue()
 
@@ -36,7 +40,7 @@ def main():
         event = events.get(timeout=timeout)
         if isinstance(event, Exception):
             raise event
-        print(json.dumps(event, ensure_ascii=False), flush=True)
+        print(json.dumps(event), flush=True)  # ASCII: any console can show it
         return event
 
     def send(value):

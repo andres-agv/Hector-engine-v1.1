@@ -724,6 +724,9 @@ endfunction()
 helios_model_test(InferenceSessionGemma4Test test_inference_session_gemma4 "${HELIOS_TEST_GEMMA4_HNF}" --long-ring)
 helios_model_test(InferenceCancellationTest test_inference_cancellation "${HELIOS_TEST_GEMMA4_HNF}")
 helios_model_test(AttentionPrefillModelTest test_attention_prefill_model "${HELIOS_TEST_GEMMA4_HNF}")
+# Las capas reales del E4B contra la referencia de CPU (sin modelo, Gemma4GraphTest
+# solo prueba las sintéticas: así esta parte se quedó atrás sin que nadie lo viera).
+helios_model_test(Gemma4GraphModelTest test_gemma4_graph "${HELIOS_TEST_GEMMA4_HNF}")
 helios_model_test(AttentionSplitModelTest test_attention_split_model "${HELIOS_TEST_GEMMA4_16H_HNF}")
 helios_model_test(Qwen35SessionTest test_qwen35_session "${HELIOS_TEST_QWEN35_HNF}")
 helios_model_test(SessionIsolationTest sesiones_test "${HELIOS_TEST_GEMMA4_HNF}")
@@ -737,6 +740,11 @@ if(Python3_Interpreter_FOUND)
              "-DPRE=${CMAKE_CURRENT_SOURCE_DIR}/tests/test_runtime_image.py;$<TARGET_FILE:helios_runtime>"
              "-DMODEL=${HELIOS_TEST_QIMAGE21_HNF}" -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_with_model.cmake)
     set_tests_properties(RuntimeImageTest PROPERTIES SKIP_REGULAR_EXPRESSION "SALTADA:" TIMEOUT 900)
+    # El protocolo de texto con el E4B: cancelar, progreso, orden, reaprovechar e imágenes en el KV.
+    add_test(NAME RuntimeCancellationTest COMMAND ${CMAKE_COMMAND} -DEXE=${Python3_EXECUTABLE}
+             "-DPRE=${CMAKE_CURRENT_SOURCE_DIR}/tests/test_runtime_cancellation.py;$<TARGET_FILE:helios_runtime>"
+             "-DMODEL=${HELIOS_TEST_GEMMA4_HNF}" -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_with_model.cmake)
+    set_tests_properties(RuntimeCancellationTest PROPERTIES SKIP_REGULAR_EXPRESSION "SALTADA:" TIMEOUT 900)
 endif()
 
 # ============================================================================

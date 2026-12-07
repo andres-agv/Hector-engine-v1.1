@@ -1,7 +1,27 @@
-// La primera capa local real de Gemma 4 (y la cola ancha de la capa 15) contra la CPU.
+// Capas reales de Gemma 4 contra la CPU: las locales hasta la primera global y la cola
+// MLP/PLE de la primera capa con el MLP ancho (las capas salen del GM4X del modelo).
 #include "referencia_cpu.hpp"
 
 namespace gemma4_graph_test {
+
+namespace {
+
+// La capa lee su trozo del PLE directamente del PLE empaquetado (sin copiarlo
+// a un tensor aparte): su gelu_mul tiene que leer _s.g4.ple con su índice.
+void require_ple_slice(const helios::CommandBuffer& commands, uint32_t layer,
+                       uint32_t layers, const std::string& label) {
+    // El MLP tiene otro gelu_mul: se busca el que lee el PLE.
+    for (const auto& command : commands.commands()) {
+        if (command.op != helios::op::GELU_MUL_ROUNDED() || command.input(1) != "_s.g4.ple") continue;
+        require(command.get<uint32_t>("layer", ~0u) == layer &&
+                    command.get<uint32_t>("layers", 0) == layers,
+                label + " graph consumed the wrong PLE segment");
+        return;
+    }
+    require(false, label + " graph does not read the packed PLE");
+}
+
+}  // namespace
 
 void test_real_first_local_layer(helios::Engine& engine,
                                  const std::string& path) {
@@ -14,15 +34,30 @@ void test_real_first_local_layer(helios::Engine& engine,
     const auto& gemma = loader.gemma4_config();
     const uint32_t hidden = config.hidden_size();
     const uint32_t ple_width = config.num_hidden_layers() * gemma.ple_hidden_size;
+    // Las capas que se prueban salen del GM4X del modelo, no de un E4B concreto:
+    // la cadena llega hasta la primera capa global (otro head_dim) y la cola
+    // ancha es la primera capa con un MLP más ancho que la capa 0.
+    uint32_t global_layer = 0;
+    uint32_t wide_layer = 0;
+    for (uint32_t i = 1; i < gemma.layers.size(); ++i) {
+        if (!global_layer && gemma.layers[i].head_dim != gemma.layers[0].head_dim) global_layer = i;
+        if (!wide_layer && gemma.layers[i].intermediate_size > gemma.layers[0].intermediate_size)
+            wide_layer = i;
+    }
+    require(global_layer >= 2 && global_layer <= 8,
+            "real graph test expects a global layer among layers 2-8");
+    const uint32_t wide_intermediate = gemma.layers[wide_layer].intermediate_size;
 
     const auto& main = tensor_named(loader, "text.token_embedding.weight");
     const auto& ple = tensor_named(loader, "text.ple.token_embedding.weight");
-    const size_t main_row_bytes = size_t(hidden) * sizeof(half);
-    const size_t ple_row_bytes = size_t(ple_width / 256) * 200;
-    upload_bytes(engine, main.name, {1, hidden}, helios::dtype::FP16(),
+    // Solo la fila del token: el tamaño de una fila sale del tensor entero, así
+    // vale para cualquier formato de los embeddings.
+    const size_t main_row_bytes = main.size / main.shape.at(0);
+    const size_t ple_row_bytes = ple.size / ple.shape.at(0);
+    upload_bytes(engine, main.name, {1, hidden}, dtype_id(main.dtype),
                  read_bytes(path, main.offset + uint64_t(token_id) * main_row_bytes,
                             main_row_bytes));
-    upload_bytes(engine, ple.name, {1, ple_width}, helios::dtype::HQ51(),
+    upload_bytes(engine, ple.name, {1, ple_width}, dtype_id(ple.dtype),
                  read_bytes(path, ple.offset + uint64_t(token_id) * ple_row_bytes,
                             ple_row_bytes));
     upload_tensor(engine, loader, path, "text.ple.model_projection.weight");
@@ -36,8 +71,10 @@ void test_real_first_local_layer(helios::Engine& engine,
         "ln_mlp_post.weight", "ln_ple_post.weight", "ple.input_gate.weight",
         "ple.projection.weight", "layer_scalar"
     };
-    for (uint32_t layer = 0; layer <= 4; ++layer) {
+    for (uint32_t layer = 0; layer <= global_layer; ++layer) {
         for (const std::string& suffix : layer_weights) {
+            // Las capas k_eq_v sacan V de k_proj y no traen v_proj.
+            if (suffix == "attn.v_proj.weight" && gemma.layers[layer].k_eq_v()) continue;
             upload_tensor(engine, loader, path,
                           "text.layer" + std::to_string(layer) + '.' + suffix);
         }
@@ -48,7 +85,9 @@ void test_real_first_local_layer(helios::Engine& engine,
         "ple.input_gate.weight", "ple.projection.weight", "layer_scalar"
     };
     for (const std::string& suffix : tail_weights) {
-        upload_tensor(engine, loader, path, "text.layer15." + suffix);
+        if (wide_layer == 0) break;
+        upload_tensor(engine, loader, path,
+                      "text.layer" + std::to_string(wide_layer) + '.' + suffix);
     }
 
     helios::ArchDescriptor arch;
@@ -141,17 +180,11 @@ void test_real_first_local_layer(helios::Engine& engine,
         maximum_error = std::max(maximum_error, absolute);
         require(absolute <= 0.20f + 0.04f * std::fabs(cpu_output[i]),
                 "real Gemma 4 layer 0 differs from CPU reference at element " +
-                std::to_string(i));
+                std::to_string(i) + " (GPU " + std::to_string(actual) +
+                ", CPU " + std::to_string(cpu_output[i]) + ")");
     }
 
-    std::vector<half> selected_segment(gemma.ple_hidden_size);
-    cuda_require(cudaMemcpy(selected_segment.data(),
-                            engine.tensors().at("_s.g4.ple_segment").ptr,
-                            selected_segment.size() * sizeof(half), cudaMemcpyDeviceToHost),
-                 "copy selected layer-0 PLE");
-    require(std::memcmp(packed_ple.data(), selected_segment.data(),
-                        selected_segment.size() * sizeof(half)) == 0,
-            "real layer graph consumed the wrong PLE segment");
+    require_ple_slice(layer_commands, 0, config.num_hidden_layers(), "real layer 0");
     std::cout << "PASS: real compact token 42 through Gemma 4 layer 0"
               << " (mean=" << mean << ", max_abs=" << maximum
               << ", max_cpu_error=" << maximum_error << ")" << std::endl;
@@ -178,24 +211,17 @@ void test_real_first_local_layer(helios::Engine& engine,
                 "real Gemma 4 layer 1 differs from CPU reference at element " +
                 std::to_string(i));
     }
-    cuda_require(cudaMemcpy(selected_segment.data(),
-                            engine.tensors().at("_s.g4.ple_segment").ptr,
-                            selected_segment.size() * sizeof(half), cudaMemcpyDeviceToHost),
-                 "copy selected layer-1 PLE");
-    require(std::memcmp(packed_ple.data() + gemma.ple_hidden_size,
-                        selected_segment.data(),
-                        selected_segment.size() * sizeof(half)) == 0,
-            "second layer graph consumed the wrong PLE segment");
+    require_ple_slice(layer1_commands, 1, config.num_hidden_layers(), "real layer 1");
     std::cout << "PASS: real compact token 42 through Gemma 4 layer 1"
               << " (max_abs=" << maximum1
               << ", max_cpu_error=" << maximum_error1 << ")" << std::endl;
 
     std::vector<float> cpu_chain = cpu_output1;
-    for (uint32_t layer_index = 2; layer_index <= 4; ++layer_index) {
+    for (uint32_t layer_index = 2; layer_index <= global_layer; ++layer_index) {
         const auto commands = builder.build_gemma4_single_layer(
             engine, config, gemma, arch, layer_index, 1, 1, 0);
         const auto& attention = command_with_op(commands, helios::op::ATTENTION());
-        const uint32_t expected_head_dim = layer_index == 4 ? 512 : 256;
+        const uint32_t expected_head_dim = gemma.layers[layer_index].head_dim;
         require(attention.get<uint32_t>("head_dim", 0) == expected_head_dim,
                 "real layer uses the wrong GM4X head_dim");
         execute_checked_fp16(
@@ -224,17 +250,24 @@ void test_real_first_local_layer(helios::Engine& engine,
                   << ", max_cpu_error=" << maximum_error_chain << ")" << std::endl;
     }
 
-    require(engine.tensors().at("_s.g4.layer15.gate").shape.back() == 12288,
-            "real layer 15 must expose double-wide MLP scratch");
+    if (wide_layer == 0) {
+        // El E4B compacto de ahora tiene todas las capas con el mismo MLP.
+        std::cout << "SKIP: this model has no double-wide MLP layer" << std::endl;
+        builder.free_scratch(engine);
+        return;
+    }
+    const std::string wide_gate = "_s.g4.layer" + std::to_string(wide_layer) + ".gate";
+    require(engine.tensors().at(wide_gate).shape.back() == wide_intermediate,
+            "real layer " + std::to_string(wide_layer) + " must expose double-wide MLP scratch");
     const auto wide_tail = builder.build_gemma4_mlp_ple_tail(
-        engine, config, gemma, arch, 15, 1, 1);
-    execute_checked_fp16(engine, wide_tail, "real double-wide layer 15 tail");
+        engine, config, gemma, arch, wide_layer, 1, 1);
+    execute_checked_fp16(engine, wide_tail, "real double-wide MLP/PLE tail");
     std::vector<half> wide_gpu(hidden);
     cuda_require(cudaMemcpy(wide_gpu.data(), engine.tensors().at("_s.hidden").ptr,
                             wide_gpu.size() * sizeof(half), cudaMemcpyDeviceToHost),
                  "copy double-wide MLP/PLE output");
     const auto wide_cpu = cpu_real_mlp_ple_tail(
-        loader, path, 15, cpu_chain, cpu_segment(15));
+        loader, path, wide_layer, cpu_chain, cpu_segment(wide_layer));
     float maximum_wide_error = 0.0f;
     for (size_t i = 0; i < wide_gpu.size(); ++i) {
         const float actual = __half2float(wide_gpu[i]);
@@ -245,8 +278,8 @@ void test_real_first_local_layer(helios::Engine& engine,
                 "double-wide Gemma 4 MLP/PLE differs from CPU reference at element " +
                 std::to_string(i));
     }
-    std::cout << "PASS: real layer 15 double-wide MLP/PLE tail"
-              << " (intermediate=12288, max_cpu_error="
+    std::cout << "PASS: real layer " << wide_layer << " double-wide MLP/PLE tail"
+              << " (intermediate=" << wide_intermediate << ", max_cpu_error="
               << maximum_wide_error << ")" << std::endl;
     builder.free_scratch(engine);
 }

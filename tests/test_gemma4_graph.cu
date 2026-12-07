@@ -15,6 +15,13 @@ int main(int argc, char** argv) {
     test_heterogeneous_graph_contract(engine);
     test_fused_projection_contract(engine);
     require(argc <= 2, "Usage: test_gemma4_graph [compact-gemma4.hnf]");
-    if (argc == 2) test_real_first_local_layer(engine, argv[1]);
+    if (argc == 2) {
+        try {
+            test_real_first_local_layer(engine, argv[1]);
+        } catch (const std::exception& error) {
+            std::cerr << "FAIL: excepción: " << error.what() << std::endl;
+            return 1;
+        }
+    }
     return 0;
 }
