@@ -730,6 +730,7 @@ helios_model_test(AttentionPrefillModelTest test_attention_prefill_model "${HELI
 # Las capas reales del E4B contra la referencia de CPU (sin modelo, Gemma4GraphTest
 # solo prueba las sintéticas: así esta parte se quedó atrás sin que nadie lo viera).
 helios_model_test(Gemma4GraphModelTest test_gemma4_graph "${HELIOS_TEST_GEMMA4_HNF}")
+helios_model_test(Gemma4TokenizerModelTest test_gemma4_tokenizer "${HELIOS_TEST_GEMMA4_HNF}")
 helios_model_test(AttentionSplitModelTest test_attention_split_model "${HELIOS_TEST_GEMMA4_16H_HNF}")
 helios_model_test(Qwen35SessionTest test_qwen35_session "${HELIOS_TEST_QWEN35_HNF}")
 helios_model_test(SessionIsolationTest sesiones_test "${HELIOS_TEST_GEMMA4_HNF}")

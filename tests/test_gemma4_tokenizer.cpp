@@ -1,6 +1,7 @@
 #include "hnf_loader.hpp"
 #include "htf_tokenizer.hpp"
 
+#include <algorithm>
 #include <cstdlib>
 #include <iostream>
 #include <string>
@@ -21,6 +22,30 @@ void check_case(const helios::HTFTokenizer& tokenizer,
     const auto actual = tokenizer.encode(text, false, false);
     require(actual == expected, "token IDs differ for: " + text);
     require(tokenizer.decode(actual) == text, "round-trip differs for: " + text);
+}
+
+// A conversation re-sent turn after turn, as the runtime does: the cached
+// pieces must give exactly the ids of a cold encode.
+void check_segment_cache(const helios::HTFTokenizer& tokenizer) {
+    std::string message;
+    for (int i = 0; i < 400; ++i)
+        message += "Frase " + std::to_string(i) + ": la caché del tokenizador, ¿da los mismos ids? ";
+    std::string prompt = "<bos>";
+    for (int turn = 0; turn < 3; ++turn)
+        prompt += "<|turn>user\n" + message + std::to_string(turn) + "<turn|>\n<|turn>model\nVale.<turn|>\n";
+
+    tokenizer.set_segment_cache(false);
+    const auto cold = tokenizer.encode(prompt, false, false);
+    tokenizer.set_segment_cache(true);
+    const size_t hits = tokenizer.segment_cache_hits();
+    const auto first = tokenizer.encode(prompt, false, false);
+    const auto again = tokenizer.encode(prompt + "<|turn>user\nOtra.<turn|>\n", false, false);
+    require(first == cold, "segment cache changed the ids of a cold encode");
+    require(again.size() > cold.size() &&
+                std::equal(cold.begin(), cold.end(), again.begin()),
+            "cached prefix differs from the cold encode");
+    require(tokenizer.segment_cache_hits() >= hits + 3, "long pieces were not reused");
+    require(tokenizer.decode(cold).find(message) != std::string::npos, "round-trip lost the message");
 }
 
 }  // namespace
@@ -79,6 +104,8 @@ int main(int argc, char** argv) {
             "explicit BOS does not match upstream post-processor");
     require(tokenizer->encode("", false, true) == std::vector<int32_t>({1}),
             "EOS insertion failed");
+
+    check_segment_cache(*tokenizer);
 
     std::cout << "Gemma 4 HTF3 tokenizer: all reference vectors passed\n";
     return 0;

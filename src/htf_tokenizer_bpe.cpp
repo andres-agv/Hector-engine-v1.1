@@ -5,6 +5,7 @@
 #include "htf_tokenizer.hpp"
 #include "htf_pretokenizer.hpp"
 #include <cstdio>
+#include <mutex>
 #include <string>
 #include <utility>
 #include <vector>
@@ -156,13 +157,22 @@ std::vector<int32_t> HTFTokenizer::encode_bpe(const std::string& text) const {
 
     // Added tokens are isolated before normalization/BPE.  This is essential
     // for Gemma 4 control markers such as <|turn> and <channel|>.
+    // Each token's next occurrence is searched again only once pos passes it:
+    // there is none in [old pos, found), so it is still the first from pos.
+    std::vector<size_t> next_found(added_tokens_.size(), 0);
+    std::vector<char> searched(added_tokens_.size(), 0);
     size_t pos = 0;
     while (pos < text.size()) {
         size_t next_pos = std::string::npos;
         const AddedToken* next_token = nullptr;
-        for (const auto& token : added_tokens_) {
+        for (size_t t = 0; t < added_tokens_.size(); ++t) {
+            const auto& token = added_tokens_[t];
             if (token.content.empty()) continue;
-            const size_t found = text.find(token.content, pos);
+            if (!searched[t] || (next_found[t] != std::string::npos && next_found[t] < pos)) {
+                next_found[t] = text.find(token.content, pos);
+                searched[t] = 1;
+            }
+            const size_t found = next_found[t];
             if (found == std::string::npos) continue;
             if (next_token == nullptr || found < next_pos ||
                 (found == next_pos && token.content.size() > next_token->content.size())) {
@@ -187,7 +197,46 @@ std::vector<int32_t> HTFTokenizer::encode_bpe(const std::string& text) const {
     return ids;
 }
 
+void HTFTokenizer::set_segment_cache(bool enabled) const {
+    std::lock_guard<std::mutex> lock(segment_cache_.mutex);
+    segment_cache_.enabled = enabled;
+    segment_cache_.ids.clear();
+    segment_cache_.bytes = 0;
+}
+
+size_t HTFTokenizer::segment_cache_hits() const {
+    std::lock_guard<std::mutex> lock(segment_cache_.mutex);
+    return segment_cache_.hits;
+}
+
 std::vector<int32_t> HTFTokenizer::encode_bpe_segment(const std::string& text) const {
+    // Short pieces are cheap; long ones (whole messages) pay O(n * merges).
+    constexpr size_t kMinBytes = 128;
+    constexpr size_t kMaxBytes = size_t{64} << 20;
+    if (text.size() < kMinBytes) return encode_bpe_segment_uncached(text);
+    {
+        std::lock_guard<std::mutex> lock(segment_cache_.mutex);
+        if (segment_cache_.enabled) {
+            auto it = segment_cache_.ids.find(text);
+            if (it != segment_cache_.ids.end()) {
+                ++segment_cache_.hits;
+                return it->second;
+            }
+        }
+    }
+    auto ids = encode_bpe_segment_uncached(text);
+    std::lock_guard<std::mutex> lock(segment_cache_.mutex);
+    if (!segment_cache_.enabled) return ids;
+    const size_t cost = text.size() + ids.size() * sizeof(int32_t);
+    if (segment_cache_.bytes + cost > kMaxBytes) {
+        segment_cache_.ids.clear();
+        segment_cache_.bytes = 0;
+    }
+    if (segment_cache_.ids.emplace(text, ids).second) segment_cache_.bytes += cost;
+    return ids;
+}
+
+std::vector<int32_t> HTFTokenizer::encode_bpe_segment_uncached(const std::string& text) const {
     std::vector<int32_t> ids;
     if (text.empty()) return ids;
 

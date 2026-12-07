@@ -36,7 +36,7 @@ ctest --test-dir build --output-on-failure -j 1
 ```
 
 - Resultado esperado en este equipo (Windows, 2026-12-07, con el E4B y el Qwen3.5 9B
-  configurados): 60 pruebas, 55 pasan y 5 se saltan por falta de modelo
+  configurados): 61 pruebas, 56 pasan y 5 se saltan por falta de modelo
   (`Gemma4VisionRunner26BTest`, `AttentionSplitModelTest`, `Flux2PipelineTest`,
   `QImage21PipelineTest`, `RuntimeImageTest`). `Gemma4GraphModelTest` (capas reales
   contra la CPU) y `RuntimeCancellationTest` (el protocolo, con Python 3) piden
@@ -48,6 +48,11 @@ ctest --test-dir build --output-on-failure -j 1
   (`flash_decode_min_seq` ≤ 64). El kernel se elige al empezar cada turno: con el
   umbral antiguo (1024) las conversaciones cortas se quedaban con la referencia y
   el E4B bajaba de 84 a 73 tok/s conforme crecía el contexto (2026-12-07).
+- `Gemma4TokenizerModelTest` pasa los vectores de referencia del tokenizador con el E4B y
+  comprueba la caché de BPE por trozo (mismos ids con y sin ella). Cada turno se
+  tokeniza el prompt entero; sin la caché, un mensaje de ~25k tokens costaba ~4 s antes
+  del primer token en cada turno siguiente (ahora ~0,1 s). El primer turno sigue
+  pagando el BPE en frío, cuadrático en cada trozo (`merge_piece`).
 - Las pruebas con pesos reales cargan un modelo en la GPU: para antes cualquier
   `helios_server` que esté corriendo (con 8 GB no caben dos).
 - Una prueba que no está en CTest se queda atrás sin que nadie lo note: las que

@@ -18,6 +18,7 @@
 #include <unordered_map>
 #include <cstdint>
 #include <optional>
+#include <mutex>
 
 namespace helios {
 
@@ -179,6 +180,12 @@ public:
     uint32_t vocab_size() const { return vocab_size_; }
     size_t merge_count() const { return merges_.size(); }
     size_t added_token_count() const { return added_tokens_.size(); }
+
+    // Caché de BPE por trozo entre tokens añadidos. Cada turno se tokeniza el
+    // prompt entero, y los mensajes ya vistos dan los mismos ids. Los ids son
+    // idénticos con y sin caché; apagarla solo sirve para pruebas.
+    void set_segment_cache(bool enabled) const;
+    size_t segment_cache_hits() const;
     EncodingType encoding_type() const { return encoding_type_; }
     bool byte_level() const { return byte_level_; }
     bool byte_fallback() const { return byte_fallback_; }
@@ -221,6 +228,7 @@ private:
     
     std::vector<int32_t> encode_bpe(const std::string& text) const;
     std::vector<int32_t> encode_bpe_segment(const std::string& text) const;
+    std::vector<int32_t> encode_bpe_segment_uncached(const std::string& text) const;
     // BPE merges over one pre-tokenized piece (already byte/metaspace mapped).
     void merge_piece(const std::string& processed, std::vector<int32_t>& out) const;
     std::vector<int32_t> encode_sentencepiece(const std::string& text) const;
@@ -270,6 +278,19 @@ private:
         uint8_t flags = 0;
     };
     std::vector<AddedToken> added_tokens_;
+
+    // Copiar el tokenizador no copia la caché (ni su mutex).
+    struct SegmentCache {
+        std::mutex mutex;
+        std::unordered_map<std::string, std::vector<int32_t>> ids;
+        size_t bytes = 0;
+        size_t hits = 0;
+        bool enabled = true;
+        SegmentCache() = default;
+        SegmentCache(const SegmentCache&) {}
+        SegmentCache& operator=(const SegmentCache&) { return *this; }
+    };
+    mutable SegmentCache segment_cache_;
     
     // Special tokens
     std::optional<int32_t> bos_id_;
