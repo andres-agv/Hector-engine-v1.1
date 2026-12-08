@@ -173,7 +173,9 @@ void OpTypeRegistry::register_builtins() {
             {"flux2_swiglu", 1},
             {"flux2_qk_prep", 7},    // q, k, v, normas de q y k, tablas cos y sin
             {"flux2_copy_cols", 1},
-            {"flux2_euler", 1}}) {   // la salida son los latentes FP32; velocidad
+            {"flux2_euler", 1},      // la salida son los latentes FP32; velocidad
+            {"flux2_matmul_f32", 2},     // entrada FP16, peso (cualquier formato); salida FP32
+            {"flux2_gated_add_bias", 3}}) {  // la salida es el residuo; modulación, y FP32, sesgo
         info = OpTypeInfo{}; info.name = name; info.category = "flux2";
         info.min_inputs = inputs; info.max_inputs = inputs;
         register_op(info);

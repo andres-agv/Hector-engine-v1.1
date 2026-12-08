@@ -220,7 +220,7 @@ QImage21Vae::Act QImage21Vae::run_decoder(const std::vector<float>* latents, uin
         if (up && wan21_) {
             // Vecino más cercano y conv 3×3 a la mitad de canales; sin atajo.
             y = alloc(size_t(out_dim / 2) * 4 * h * w);
-            conv(x, y, b + ".upsampler.resample.1", out_dim, out_dim / 2, 2 * h, 2 * w, 3, 1, false);
+            conv(x, y, b + ".upsamplers.0.resample.1", out_dim, out_dim / 2, 2 * h, 2 * w, 3, 1, false);
             free(x);
             x = y;
             h *= 2;

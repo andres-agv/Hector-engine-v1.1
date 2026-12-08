@@ -19,6 +19,38 @@ void register_flux2_kernels(Engine& engine) {
     const auto need = [](std::initializer_list<const TensorInfo*> ts, const char* what) {
         for (const TensorInfo* t : ts) if (!t) throw std::runtime_error(std::string(what) + ": missing tensors");
     };
+    // Lineal con salida FP32: el peso se descuantiza a FP16 (o se usa tal cual) y cuBLAS acumula y
+    // escribe en FP32.
+    engine.register_kernel(id("flux2_matmul_f32"), [f32, need](ExecContext& ctx, const Command& cmd) {
+        TensorInfo* x = ctx.in(0); TensorInfo* w = ctx.in(1); TensorInfo* out = ctx.output;
+        need({x, w, out}, "FLUX2_MATMUL_F32");
+        if (out->dtype != dtype::FP32() || w->shape.size() != 2) throw std::runtime_error("FLUX2_MATMUL_F32: salida FP32 y peso [N, K]");
+        const int N = int(w->shape[0]), K = int(w->shape[1]), M = int(x->numel() / K);
+        const half* weight = nullptr;
+        if (w->dtype == dtype::FP16()) {
+            weight = as_fp16_const(w);
+        } else {
+            half* scratch = dit_weight_scratch(size_t(N) * K);
+            const uint8_t* q = as_u8_const(w);
+            if (w->dtype == dtype::HQ31G16()) launch_dequant_hq31_g16(q, scratch, K, N, ctx.stream);
+            else if (w->dtype == dtype::HQ31()) launch_dequant_hq31(q, scratch, K, N, ctx.stream);
+            else if (w->dtype == dtype::HQ44()) launch_dequant_hq44(q, scratch, K, N, ctx.stream);
+            else if (w->dtype == dtype::HQ52()) launch_dequant_hq52(q, scratch, K, N, ctx.stream);
+            else if (w->dtype == dtype::HQ8()) launch_dequant_hq8(q, scratch, K, N, ctx.stream);
+            else if (const auto* format = dtype::hqs_v3(w->dtype)) launch_dequant_hqs_v3(q, scratch, K, N, format->bits, format->group, ctx.stream);
+            else throw std::runtime_error(std::string("FLUX2_MATMUL_F32: formato sin descuantizar: ") + dtype_name(w->dtype));
+            weight = scratch;
+        }
+        launch_dit_matmul_f32(as_fp16_const(x), weight, f32(out), M, K, N, ctx.stream);
+    });
+    engine.register_kernel(id("flux2_gated_add_bias"), [f32, need](ExecContext& ctx, const Command& cmd) {
+        TensorInfo* h = ctx.output; TensorInfo* mod = ctx.in(0); TensorInfo* y = ctx.in(1); TensorInfo* bias = ctx.in(2);
+        need({h, mod, y, bias}, "FLUX2_GATED_ADD_BIAS");
+        const int width = int(cmd.get<uint32_t>("width", 0));
+        if (y->dtype != dtype::FP32() || y->numel() != h->numel()) throw std::runtime_error("FLUX2_GATED_ADD_BIAS: y FP32 del tamaño del residuo");
+        launch_flux2_gated_add_f32(f32(h), as_fp16_const(mod) + size_t(cmd.get<uint32_t>("gate_at", 0)) * width, f32(y),
+                                   as_fp16_const(bias), int(h->numel() / width), width, ctx.stream);
+    });
     engine.register_kernel(id("flux2_ln_mod"), [f32, need](ExecContext& ctx, const Command& cmd) {
         TensorInfo* x = ctx.in(0); TensorInfo* mod = ctx.in(1); TensorInfo* out = ctx.output;
         need({x, mod, out}, "FLUX2_LN_MOD");

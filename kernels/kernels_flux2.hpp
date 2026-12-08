@@ -30,6 +30,13 @@ void launch_flux2_qk_prep(const half* q_in, const half* k_in, const half* v_in, 
                           half* v_out, int out_stride, const half* q_norm, const half* k_norm, const float* cos_table,
                           const float* sin_table, int row0, int rows, int heads, int head_dim, float eps,
                           cudaStream_t stream);
+// Salidas FP32 de los DiT que pasan del rango de FP16 (kernels/dit_f32.cu): out[M, N] = in · Wᵀ con
+// W ya en FP16 y acumulación y salida FP32; un búfer por GPU para descuantizar W; y
+// h += gate[c] · (y + bias[c]) con y en FP32 (bias puede ser nullptr).
+void launch_dit_matmul_f32(const half* input, const half* weight, float* output, int M, int K, int N, cudaStream_t stream);
+half* dit_weight_scratch(size_t count);
+void launch_flux2_gated_add_f32(float* h, const half* gate, const float* y, const half* bias, int rows, int width,
+                                cudaStream_t stream);
 // Paso de Euler del flujo: latents (FP32) += dt * velocity, y su copia en FP16.
 void launch_flux2_euler(float* latents, half* latents16, const half* velocity, float dt, size_t count, cudaStream_t stream);
 

@@ -82,9 +82,9 @@ uint64_t QImage2512Dit::working_bytes(const ModelConfig& config, uint32_t text, 
     const uint64_t F = uint64_t(config.get<int64_t>("dit_mlp_hidden", 0)), C = uint64_t(config.get<int64_t>("dit_in_channels", 0));
     const uint64_t X = uint64_t(config.get<int64_t>("dit_context_dim", 0));
     const uint64_t N = uint64_t(grid_h) * grid_w, T = text, M = T + N;
-    // h FP32; n, q, k, v, attn, o FP16; la capa oculta de la MLP; el contexto normalizado y tras
+    // h y o FP32; n, q, k, v, attn FP16; la capa oculta de la MLP; el contexto normalizado y tras
     // txt_in; latentes y velocidad; RoPE.
-    return M * D * 4 + 6 * M * D * 2 + M * F * 2 + T * X * 2 + T * D * 2 + N * C * (4 + 2 + 2) + 2 * M * hd * 4;
+    return 2 * M * D * 4 + 5 * M * D * 2 + M * F * 2 + T * X * 2 + T * D * 2 + N * C * (4 + 2 + 2) + 2 * M * hd * 4;
 }
 
 void QImage2512Dit::prepare(Engine& engine, const ModelConfig& config, uint32_t text, uint32_t grid_h, uint32_t grid_w) {
@@ -127,7 +127,9 @@ void QImage2512Dit::prepare(Engine& engine, const ModelConfig& config, uint32_t 
         tensors.allocate_and_register(name, shape, type);
     };
     make("_q25d.h", {M, D}, dtype::FP32());
-    for (const char* base : {"_q25d.n", "_q25d.q", "_q25d.k", "_q25d.v", "_q25d.attn", "_q25d.o"}) make(base, {M, D}, dtype::FP16());
+    for (const char* base : {"_q25d.n", "_q25d.q", "_q25d.k", "_q25d.v", "_q25d.attn"}) make(base, {M, D}, dtype::FP16());
+    // La salida de o y de mlp_down, en FP32: pasa del rango de FP16 (llega a 1e8 antes de la puerta).
+    make("_q25d.o", {M, D}, dtype::FP32());
     make("_q25d.up", {M, F}, dtype::FP16());
     for (const char* base : {"_q25d.h", "_q25d.n", "_q25d.q", "_q25d.k", "_q25d.v", "_q25d.attn", "_q25d.o", "_q25d.up"}) {
         view(engine, std::string(base) + "_txt", base, 0, T);
@@ -218,17 +220,19 @@ CommandBuffer QImage2512Dit::block(uint32_t index, uint32_t step) const {
     for (uint32_t s = last ? 1 : 0; s < 2; ++s) {
         const std::string x = std::string("_") + kStreams[s];
         const std::string mod = table(part(index, kStreams[s], "mod"));
-        const auto gate = [&](uint32_t gate_at) {
-            cb.add_op(op_id("flux2_gated_add"), "_q25d.h" + x).in({mod, "_q25d.o" + x}).set("width", D).set("gate_at", gate_at);
+        // Proyección con salida FP32 y, en la suma con puerta, su sesgo.
+        const auto project = [&](const std::string& in, const char* name, uint32_t gate_at) {
+            const std::string p = part(index, kStreams[s], name);
+            cb.add_op(op_id("flux2_matmul_f32"), "_q25d.o" + x).in({in, W(p)});
+            cb.add_op(op_id("flux2_gated_add_bias"), "_q25d.h" + x).in({mod, "_q25d.o" + x, Bias(p)}).set("width", D)
+                .set("gate_at", gate_at);
         };
-        linear("_q25d.o" + x, "_q25d.attn" + x, part(index, kStreams[s], "o"));
-        gate(at + 2);
+        project("_q25d.attn" + x, "o", at + 2);
         cb.add_op(op_id("flux2_ln_mod"), "_q25d.n" + x).in({"_q25d.h" + x, mod})
             .set("width", D).set("shift_at", at + 3).set("scale_at", at + 4).set("eps", eps_);
         linear("_q25d.up" + x, "_q25d.n" + x, part(index, kStreams[s], "mlp_up"));
         cb.add_op(op::GELU(), "_q25d.up" + x).in({"_q25d.up" + x});
-        linear("_q25d.o" + x, "_q25d.up" + x, part(index, kStreams[s], "mlp_down"));
-        gate(at + 5);
+        project("_q25d.up" + x, "mlp_down", at + 5);
     }
     return cb;
 }

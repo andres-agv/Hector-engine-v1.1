@@ -208,6 +208,7 @@ set(KERNEL_SOURCES
     kernels/delta_net.cu
     kernels/hyper_conn.cu
     kernels/flux2.cu
+    kernels/dit_f32.cu
     kernels/flux2_vae.cu
     kernels/register_kernels.cpp
     kernels/register_memory_kernels.cpp
