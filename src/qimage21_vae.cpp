@@ -36,14 +36,17 @@ const half* QImage21Vae::f16(const std::string& name) const {
 void QImage21Vae::prepare(Engine& engine, const ModelConfig& config) {
     engine_ = &engine;
     stream_ = engine.config().stream;
-    if (config.get<std::string>("image_family", "") != "qimage21") throw std::runtime_error("el HNF no es de Qwen-Image-2.1");
+    const std::string family = config.get<std::string>("image_family", "");
+    if (family != "qimage21" && family != "qimage2512") throw std::runtime_error("el HNF no es de Qwen-Image-2.1 ni de 2512");
+    wan21_ = family == "qimage2512";
     z_ = uint32_t(config.get<int64_t>("vae_latent_channels", 0));
-    base_ = uint32_t(config.get<int64_t>("vae_decoder_base_dim", 0));
     encoder_base_ = uint32_t(config.get<int64_t>("vae_base_dim", 0));
-    in_channels_ = uint32_t(config.get<int64_t>("vae_in_channels", 0));
+    // Wan 2.1: el mismo ancho en las dos mitades, RGB.
+    base_ = wan21_ ? encoder_base_ : uint32_t(config.get<int64_t>("vae_decoder_base_dim", 0));
+    in_channels_ = wan21_ ? 3 : uint32_t(config.get<int64_t>("vae_in_channels", 0));
     res_blocks_ = uint32_t(config.get<int64_t>("vae_res_blocks", 0));
     scale_ = uint32_t(config.get<int64_t>("vae_scale", 0));
-    out_channels_ = uint32_t(config.get<int64_t>("vae_out_channels", 0));
+    out_channels_ = wan21_ ? 3 : uint32_t(config.get<int64_t>("vae_out_channels", 0));
     mult_ = listed<uint32_t>(config.get<std::string>("vae_dim_mult", ""));
     temporal_.clear();
     for (int v : listed<int>(config.get<std::string>("vae_temporal_downsample", ""))) temporal_.push_back(v != 0);
@@ -201,18 +204,28 @@ QImage21Vae::Act QImage21Vae::run_decoder(const std::vector<float>* latents, uin
 
     const size_t blocks = dims.size() - 1;
     for (size_t i = 0; i < blocks; ++i) {
-        const int in_dim = dims[i], out_dim = dims[i + 1];
+        // Wan 2.1: el aumento deja la mitad de canales, así que cada bloque tras el primero entra con
+        // la mitad de los que dice dims.
+        const int in_dim = wan21_ && i > 0 ? dims[i] / 2 : dims[i], out_dim = dims[i + 1];
         const bool up = i + 1 < blocks;
         const std::string b = "vae.decoder.up_blocks." + std::to_string(i);
         // La entrada del bloque se queda para el atajo DupUp; los resnets trabajan sobre una copia.
         Act block_in = x;
-        if (up) {
+        if (up && !wan21_) {
             x = alloc(block_in.floats);
             if (!dry_) need(cudaMemcpyAsync(at(x), at(block_in), x.floats * 4, cudaMemcpyDeviceToDevice, stream_), "copiar entrada");
         }
         for (uint32_t r = 0; r <= res_blocks_; ++r)
             x = resnet(x, b + ".resnets." + std::to_string(r), r == 0 ? in_dim : out_dim, out_dim, h, w);
-        if (up) {
+        if (up && wan21_) {
+            // Vecino más cercano y conv 3×3 a la mitad de canales; sin atajo.
+            y = alloc(size_t(out_dim / 2) * 4 * h * w);
+            conv(x, y, b + ".upsampler.resample.1", out_dim, out_dim / 2, 2 * h, 2 * w, 3, 1, false);
+            free(x);
+            x = y;
+            h *= 2;
+            w *= 2;
+        } else if (up) {
             y = alloc(size_t(out_dim) * 4 * h * w);
             conv(x, y, b + ".upsampler.resample.1", out_dim, out_dim, 2 * h, 2 * w, 3, 1, false);
             free(x);
@@ -336,6 +349,16 @@ std::vector<float> QImage21Vae::unpack(const std::vector<float>& packed, uint32_
     const uint32_t gh = height / scale_, gw = width / scale_;
     if (packed.size() != size_t(gh) * gw * z_) throw std::runtime_error("latentes empaquetados de otro tamaño");
     std::vector<float> out(packed.size());
+    if (wan21_) {
+        // Parches de 2×2: el canal empaquetado es c·4 + dy·2 + dx (_unpack_latents de QwenImage).
+        const uint32_t pw = gw / 2, z4 = 4 * z_;
+        for (uint32_t y = 0; y < gh; ++y)
+            for (uint32_t x = 0; x < gw; ++x)
+                for (uint32_t c = 0; c < z_; ++c)
+                    out[(size_t(c) * gh + y) * gw + x] =
+                        packed[size_t((y / 2) * pw + x / 2) * z4 + c * 4 + (y % 2) * 2 + x % 2] * std_[c] + mean_[c];
+        return out;
+    }
     for (uint32_t p = 0; p < gh * gw; ++p)
         for (uint32_t c = 0; c < z_; ++c) out[size_t(c) * gh * gw + p] = packed[size_t(p) * z_ + c] * std_[c] + mean_[c];
     return out;
@@ -343,7 +366,7 @@ std::vector<float> QImage21Vae::unpack(const std::vector<float>& packed, uint32_
 
 std::vector<float> QImage21Vae::decode(Engine& engine, const std::vector<float>& latents, uint32_t height, uint32_t width) {
     if (&engine != engine_) throw std::runtime_error("VAE Qwen-Image: otro motor");
-    if (height % scale_ || width % scale_) throw std::runtime_error("el tamaño de imagen tiene que ser múltiplo de 16");
+    if (height % scale_ || width % scale_) throw std::runtime_error("el tamaño de imagen no es múltiplo de la escala del VAE");
     if (latents.size() != size_t(z_) * (height / scale_) * (width / scale_)) throw std::runtime_error("latentes del VAE de otro tamaño");
     dry_ = true;
     run_decoder(nullptr, height, width);
@@ -390,7 +413,8 @@ std::vector<float> QImage21Vae::decode_tiled(Engine& engine, const std::vector<f
     const uint32_t th = std::min(tile, lh), tw = std::min(tile, lw), overlap = tile_overlap(tile);
     const uint32_t ph = th * scale_, pw = tw * scale_, ramp = overlap * scale_;
     const size_t plane = size_t(height) * width;
-    std::vector<float> image(size_t(4) * plane, 0.0f), weight(plane, 0.0f), crop(size_t(z_) * th * tw), wy(ph), wx(pw);
+    const uint32_t channels = out_channels_;
+    std::vector<float> image(size_t(channels) * plane, 0.0f), weight(plane, 0.0f), crop(size_t(z_) * th * tw), wy(ph), wx(pw);
     // Peso de un píxel del trozo: 1 por dentro y una rampa hacia el borde que comparte con otro.
     const auto ramp_weights = [&](std::vector<float>& w, uint32_t start, uint32_t size, uint32_t total) {
         for (uint32_t p = 0; p < w.size(); ++p) {
@@ -413,12 +437,12 @@ std::vector<float> QImage21Vae::decode_tiled(Engine& engine, const std::vector<f
                     const float w = wy[y] * wx[x];
                     const size_t to = size_t(y0 * scale_ + y) * width + x0 * scale_ + x;
                     weight[to] += w;
-                    for (uint32_t c = 0; c < 4; ++c) image[c * plane + to] += w * part[(size_t(c) * ph + y) * pw + x];
+                    for (uint32_t c = 0; c < channels; ++c) image[c * plane + to] += w * part[(size_t(c) * ph + y) * pw + x];
                 }
         }
     }
     for (size_t i = 0; i < plane; ++i)
-        for (uint32_t c = 0; c < 4; ++c) image[c * plane + i] /= weight[i];
+        for (uint32_t c = 0; c < channels; ++c) image[c * plane + i] /= weight[i];
     return image;
 }
 

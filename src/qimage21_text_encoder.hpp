@@ -8,6 +8,9 @@
 // por el camino general del motor. Con fotos de referencia (editar), sus puestos llevan la salida
 // de la torre de visión, posiciones 3D y el deepstack.
 //
+// Qwen-Image-2512 usa la misma clase con el texto de Qwen2.5-VL 7B (qwen2, sesgo en q/k/v) y otra
+// diferencia: su contexto es la salida *después* de la norma final (text.final_norm). Solo texto.
+//
 // El bloque de texto del HNF tiene que estar cargado (load_block(BLOCK_TEXT_MODEL)).
 #pragma once
 
@@ -67,6 +70,7 @@ private:
     ArchDescriptor arch_;
     uint32_t capacity_ = 0;
     uint32_t hidden_ = 0;
+    bool final_norm_ = false;   // 2512: la salida pasa por text.final_norm
     HostWeightStreamer* streamer_ = nullptr;
 };
 

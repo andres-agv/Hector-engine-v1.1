@@ -16,6 +16,11 @@
 // la convolución que les sigue, como factor por píxel. Activaciones FP32 en un arena: la pasada en
 // seco hace las mismas colocaciones que la de verdad y da su tamaño.
 //
+// Qwen-Image-2512 lleva el VAE de Wan 2.1 (AutoencoderKLWan), que es la misma familia con otras
+// medidas (`wan21_`): escala 8, cuatro niveles de 96·(1, 2, 4, 4), RGB; cada aumento ×2 deja la
+// mitad de canales y no hay atajo DupUp. Sus latentes del DiT van en parches de 2×2 (ver unpack).
+// Solo se usa el decodificador.
+//
 // El bloque autoencoder del HNF tiene que estar cargado (load_block(BLOCK_AUTOENCODER)).
 #pragma once
 
@@ -38,7 +43,8 @@ public:
     uint64_t decode_bytes(uint32_t height, uint32_t width);
 
     // Latentes empaquetados del DiT [(H/16)·(W/16), z] → [z, H/16, W/16] desnormalizados
-    // (latents · std + mean), como el final del pipeline.
+    // (latents · std + mean), como el final del pipeline. Wan 2.1: [(H/16)·(W/16), 4·z] →
+    // [z, H/8, W/8].
     std::vector<float> unpack(const std::vector<float>& packed, uint32_t height, uint32_t width) const;
     // [z, H/16, W/16] → imagen [4, H, W] (RGBA) en [−1, 1] aproximadamente.
     std::vector<float> decode(Engine& engine, const std::vector<float>& latents, uint32_t height, uint32_t width);
@@ -87,6 +93,7 @@ private:
     std::vector<bool> temporal_;   // del codificador; el decodificador va al revés
     std::vector<float> mean_, std_;
     bool dry_ = false;
+    bool wan21_ = false;   // el VAE de Wan 2.1 (Qwen-Image-2512)
     std::vector<std::pair<size_t, size_t>> free_;   // huecos libres por debajo de top_ (offset, floats)
     size_t top_ = 0, peak_ = 0;
     float* arena_ = nullptr;

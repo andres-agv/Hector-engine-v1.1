@@ -22,10 +22,13 @@ void need(cudaError_t error, const char* where) {
 }  // namespace
 
 void QImage21TextEncoder::prepare(Engine& engine, const ModelConfig& config, uint32_t capacity) {
-    if (config.get<std::string>("image_family", "") != "qimage21") throw std::runtime_error("el HNF no es de Qwen-Image-2.1");
+    const std::string family = config.get<std::string>("image_family", "");
+    if (family != "qimage21" && family != "qimage2512") throw std::runtime_error("el HNF no es de Qwen-Image-2.1 ni de 2512");
     if (capacity == 0) throw std::runtime_error("codificador Qwen-Image: capacidad 0");
     arch_ = graph_.detect_architecture(engine, "text", config);
-    if (arch_.has_linear() || arch_.has_moe()) throw std::runtime_error("el codificador de Qwen-Image-2.1 es un Qwen3 denso");
+    if (arch_.has_linear() || arch_.has_moe()) throw std::runtime_error("el codificador de Qwen-Image es un modelo denso");
+    final_norm_ = family == "qimage2512";
+    if (final_norm_ && !engine.tensors().exists("text.final_norm.weight")) throw std::runtime_error("falta text.final_norm");
     hidden_ = uint32_t(config.hidden_size());
     capacity_ = capacity;
     graph_.allocate_scratch(engine, config, arch_, 1, capacity_);
@@ -89,7 +92,8 @@ uint32_t QImage21TextEncoder::encode(Engine& engine, const ModelConfig& config, 
         throw std::runtime_error("el codificador no tiene RoPE 3D y el prompt trae imágenes");
     }
 
-    // Prefill causal de todo el prompt; la salida es el residuo tras la última capa (sin norma final).
+    // Prefill causal de todo el prompt; la salida es el residuo tras la última capa (sin norma final
+    // en 2.1, con ella en 2512).
     const KVCacheParams cache{kCache, 0, capacity_};
     CommandBuffer embedding = graph_.build_embedding_only(arch_, kIds);
     engine.execute(embedding);
@@ -118,9 +122,17 @@ uint32_t QImage21TextEncoder::encode(Engine& engine, const ModelConfig& config, 
             for (size_t i = 0; i < raw.size(); ++i) captured->back()[i] = __half2float(raw[i]);
         }
     }
+    // 2512: la salida es la de después de la norma final (hidden_states[-1] de Qwen2.5-VL).
+    const char* last = "_s.hidden";
+    if (final_norm_) {
+        CommandBuffer norm;
+        norm.add_rmsnorm("_s.normed", "_s.hidden", "text.final_norm.weight", config.rms_norm_eps());
+        engine.execute(norm);
+        last = "_s.normed";
+    }
     engine.sync();
     const size_t row = size_t(hidden_) * 2;
-    need(cudaMemcpy(engine.tensors().get(kOutput)->ptr, static_cast<char*>(engine.tensors().get("_s.hidden")->ptr) + drop * row,
+    need(cudaMemcpy(engine.tensors().get(kOutput)->ptr, static_cast<char*>(engine.tensors().get(last)->ptr) + drop * row,
                     (n - drop) * row, cudaMemcpyDeviceToDevice), "copiar salida");
     return n - drop;
 }

@@ -155,6 +155,8 @@ set(ENGINE_SOURCES
     src/qimage21_dit.cpp
     src/qimage21_vae.cpp
     src/qimage21_pipeline.cpp
+    src/qimage2512_dit.cpp
+    src/qimage2512_pipeline.cpp
     src/png_write.cpp
     src/sampler.cpp
     src/htf_tokenizer.cpp
@@ -403,6 +405,8 @@ add_executable(qimage21_dump tools/qimage/qimage21_dump.cu)
 target_link_libraries(qimage21_dump PRIVATE helios-engine)
 add_executable(qimage21_generate tools/qimage/qimage21_generate.cu tools/stb_image_impl.cpp)
 target_link_libraries(qimage21_generate PRIVATE helios-engine)
+add_executable(qimage2512_generate tools/qimage/qimage2512_generate.cu)
+target_link_libraries(qimage2512_generate PRIVATE helios-engine)
 
 # Cola MoE de una capa real contra el oraculo FP32. Necesita references/ y no es
 # un add_test porque esos datos no viven en el repositorio.

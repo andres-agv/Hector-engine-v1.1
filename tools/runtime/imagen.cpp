@@ -17,6 +17,7 @@
 #include "hnf_loader.hpp"
 #include "kernels.hpp"
 #include "qimage21_pipeline.hpp"
+#include "qimage2512_pipeline.hpp"
 #include "registro.hpp"
 #include "salida.hpp"
 
@@ -46,6 +47,7 @@ struct PipelineImagen {
     std::string familia;
     helios::Flux2Pipeline flux;
     helios::QImage21Pipeline qimage;
+    helios::QImage2512Pipeline qimage2512;
     helios::ModelConfig config;
 };
 
@@ -79,6 +81,11 @@ int modo_imagen(const std::string& hnf, const std::string& familia) {
             multiplo = uint32_t(p.config.get<int64_t>("image_size_multiple", 32));
             pasos = uint32_t(QImage21Dit::sigmas(p.config).size() - 1);
             pasos_fijos = true;   // los sigmas del Turbo vienen fijos en el HNF
+        } else if (familia == "qimage2512") {
+            p.qimage2512.open(*engine, hnf);
+            multiplo = uint32_t(p.config.get<int64_t>("image_size_multiple", 16));
+            pasos = uint32_t(QImage2512Dit::sigmas(p.config).size() - 1);
+            pasos_fijos = true;   // los sigmas de Lightning, y sus tablas de modulación, vienen fijos en el HNF
         } else {
             throw std::runtime_error("familia de imagen desconocida: " + familia);
         }
@@ -93,7 +100,8 @@ int modo_imagen(const std::string& hnf, const std::string& familia) {
          "\"image\":{\"default_width\":" + std::to_string(lado) + ",\"default_height\":" + std::to_string(lado) +
          ",\"size_multiple\":" + std::to_string(multiplo) + ",\"max_pixels\":" + std::to_string(kMaxPixeles) +
          ",\"default_steps\":" + std::to_string(pasos) + ",\"steps_fixed\":" + (pasos_fijos ? "true" : "false") +
-         ",\"references\":true,\"alpha\":" + (familia == "qimage21" ? "true" : "false") + "}}}");
+         ",\"references\":" + (familia == "qimage2512" ? "false" : "true") +
+         ",\"alpha\":" + (familia == "qimage21" ? "true" : "false") + "}}}");
 
     std::thread lector(hilo_lector);
     while (!g_cerrar.load()) {
@@ -158,6 +166,10 @@ int modo_imagen(const std::string& hnf, const std::string& familia) {
                 fotos.push_back(it->second);
                 ids_usados.push_back(v.str());
             }
+        }
+        if (!adjunto_malo && familia == "qimage2512" && !fotos.empty()) {
+            emit(json_imagen_error(q.id, "references_unsupported", "este modelo solo genera desde texto: no admite fotos de referencia"));
+            continue;
         }
         if (adjunto_malo) {
             emit(json_imagen_error(q.id, "unknown_attachment", "adjunto inexistente, ya consumido o que no es una imagen"));
@@ -225,7 +237,7 @@ int modo_imagen(const std::string& hnf, const std::string& familia) {
                 r.seed = semilla;
                 for (const Adjunto& a : fotos) r.references.push_back({a.width, a.height, rgb_de(a), alfa_de(a)});
                 r.progress = progreso;
-                QImage21Image img = p.qimage.generate(*engine, r);
+                QImage21Image img = familia == "qimage2512" ? p.qimage2512.generate(*engine, r) : p.qimage.generate(*engine, r);
                 transparente = img.transparent;
                 alfa = std::move(img.alpha);
                 iw = img.width; ih = img.height; ip = img.steps; cargas = img.loads;
