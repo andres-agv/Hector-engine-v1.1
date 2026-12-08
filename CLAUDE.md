@@ -338,6 +338,12 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
   escrito). Comprobado: mismo HNF sintético del Qwen4 convertido con los dos nombres, tensores
   idénticos y mismos volcados en el motor. Orden al publicar: primero el motor (Hex-core lo
   actualiza desde GitHub) y después los modelos convertidos con los nombres nuevos.
+- **`hq31_g16`** (2026-12-08, para el DiT de Qwen-Image-2512): el HQ31 con grupos de 16,
+  120 B por 256 pesos (3,75 bits). Misma fórmula y mismos códigos de 3 bits; la cabecera
+  baja a 24 B (16 escalas y 16 mínimos de 4 bits). `kernels/matmul_hq31.cu` es una plantilla
+  por tamaño de grupo para los dos: GEMV por debajo de 9 filas y, desde ahí, descuantizar a
+  FP16 + cuBLAS (el HQ31 de grupos de 8 también lo gana). `test_hq31_g16` los compara con un
+  decodificador en CPU escrito desde la descripción del formato.
 - **Generación de imagen, en curso** (empezada el 2026-12-06): FLUX.2 [klein] 4B, Apache 2.0,
   elegido por el usuario para tarjetas de 8-12 GB; después, Qwen-Image-2512 (Apache) para las
   grandes. FLUX.3 klein tiene licencia «FLUX Kommunity» (no comercial, exige filtro de

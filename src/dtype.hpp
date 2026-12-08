@@ -179,6 +179,7 @@ namespace dtype {
     inline DTypeID HQ62() { return DTypeRegistry::instance().get_id("hq62"); }
     inline DTypeID HQ42() { return DTypeRegistry::instance().get_id("hq42"); }
     inline DTypeID HQ52() { return DTypeRegistry::instance().get_id("hq52"); }
+    inline DTypeID HQ31G16() { return DTypeRegistry::instance().get_id("hq31_g16"); }
 }
 
 } // namespace helios

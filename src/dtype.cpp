@@ -186,6 +186,17 @@ void DTypeRegistry::register_builtins() {
         info.calc_size = [block_bytes](size_t n) -> size_t { return ((n + 31) / 32) * block_bytes; };
         register_dtype(info);
     }
+    // HQ3.1 con grupos de 16 (3,75 bits): la misma fórmula y los mismos códigos que hq31,
+    // con 16 escalas y 16 mínimos de 4 bits en una cabecera de 24 B. Al final, para no
+    // mover los ids de los demás.
+    info = DTypeInfo{};
+    info.name = "hq31_g16";
+    info.element_bits = 3;
+    info.block_elements = 256;
+    info.block_bytes = 120;
+    info.is_quantized = true;
+    info.calc_size = [](size_t n) -> size_t { return ((n + 255) / 256) * 120; };
+    register_dtype(info);
 }
 
 DTypeID DTypeRegistry::register_dtype(const DTypeInfo& info) {

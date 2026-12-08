@@ -25,6 +25,13 @@ void launch_matmul_hq31(
     cudaStream_t stream = nullptr
 );
 
+// HQ3.1 with groups of 16 (120 B per 256 weights). K must be a multiple of 256.
+void launch_matmul_hq31_g16(const half* input, const uint8_t* weights, half* output,
+                            int M, int K, int N, cudaStream_t stream = nullptr);
+// Both HQ3.1 layouts expanded to an FP16 [N, K] matrix; K must be a multiple of 256.
+void launch_dequant_hq31(const uint8_t* weights, half* output, int K, int N, cudaStream_t stream = nullptr);
+void launch_dequant_hq31_g16(const uint8_t* weights, half* output, int K, int N, cudaStream_t stream = nullptr);
+
 void launch_matmul_hq41(
     const half* input,
     const uint8_t* weights,

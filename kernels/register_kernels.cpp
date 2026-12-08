@@ -430,6 +430,8 @@ void register_linear_kernels(Engine& engine) {
                 M, K, N,
                 ctx.stream
             );
+        } else if (weight->dtype == dtype::HQ31G16()) {
+            launch_matmul_hq31_g16(in_ptr, as_u8_const(weight), as_fp16(output), M, K, N, ctx.stream);
         } else if (weight->dtype == dtype::HQ41()) {
             launch_matmul_hq41(
                 in_ptr, as_u8_const(weight), as_fp16(output),

@@ -1,7 +1,15 @@
-// MATMUL HQ3.1 — formato compacto de 136 bytes por 256 pesos.
-// Ruta aditiva: no comparte dispatch ni modifica los kernels HQ4.1/HQ5.1.
+// MATMUL HQ3.1: 3-bit affine superblocks of 256 weights, with 4-bit group scales and mins.
+//   hq31      groups of 8:  40 B header + 96 B of codes = 136 B (4.25 bits)
+//   hq31_g16  groups of 16: 24 B header + 96 B of codes = 120 B (3.75 bits)
+// Header: d_scale, d_min, min_base (FP16), 2 B padding, one 4-bit scale per group (the even
+// group in the high nibble) and then one 4-bit min per group. Codes: 3 bytes per 8 weights,
+// LSB first. weight = q * (d_scale * s/15) / 7 + min_base + d_min * m/15.
+// Short batches loop a GEMV per row; from COMPACT_GEMM_THRESHOLD rows the matrix is expanded
+// to FP16 once and cuBLAS multiplies it.
 
 #include "hqs_common.cuh"
+#include "hqs_compact_common.cuh"
+#include "cublas_context.hpp"
 #include "per_device.hpp"
 #include <cuda_fp16.h>
 #include <stdexcept>
@@ -10,19 +18,49 @@
 namespace helios {
 namespace kernels {
 
-constexpr int HQ31_MAX_K_SHARED = 16384;
-constexpr int H31A_WPR = 4, H31A_RPB = 4, H31A_BLOCK = H31A_WPR * H31A_RPB * 32;
-constexpr int H31B_WPR = 2, H31B_RPB = 8, H31B_BLOCK = H31B_WPR * H31B_RPB * 32;
-constexpr int H31C_WPR = 4, H31C_RPB = 1, H31C_BLOCK = H31C_WPR * H31C_RPB * 32;
+namespace {
 
-template<int WARPS_PER_ROW, int ROWS_PER_BLOCK>
-__global__ void gemv_hq31_kernel(
-    const half* __restrict__ input,
-    const uint8_t* __restrict__ weights,
-    half* __restrict__ output,
-    int K, int N
-) {
+template<int GROUP>
+struct Hq31Layout {
+    static constexpr int GROUPS = hqs::SUPER_BLOCK_SIZE / GROUP;
+    static constexpr int MIN_OFFSET = 8 + GROUPS / 2;
+    static constexpr int HEADER = MIN_OFFSET + GROUPS / 2;
+    static constexpr int BLOCK = HEADER + hqs::HQ31_PAYLOAD;
+    // Lanes 0..31 take 8 weights each; this many lanes share a group.
+    static constexpr int LANES_PER_GROUP = GROUP / 8;
+};
+static_assert(Hq31Layout<8>::BLOCK == hqs::HQ31_BLOCK_SIZE, "hq31 is 136 bytes");
+static_assert(Hq31Layout<16>::BLOCK == 120, "hq31_g16 is 120 bytes");
+
+constexpr int HQ31_MAX_K_SHARED = 16384;
+
+// The coefficients of the 8 weights of `lane` and their packed 24-bit codes. The GEMV and the
+// dequantization both build each weight as fmaf(q, scoeff, min_f), so they agree bit for bit.
+template<int GROUP>
+__device__ __forceinline__ uint32_t hq31_lane(const uint8_t* block, int lane,
+                                              float& scoeff, float& min_f) {
+    using L = Hq31Layout<GROUP>;
+    const uint32_t* words = reinterpret_cast<const uint32_t*>(block);
+    const uint32_t h0 = words[0], h1 = words[1];
+    const float d_scale = __half2float(__ushort_as_half(h0 & 0xFFFF));
+    const float d_min = __half2float(__ushort_as_half(h0 >> 16));
+    const float min_base = __half2float(__ushort_as_half(h1 & 0xFFFF));
+    const int group = lane / L::LANES_PER_GROUP;
+    const uint8_t sp = block[8 + (group >> 1)];
+    const uint8_t mp = block[L::MIN_OFFSET + (group >> 1)];
+    const uint8_t q_s = (group & 1) ? (sp & 0x0F) : (sp >> 4);
+    const uint8_t q_m = (group & 1) ? (mp & 0x0F) : (mp >> 4);
+    scoeff = d_scale * float(q_s) * (1.0f / 15.0f) * (1.0f / hqs::Q_MAX_3BIT);
+    min_f = fmaf(d_min, float(q_m) * (1.0f / 15.0f), min_base);
+    const int off = L::HEADER + lane * 3;
+    return uint32_t(block[off]) | (uint32_t(block[off + 1]) << 8) | (uint32_t(block[off + 2]) << 16);
+}
+
+template<int GROUP, int WARPS_PER_ROW, int ROWS_PER_BLOCK>
+__global__ void gemv_hq31_kernel(const half* __restrict__ input, const uint8_t* __restrict__ weights,
+                                 half* __restrict__ output, int K, int N) {
     using namespace hqs;
+    using L = Hq31Layout<GROUP>;
     extern __shared__ half s_input[];
     {
         const int block_size = WARPS_PER_ROW * ROWS_PER_BLOCK * 32;
@@ -30,8 +68,7 @@ __global__ void gemv_hq31_kernel(
         float4* dst = reinterpret_cast<float4*>(s_input);
         const int n_vec = K / 8;
         for (int i = threadIdx.x; i < n_vec; i += block_size) dst[i] = src[i];
-        for (int i = n_vec * 8 + threadIdx.x; i < K; i += block_size)
-            s_input[i] = input[i];
+        for (int i = n_vec * 8 + threadIdx.x; i < K; i += block_size) s_input[i] = input[i];
     }
     __syncthreads();
 
@@ -45,51 +82,30 @@ __global__ void gemv_hq31_kernel(
 
     float* s_partial = reinterpret_cast<float*>(s_input + K);
     const int total_sb = (K + SUPER_BLOCK_SIZE - 1) / SUPER_BLOCK_SIZE;
-    const uint8_t* row_weights =
-        weights + (size_t)row * total_sb * HQ31_BLOCK_SIZE;
+    const uint8_t* row_weights = weights + (size_t)row * total_sb * L::BLOCK;
     float acc = 0.0f;
 
     for (int sb = warp_in_group; sb < total_sb; sb += WARPS_PER_ROW) {
-        const uint8_t* block = row_weights + (size_t)sb * HQ31_BLOCK_SIZE;
-        const uint32_t* words = reinterpret_cast<const uint32_t*>(block);
-
-        uint32_t h0 = words[0];
-        uint32_t h1 = words[1];
-        float d_scale = __half2float(__ushort_as_half(h0 & 0xFFFF));
-        float d_min = __half2float(__ushort_as_half(h0 >> 16));
-        float min_base = __half2float(__ushort_as_half(h1 & 0xFFFF));
-        uint8_t sp = block[8 + (lane >> 1)];
-        uint8_t mp = block[24 + (lane >> 1)];
-        uint8_t q_s = (lane & 1) ? (sp & 0x0F) : (sp >> 4);
-        uint8_t q_m = (lane & 1) ? (mp & 0x0F) : (mp >> 4);
-        float scoeff = d_scale * float(q_s) * (1.0f / 15.0f) *
-                       (1.0f / Q_MAX_3BIT);
-        float min_f = fmaf(d_min, float(q_m) * (1.0f / 15.0f), min_base);
-
-        // Un grupo natural: 8 índices de 3 bits = 24 bits, LSB-first.
-        const int byte_off = COMPACT_HEADER_SIZE + lane * 3;
-        uint32_t packed = uint32_t(block[byte_off])
-                        | (uint32_t(block[byte_off + 1]) << 8)
-                        | (uint32_t(block[byte_off + 2]) << 16);
-        const int k_base = sb * SUPER_BLOCK_SIZE + lane * GROUP_SIZE;
-        if (k_base + GROUP_SIZE <= K) {
+        float scoeff, min_f;
+        const uint32_t packed = hq31_lane<GROUP>(row_weights + (size_t)sb * L::BLOCK, lane, scoeff, min_f);
+        const int k_base = sb * SUPER_BLOCK_SIZE + lane * 8;
+        if (k_base + 8 <= K) {
             const half2* in2 = reinterpret_cast<const half2*>(s_input + k_base);
             #pragma unroll
             for (int i = 0; i < 4; i++) {
-                uint32_t q0 = (packed >> ((i * 2) * 3)) & 0x07;
-                uint32_t q1 = (packed >> ((i * 2 + 1) * 3)) & 0x07;
-                float2 x = __half22float2(in2[i]);
+                const uint32_t q0 = (packed >> ((i * 2) * 3)) & 0x07;
+                const uint32_t q1 = (packed >> ((i * 2 + 1) * 3)) & 0x07;
+                const float2 x = __half22float2(in2[i]);
                 acc = fmaf(fmaf(float(q0), scoeff, min_f), x.x, acc);
                 acc = fmaf(fmaf(float(q1), scoeff, min_f), x.y, acc);
             }
         } else {
             #pragma unroll
-            for (int i = 0; i < GROUP_SIZE; i++) {
-                int k_idx = k_base + i;
+            for (int i = 0; i < 8; i++) {
+                const int k_idx = k_base + i;
                 if (k_idx < K) {
-                    uint32_t q = (packed >> (i * 3)) & 0x07;
-                    acc = fmaf(fmaf(float(q), scoeff, min_f),
-                               __half2float(s_input[k_idx]), acc);
+                    const uint32_t q = (packed >> (i * 3)) & 0x07;
+                    acc = fmaf(fmaf(float(q), scoeff, min_f), __half2float(s_input[k_idx]), acc);
                 }
             }
         }
@@ -98,8 +114,7 @@ __global__ void gemv_hq31_kernel(
     #pragma unroll
     for (int offset = 16; offset > 0; offset >>= 1)
         acc += __shfl_down_sync(0xFFFFFFFF, acc, offset);
-    if (lane == 0)
-        s_partial[row_group * WARPS_PER_ROW + warp_in_group] = acc;
+    if (lane == 0) s_partial[row_group * WARPS_PER_ROW + warp_in_group] = acc;
     __syncthreads();
     if (warp_in_group == 0 && lane < WARPS_PER_ROW) {
         float value = s_partial[row_group * WARPS_PER_ROW + lane];
@@ -110,25 +125,40 @@ __global__ void gemv_hq31_kernel(
     }
 }
 
-using Hq31Launcher = void(*)(const half*, const uint8_t*, half*, int, int, cudaStream_t);
-
-#define HQ31_LAUNCHER(NAME, WPR, RPB, BLOCK)                                   \
-static void NAME(const half* input, const uint8_t* weights, half* output,      \
-                 int K, int N, cudaStream_t stream) {                          \
-    int blocks = (N + RPB - 1) / RPB;                                          \
-    size_t smem = K * sizeof(half) + RPB * WPR * sizeof(float);                 \
-    gemv_hq31_kernel<WPR, RPB><<<blocks, BLOCK, smem, stream>>>(               \
-        input, weights, output, K, N);                                          \
+// One thread per 8 weights; K is a multiple of 256.
+template<int GROUP>
+__global__ void dequant_hq31_kernel(const uint8_t* __restrict__ weights, half* __restrict__ output,
+                                    int K, int N) {
+    using L = Hq31Layout<GROUP>;
+    const int row = blockIdx.x;
+    const int first = (blockIdx.y * blockDim.x + threadIdx.x) * 8;
+    if (row >= N || first >= K) return;
+    const uint8_t* block = weights + (size_t(row) * (K / 256) + first / 256) * L::BLOCK;
+    float scoeff, min_f;
+    const uint32_t packed = hq31_lane<GROUP>(block, (first % 256) / 8, scoeff, min_f);
+    uint32_t out[4];
+    #pragma unroll
+    for (int i = 0; i < 4; ++i) {
+        const half lo = __float2half(fmaf(float((packed >> (i * 6)) & 7u), scoeff, min_f));
+        const half hi = __float2half(fmaf(float((packed >> (i * 6 + 3)) & 7u), scoeff, min_f));
+        out[i] = uint32_t(__half_as_ushort(lo)) | (uint32_t(__half_as_ushort(hi)) << 16);
+    }
+    *reinterpret_cast<uint4*>(output + size_t(row) * K + first) = make_uint4(out[0], out[1], out[2], out[3]);
 }
 
-HQ31_LAUNCHER(launch_hq31_A, H31A_WPR, H31A_RPB, H31A_BLOCK)
-HQ31_LAUNCHER(launch_hq31_B, H31B_WPR, H31B_RPB, H31B_BLOCK)
-HQ31_LAUNCHER(launch_hq31_C, H31C_WPR, H31C_RPB, H31C_BLOCK)
+void checked(cudaError_t e) { if (e != cudaSuccess) throw std::runtime_error(cudaGetErrorString(e)); }
 
-static float benchmark_hq31(
-    Hq31Launcher launcher, const half* input, const uint8_t* weights,
-    half* output, int K, int N, cudaStream_t stream
-) {
+template<int GROUP, int WPR, int RPB>
+void launch_gemv(const half* input, const uint8_t* weights, half* output, int K, int N, cudaStream_t stream) {
+    const int blocks = (N + RPB - 1) / RPB;
+    const size_t smem = K * sizeof(half) + RPB * WPR * sizeof(float);
+    gemv_hq31_kernel<GROUP, WPR, RPB><<<blocks, WPR * RPB * 32, smem, stream>>>(input, weights, output, K, N);
+}
+
+using Launcher = void(*)(const half*, const uint8_t*, half*, int, int, cudaStream_t);
+
+float benchmark(Launcher launcher, const half* input, const uint8_t* weights, half* output,
+                int K, int N, cudaStream_t stream) {
     for (int i = 0; i < 3; i++) launcher(input, weights, output, K, N, stream);
     cudaStreamSynchronize(stream);
     cudaEvent_t start, stop;
@@ -145,46 +175,94 @@ static float benchmark_hq31(
     return ms / 10.0f;
 }
 
-static std::unordered_map<uint64_t, int> s_hq31_tune_cache;
-
-static void launch_hq31_gemv(
-    const half* input, const uint8_t* weights, half* output,
-    int K, int N, cudaStream_t stream
-) {
-    uint64_t key = (uint64_t(PerDevice<int>::current_device()) << 58) |
-                   (uint64_t(uint32_t(K)) << 32) | uint32_t(N);
-    auto it = s_hq31_tune_cache.find(key);
-    if (it == s_hq31_tune_cache.end()) {
-        float a = benchmark_hq31(launch_hq31_A, input, weights, output, K, N, stream);
-        float b = benchmark_hq31(launch_hq31_B, input, weights, output, K, N, stream);
-        float c = benchmark_hq31(launch_hq31_C, input, weights, output, K, N, stream);
+// Picks the fastest of three geometries for each device and shape, the first time it is seen.
+template<int GROUP>
+void gemv_tuned(const half* input, const uint8_t* weights, half* output, int K, int N, cudaStream_t stream) {
+    static const Launcher variants[] = {launch_gemv<GROUP, 4, 4>, launch_gemv<GROUP, 2, 8>,
+                                        launch_gemv<GROUP, 4, 1>};
+    static std::unordered_map<uint64_t, int> cache;
+    const uint64_t key = (uint64_t(PerDevice<int>::current_device()) << 58) |
+                         (uint64_t(uint32_t(K)) << 32) | uint32_t(N);
+    auto it = cache.find(key);
+    if (it == cache.end()) {
         int best = 0;
-        float best_ms = a;
-        if (b < best_ms) { best = 1; best_ms = b; }
-        if (c < best_ms) { best = 2; }
-        it = s_hq31_tune_cache.emplace(key, best).first;
+        float best_ms = benchmark(variants[0], input, weights, output, K, N, stream);
+        for (int i = 1; i < 3; ++i) {
+            const float ms = benchmark(variants[i], input, weights, output, K, N, stream);
+            if (ms < best_ms) { best = i; best_ms = ms; }
+        }
+        it = cache.emplace(key, best).first;
     }
-    switch (it->second) {
-        case 0: launch_hq31_A(input, weights, output, K, N, stream); break;
-        case 1: launch_hq31_B(input, weights, output, K, N, stream); break;
-        default: launch_hq31_C(input, weights, output, K, N, stream); break;
-    }
+    variants[it->second](input, weights, output, K, N, stream);
 }
 
-void launch_matmul_hq31(
-    const half* input, const uint8_t* weights, half* output,
-    int M, int K, int N, cudaStream_t stream
-) {
-    // Primera integración conservadora: GEMV correcto para decode y un bucle
-    // de GEMV para prefill. El camino GEMM se añadirá después de certificar el
-    // formato contra un HNF real.
-    if (K > HQ31_MAX_K_SHARED) {
-        throw std::runtime_error("HQ3.1 GEMV K exceeds shared-memory limit");
+template<int GROUP>
+void dequant(const uint8_t* weights, half* output, int K, int N, cudaStream_t stream) {
+    if (K <= 0 || N <= 0) return;
+    if (K % 256) throw std::runtime_error("HQ3.1 dequantization requires K divisible by 256");
+    dim3 grid(N, (K / 8 + 255) / 256);
+    dequant_hq31_kernel<GROUP><<<grid, 256, 0, stream>>>(weights, output, K, N);
+}
+
+// Expands the matrix to FP16 in a per-device scratch and multiplies with cuBLAS (FP16
+// accumulation, like the other compact formats in batched prefill).
+template<int GROUP>
+void matmul_cublas(const half* input, const uint8_t* weights, half* output, int M, int K, int N,
+                   cudaStream_t stream) {
+    struct Scratch { half* data = nullptr; size_t capacity = 0; };
+    static PerDevice<Scratch> scratches;
+    Scratch& scratch = scratches.current();
+    const size_t count = size_t(N) * K;
+    if (count > scratch.capacity) {
+        if (scratch.data) checked(cudaFree(scratch.data));
+        scratch.data = nullptr;
+        scratch.capacity = 0;
+        checked(cudaMalloc(&scratch.data, count * sizeof(half)));
+        scratch.capacity = count;
     }
-    for (int m = 0; m < M; m++) {
-        launch_hq31_gemv(input + (size_t)m * K, weights,
-                          output + (size_t)m * N, K, N, stream);
+    const auto handle = cublas_handle_for_stream(stream);
+    if (!handle) throw std::runtime_error("HQ3.1 cuBLAS handle unavailable");
+    dequant<GROUP>(weights, scratch.data, K, N, stream);
+    const half alpha = __float2half(1.f), beta = __float2half(0.f);
+    const auto result = cublasHgemm(handle, CUBLAS_OP_T, CUBLAS_OP_N, N, M, K, &alpha,
+                                    scratch.data, K, input, K, &beta, output, N);
+    if (result != CUBLAS_STATUS_SUCCESS) throw std::runtime_error("HQ3.1 cublasHgemm failed");
+}
+
+template<int GROUP>
+void matmul(const half* input, const uint8_t* weights, half* output, int M, int K, int N,
+            cudaStream_t stream) {
+    if (M <= 0 || K <= 0 || N <= 0) return;
+    // The cuBLAS path needs whole superblocks; hq31 (groups of 8) keeps its old GEMV loop
+    // for K that is not, as before.
+    if (M >= COMPACT_GEMM_THRESHOLD && K % 256 == 0) {
+        matmul_cublas<GROUP>(input, weights, output, M, K, N, stream);
+        return;
     }
+    if (GROUP != 8 && K % 256) throw std::runtime_error("hq31_g16 requires K divisible by 256");
+    if (K > HQ31_MAX_K_SHARED) throw std::runtime_error("HQ3.1 GEMV K exceeds shared-memory limit");
+    for (int m = 0; m < M; m++)
+        gemv_tuned<GROUP>(input + (size_t)m * K, weights, output + (size_t)m * N, K, N, stream);
+}
+
+} // namespace
+
+void launch_matmul_hq31(const half* input, const uint8_t* weights, half* output,
+                        int M, int K, int N, cudaStream_t stream) {
+    matmul<8>(input, weights, output, M, K, N, stream);
+}
+
+void launch_matmul_hq31_g16(const half* input, const uint8_t* weights, half* output,
+                            int M, int K, int N, cudaStream_t stream) {
+    matmul<16>(input, weights, output, M, K, N, stream);
+}
+
+void launch_dequant_hq31(const uint8_t* weights, half* output, int K, int N, cudaStream_t stream) {
+    dequant<8>(weights, output, K, N, stream);
+}
+
+void launch_dequant_hq31_g16(const uint8_t* weights, half* output, int K, int N, cudaStream_t stream) {
+    dequant<16>(weights, output, K, N, stream);
 }
 
 } // namespace kernels

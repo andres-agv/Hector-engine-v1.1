@@ -324,6 +324,9 @@ target_link_libraries(test_kernels PRIVATE helios-engine)
 # HQ3.1 additive dtype/layout and CUDA GEMV
 add_executable(test_hq31 tests/test_hq31.cu)
 target_link_libraries(test_hq31 PRIVATE helios-engine)
+# HQ3.1 with groups of 16 (hq31_g16): dequantization, GEMV and cuBLAS against a CPU decoder
+add_executable(test_hq31_g16 tests/test_hq31_g16.cu)
+target_link_libraries(test_hq31_g16 PRIVATE helios-engine)
 
 # Experimental HQ6.2 input-embedding lookup (no general matmul contract)
 add_executable(test_hq62_embedding tests/test_hq62_embedding.cu)
@@ -495,6 +498,7 @@ add_test(NAME CommandBufferTest COMMAND test_command)
 add_test(NAME EngineTest COMMAND test_engine)
 add_test(NAME KernelTest COMMAND test_kernels)
 add_test(NAME HQ31Test COMMAND test_hq31)
+add_test(NAME HQ31G16Test COMMAND test_hq31_g16)
 add_test(NAME HQ62EmbeddingTest COMMAND test_hq62_embedding)
 add_test(NAME HqsWideKTest COMMAND test_hqs_wide)
 add_test(NAME HqsSymmetricTest COMMAND test_hqs_symmetric)

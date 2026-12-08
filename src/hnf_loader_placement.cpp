@@ -46,7 +46,7 @@ bool HnfLoader::load_tensor(std::ifstream& f, const TensorEntry& entry,
     const bool packed_experts = (dtype == helios::dtype::HQ44() || dtype == helios::dtype::HQ52()) &&
                                 entry.shape.size() == 3;
     if ((helios::dtype::hqs_v3(dtype) || dtype == helios::dtype::HQ44() || dtype == helios::dtype::HQ8() ||
-         packed_experts) &&
+         dtype == helios::dtype::HQ31G16() || packed_experts) &&
         ((entry.shape.size() != 2 && !packed_experts) || entry.shape.back() % 256 != 0)) {
         std::cerr << "HnfLoader: x.3 requires a matrix with complete row blocks: " << entry.name << std::endl;
         return false;

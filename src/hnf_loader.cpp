@@ -365,6 +365,7 @@ DTypeID HnfLoader::dtype_from_string(const std::string& name) const {
     // cuantizador. Un fichero antiguo que los traiga da DTYPE_INVALID y el
     // loader lo rechaza con mensaje claro, en vez de malinterpretar los bytes.
     if (s == "hq31") return dtype::HQ31();
+    if (s == "hq31_g16") return dtype::HQ31G16();
     if (s == "hq41") return dtype::HQ41();
     if (s == "hq51") return dtype::HQ51();
     if (s == "hq62") return dtype::HQ62();
