@@ -339,6 +339,30 @@ void test_gm4x_v2_rejections() {
     std::cout << "PASS: GM4X v2 rejections" << std::endl;
 }
 
+// Los down de unas capas en HQ52 y el resto en HQ44: cada matriz se lee por su lado.
+void test_gm4x_hq52_experts() {
+    constexpr size_t down = sizeof(Gemma4ExtensionV2HeaderBin) + offsetof(Gemma4LayerConfigV2Bin, down);
+    std::vector<uint8_t> hq52 = read_fixture("valid-layer0-hq44.bin");
+    poke(hq52, down + 4, uint32_t{GEMMA4_MOE_STORAGE_HQ52});
+    poke(hq52, down + 28, uint32_t{3});
+    poke(hq52, down + 32, uint64_t{3 * 184});
+    poke(hq52, down + 40, uint64_t{3 * 184 * 2816});
+    HnfLoader loader;
+    require(load_extension(hq52, loader), "HQ52 down must load: " + loader.last_error());
+    const Gemma4LayerConfig& layer = loader.gemma4_config().layers.at(0);
+    require(layer.moe_down.storage == GEMMA4_MOE_STORAGE_HQ52 && layer.moe_down.row_bytes == 3 * 184 &&
+            layer.moe_down.expert_stride == 3 * 184 * 2816u &&
+            layer.moe_gate_up.storage == GEMMA4_MOE_STORAGE_HQ44, "HQ52 down next to an HQ44 gate_up");
+
+    std::vector<uint8_t> layout = hq52;
+    poke(layout, down + 28, uint32_t{1});
+    require_rejected("HQ52 with the HQ44 layout", layout);
+    std::vector<uint8_t> row_bytes = hq52;
+    poke(row_bytes, down + 32, uint64_t{3 * 152});
+    require_rejected("HQ52 with HQ44 row bytes", row_bytes);
+    std::cout << "PASS: GM4X HQ52 experts" << std::endl;
+}
+
 void test_moe_tensor_contract() {
     HnfLoader loader;
     require(load_extension(read_fixture("valid-layer0-hq44.bin"), loader),
@@ -452,6 +476,7 @@ int main(int argc, char** argv) {
     test_corrupt_mock_is_rejected();
     test_gm4x_v2_layouts();
     test_gm4x_v2_rejections();
+    test_gm4x_hq52_experts();
     test_moe_tensor_contract();
     if (argc == 2) inspect_real_hnf(argv[1]);
     if (argc > 2) {

@@ -105,7 +105,7 @@ struct Gemma4MoeMatrixBin {
     uint32_t physical_rows;
     uint32_t physical_cols;
     uint32_t experts;
-    uint32_t layout;                 // 0=float, 1=HQ44
+    uint32_t layout;                 // 0=float, 1=HQ44, 2=HQ8, 3=HQ52
     uint64_t row_bytes;
     uint64_t expert_stride;
 };
@@ -140,7 +140,8 @@ enum Gemma4MoeStorage : uint32_t {
     GEMMA4_MOE_STORAGE_BF16 = 1,
     GEMMA4_MOE_STORAGE_FP32 = 2,
     GEMMA4_MOE_STORAGE_HQ44 = 3,
-    GEMMA4_MOE_STORAGE_HQ8 = 4,     // solo down compartido: los kernels MoE leen FP16 o HQ44
+    GEMMA4_MOE_STORAGE_HQ8 = 4,     // solo down compartido: los kernels MoE leen FP16, HQ44 o HQ52
+    GEMMA4_MOE_STORAGE_HQ52 = 5,    // 184 B por 256 columnas, como el hq52 denso
 };
 
 constexpr uint32_t GEMMA4_EXT_FLAG_PLE              = (1u << 0);

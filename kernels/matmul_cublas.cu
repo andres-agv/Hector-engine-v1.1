@@ -331,6 +331,17 @@ void launch_matmul_hq52_cublas(
         input, weights, output, M, K, N, stream);
 }
 
+// A un buffer propio: los expertos MoE multiplican luego con acumulación en FP32.
+void launch_dequant_hq52(const uint8_t* weights, half* output, int K, int N, cudaStream_t stream) {
+    const int total_groups = (K + hqs::GROUP_SIZE - 1) / hqs::GROUP_SIZE;
+    dim3 grid(N, (total_groups + 255) / 256);
+    if (K % hqs::GROUP_SIZE == 0) {
+        dequant_hq_symmetric_kernel<5, hqs::HQ52_BLOCK_SIZE, true><<<grid, 256, 0, stream>>>(weights, output, K, N);
+    } else {
+        dequant_hq_symmetric_kernel<5, hqs::HQ52_BLOCK_SIZE><<<grid, 256, 0, stream>>>(weights, output, K, N);
+    }
+}
+
 void launch_matmul_fp16_cublas(
     const half* A, const half* B, half* C,
     int M, int K, int N,

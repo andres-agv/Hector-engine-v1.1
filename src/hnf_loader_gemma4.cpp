@@ -16,9 +16,10 @@ static bool parse_gemma4_moe_matrix(const Gemma4MoeMatrixBin& bin, uint32_t role
     constexpr uint64_t limit = std::numeric_limits<uint64_t>::max();
     const bool hq44 = bin.storage == GEMMA4_MOE_STORAGE_HQ44;
     const bool hq8 = bin.storage == GEMMA4_MOE_STORAGE_HQ8;
-    if (bin.role != role || bin.storage > GEMMA4_MOE_STORAGE_HQ8 ||
+    const bool hq52 = bin.storage == GEMMA4_MOE_STORAGE_HQ52;
+    if (bin.role != role || bin.storage > GEMMA4_MOE_STORAGE_HQ52 ||
         (hq8 && role != GEMMA4_MOE_ROLE_SHARED_DOWN) ||
-        bin.layout != (hq44 ? 1u : hq8 ? 2u : 0u) || bin.rows != rows || bin.logical_cols != cols ||
+        bin.layout != (hq44 ? 1u : hq8 ? 2u : hq52 ? 3u : 0u) || bin.rows != rows || bin.logical_cols != cols ||
         bin.physical_rows != rows || bin.physical_cols != (cols + 255) / 256 * 256 ||
         bin.experts != experts) {
         return false;
@@ -32,6 +33,7 @@ static bool parse_gemma4_moe_matrix(const Gemma4MoeMatrixBin& bin, uint32_t role
         case GEMMA4_MOE_STORAGE_FP32: row_bytes = uint64_t{bin.physical_cols} * 4; break;
         case GEMMA4_MOE_STORAGE_HQ44: row_bytes = uint64_t{bin.physical_cols} / 256 * 152; break;
         case GEMMA4_MOE_STORAGE_HQ8:  row_bytes = uint64_t{bin.physical_cols} / 256 * 272; break;
+        case GEMMA4_MOE_STORAGE_HQ52: row_bytes = uint64_t{bin.physical_cols} / 256 * 184; break;
         default:                      row_bytes = uint64_t{bin.physical_cols} * 2; break;
     }
     if (bin.row_bytes != row_bytes || rows > limit / row_bytes ||

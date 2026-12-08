@@ -50,6 +50,14 @@ void launch_matmul_hq52(
     const half* input, const uint8_t* weights, half* output,
     int M, int K, int N, cudaStream_t stream = nullptr
 );
+void launch_dequant_hq52(const uint8_t*, half*, int K, int N, cudaStream_t stream = nullptr);
+// Expertos MoE en HQ5.2: un GEMV [N, K] por cada uno de los `slots` expertos de
+// `indices`, que se leen al ejecutar (capturable en un CUDA Graph). Mismos bits que
+// launch_matmul_hq52 con M = 1. Ver launch_moe_experts_decode para slot_map y cache.
+void launch_gemv_hq52_indexed(const half* input, const int32_t* indices, const uint8_t* weights, half* output,
+                              size_t expert_stride, int input_stride, int slots, int K, int N,
+                              cudaStream_t stream, const int32_t* slot_map = nullptr,
+                              const uint8_t* cache = nullptr);
 
 // Experimental x.3. group is part of the on-disk dtype (16 or 32).
 void launch_matmul_hqs_v3(const half*, const uint8_t*, half*, int M, int K, int N,

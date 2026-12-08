@@ -285,16 +285,30 @@ void check(cudaError_t error, const char* where) {
     }
 }
 
+// Bytes de un experto de [rows, columns] en superbloques de 256 columnas.
+size_t packed_stride(MoeWeights format, int rows, int columns) {
+    const size_t block = format == MoeWeights::HQ44 ? size_t(hqs_v4::BLOCK_BYTES) : size_t(hqs::HQ52_BLOCK_SIZE);
+    return size_t(rows) * (columns / 256) * block;
+}
+
 // HQ44 usa 1x8u4 fijo: el sintonizador lanza y sincroniza, y eso no cabe en un
 // grafo. Es el mejor en la 4070 Ti y queda a menos del 2 % en la 2080 Ti.
-void indexed_gemv(const half* input, const int32_t* indices, const void* matrix, bool hq44, half* output,
+// HQ52 usa la geometría A del GEMV de siempre (un warp por fila).
+void indexed_gemv(const half* input, const int32_t* indices, const void* matrix, MoeWeights format, half* output,
                   int input_stride, int K, int rows, int columns, cudaStream_t stream,
                   const int32_t* slot_map = nullptr, const void* cache = nullptr) {
-    if (hq44) {
+    if (format == MoeWeights::HQ52) {
+        if (columns % 256) throw std::invalid_argument("MoE decode: HQ52 exige columnas múltiplo de 256");
+        launch_gemv_hq52_indexed(input, indices, static_cast<const uint8_t*>(matrix), output,
+                                 packed_stride(format, rows, columns), input_stride, K, columns, rows, stream,
+                                 slot_map, static_cast<const uint8_t*>(cache));
+        return;
+    }
+    if (format == MoeWeights::HQ44) {
         if (columns % 256) throw std::invalid_argument("MoE decode: HQ44 exige columnas múltiplo de 256");
         hqs_v4::launch_gemv2_indexed<1, 8, 4>(
             input, indices, static_cast<const uint8_t*>(matrix), output,
-            size_t(rows) * (columns / 256) * hqs_v4::BLOCK_BYTES, input_stride, K, columns, rows, stream,
+            packed_stride(format, rows, columns), input_stride, K, columns, rows, stream,
             slot_map, static_cast<const uint8_t*>(cache));
         return;
     }
@@ -377,7 +391,7 @@ void launch_moe_route(const float* logits, const half* expert_scale, int32_t* in
 }
 
 void launch_moe_experts_decode(const half* input, const int32_t* indices, const float* weights,
-                               const void* gate_up, bool gate_up_hq44, const void* down, bool down_hq44,
+                               const void* gate_up, MoeWeights gate_up_format, const void* down, MoeWeights down_format,
                                half* gate_up_scratch, half* hidden_scratch, half* rows_scratch, half* output,
                                int K, int H, int I, int P, cudaStream_t stream, bool silu,
                                const MoeExpertCache* cache) {
@@ -398,19 +412,19 @@ void launch_moe_experts_decode(const half* input, const int32_t* indices, const 
             moe_fetch(cache->slot_map, host_indices, size_t(K));
         }
         moe_cache_record_kernel<<<1, K, 0, stream>>>(indices, cache->slot_map, cache->record, K);
-        indexed_gemv(input, indices, gate_up, gate_up_hq44, gate_up_scratch, 0, K, 2 * I, H, stream,
+        indexed_gemv(input, indices, gate_up, gate_up_format, gate_up_scratch, 0, K, 2 * I, H, stream,
                      cache->slot_map, cache->gate_up);
         moe_gate_up_mul_kernel<<<blocks_for(size_t(K) * P), MOE_BLOCK, 0, stream>>>(
             gate_up_scratch, hidden_scratch, K, I, P, silu ? 1 : 0);
-        indexed_gemv(hidden_scratch, indices, down, down_hq44, rows_scratch, P, K, H, P, stream,
+        indexed_gemv(hidden_scratch, indices, down, down_format, rows_scratch, P, K, H, P, stream,
                      cache->slot_map, cache->down);
         moe_weighted_sum_kernel<<<blocks_for(H), MOE_BLOCK, 0, stream>>>(rows_scratch, weights, output, K, H);
         return;
     }
-    indexed_gemv(input, indices, gate_up, gate_up_hq44, gate_up_scratch, 0, K, 2 * I, H, stream);
+    indexed_gemv(input, indices, gate_up, gate_up_format, gate_up_scratch, 0, K, 2 * I, H, stream);
     moe_gate_up_mul_kernel<<<blocks_for(size_t(K) * P), MOE_BLOCK, 0, stream>>>(
         gate_up_scratch, hidden_scratch, K, I, P, silu ? 1 : 0);
-    indexed_gemv(hidden_scratch, indices, down, down_hq44, rows_scratch, P, K, H, P, stream);
+    indexed_gemv(hidden_scratch, indices, down, down_format, rows_scratch, P, K, H, P, stream);
     moe_weighted_sum_kernel<<<blocks_for(H), MOE_BLOCK, 0, stream>>>(rows_scratch, weights, output, K, H);
 }
 
@@ -421,15 +435,18 @@ namespace {
 // a 0,09 % en la 2080 Ti respecto a Hgemm.
 constexpr int MOE_GEMM_MIN_ROWS = 9;
 
-void expert_matmul(const half* input, const void* weights, bool hq44, size_t expert, size_t stride,
+void expert_matmul(const half* input, const void* weights, MoeWeights format, size_t expert, size_t stride,
                    half* dequant, half* output, int M, int K, int N, cudaStream_t stream) {
-    if (hq44) {
+    if (format != MoeWeights::FP16) {
         const uint8_t* matrix = static_cast<const uint8_t*>(weights) + expert * stride;
+        const bool hq44 = format == MoeWeights::HQ44;
         if (M < MOE_GEMM_MIN_ROWS) {
-            launch_matmul_hq44(input, matrix, output, M, K, N, stream);
+            if (hq44) launch_matmul_hq44(input, matrix, output, M, K, N, stream);
+            else launch_matmul_hq52(input, matrix, output, M, K, N, stream);
             return;
         }
-        launch_dequant_hq44(matrix, dequant, K, N, stream);
+        if (hq44) launch_dequant_hq44(matrix, dequant, K, N, stream);
+        else launch_dequant_hq52(matrix, dequant, K, N, stream);
         launch_matmul_fp16_cublas(input, dequant, output, M, K, N, stream);
     } else {
         launch_matmul_fp16_cublas(input, static_cast<const half*>(weights) + expert * stride, output,
@@ -471,7 +488,7 @@ void launch_pad_columns_fp16(const half* input, half* output, int M, int logical
 }
 
 void run_moe_experts_reference(const half* input, const int32_t* indices, const float* weights,
-                               const void* gate_up, bool gate_up_hq44, const void* down, bool down_hq44,
+                               const void* gate_up, MoeWeights gate_up_format, const void* down, MoeWeights down_format,
                                half* output, int L, int E, int K, int H, int I, int P, cudaStream_t stream,
                                bool silu, const MoeExpertCache* cache) {
     if (L <= 0 || E <= 0 || K <= 0 || H <= 0 || I <= 0 || P < I) {
@@ -514,10 +531,10 @@ void run_moe_experts_reference(const half* input, const int32_t* indices, const 
     DeviceBuffer<float> device_weights(max_rows);
     check(cudaMemset(sums.data, 0, size_t(L) * H * sizeof(float)), "limpiar suma");
 
-    // Unidades de cada puntero: bytes en HQ44, elementos en FP16.
-    const size_t gate_up_stride = gate_up_hq44 ? size_t(2) * I * (H / 256) * hqs_v4::BLOCK_BYTES
-                                               : size_t(2) * I * H;
-    const size_t down_stride = down_hq44 ? size_t(H) * (P / 256) * hqs_v4::BLOCK_BYTES : size_t(H) * P;
+    // Unidades de cada puntero: bytes en HQ44 y HQ52, elementos en FP16.
+    const size_t gate_up_stride = gate_up_format == MoeWeights::FP16 ? size_t(2) * I * H
+                                                                     : packed_stride(gate_up_format, 2 * I, H);
+    const size_t down_stride = down_format == MoeWeights::FP16 ? size_t(H) * P : packed_stride(down_format, H, P);
     for (int expert = 0; expert < E; ++expert) {
         const int M = int(tokens[expert].size());
         if (M == 0) continue;
@@ -532,11 +549,11 @@ void run_moe_experts_reference(const half* input, const int32_t* indices, const 
         const bool cached = cache && slot_of[size_t(expert)] >= 0;
         const size_t place = !cache ? size_t(expert)
                            : cached ? size_t(slot_of[size_t(expert)]) : size_t(-1 - slot_of[size_t(expert)]);
-        expert_matmul(gathered.data, cached ? cache->gate_up : gate_up, gate_up_hq44, place, gate_up_stride, dequant.data,
+        expert_matmul(gathered.data, cached ? cache->gate_up : gate_up, gate_up_format, place, gate_up_stride, dequant.data,
                       gate_up_out.data, M, H, 2 * I, stream);
         moe_gate_up_mul_kernel<<<blocks_for(inner), MOE_BLOCK, 0, stream>>>(gate_up_out.data, hidden.data, M, I, P,
                                                                             silu ? 1 : 0);
-        expert_matmul(hidden.data, cached ? cache->down : down, down_hq44, place, down_stride, dequant.data, rows.data,
+        expert_matmul(hidden.data, cached ? cache->down : down, down_format, place, down_stride, dequant.data, rows.data,
                       M, P, H, stream);
         moe_scatter_add_kernel<<<blocks_for(count), MOE_BLOCK, 0, stream>>>(
             rows.data, device_tokens.data, device_weights.data, sums.data, M, H);

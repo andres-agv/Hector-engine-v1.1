@@ -12,6 +12,7 @@
 #include <cstdlib>
 #include <cmath>
 #include <cstdint>
+#include <stdexcept>
 
 namespace helios {
 namespace kernels {
@@ -115,30 +116,17 @@ __global__ void gemv_hq_symmetric_kernel(
     }
 }
 
-// La geometría A (un warp por fila) sin pasar la entrada por memoria compartida.
-// En el lm_head del E4B (K=2560, N=262144) el kernel de arriba lanza 65.536
-// bloques de 4 filas, y cada uno copia los 5 KB de entrada y espera en un
-// __syncthreads antes de leer un solo peso: ~335 MB de tráfico extra frente a
-// 482 MB de pesos. Aquí cada lane lee sus 8 halves de entrada con __ldg (la
-// entrada entera cabe en L1) y los pesos con palabras de 32 bits.
-//
-// Bits idénticos a A: los mismos fmaf en el mismo orden, superbloques pares en
-// acc y nones en acc_odd, y la misma reducción. Así una decisión «A» guardada en
-// tune.cache sigue certificando la misma trayectoria greedy.
-// Exige K % 256 == 0, entrada alineada a 16 bytes y pesos a 4.
-template<int BITS, int BLOCK_BYTES, int RPB>
-__global__ void gemv_hq_symmetric_rowwarp_kernel(
-    const half* __restrict__ input,
-    const uint8_t* __restrict__ weights,
-    half* __restrict__ output,
-    int K, int N
+// Una fila por warp, sin pasar la entrada por memoria compartida: cada lane lleva el
+// grupo de 8 pesos `lane` de cada superbloque. Suma los superbloques pares en acc y
+// los nones en acc_odd, como la geometría A, y devuelve el total en el lane 0.
+// VEC lee la entrada en palabras de 16 bytes (hace falta alinearla a 16); sin VEC la
+// lee half a half, con los mismos fmaf en el mismo orden.
+// Exige K % 256 == 0 y la fila alineada a 4 bytes.
+template<int BITS, int BLOCK_BYTES, bool VEC>
+__device__ __forceinline__ float symmetric_row_dot(
+    const half* __restrict__ input, const uint8_t* __restrict__ row_weights, int total_sb, int lane
 ) {
     using namespace hqs;
-    const int lane = threadIdx.x % 32;
-    const int row = blockIdx.x * RPB + threadIdx.x / 32;
-    if (row >= N) return;
-    const int total_sb = K / SUPER_BLOCK_SIZE;
-    const uint8_t* row_weights = weights + size_t(row) * total_sb * BLOCK_BYTES;
     const uint4* input4 = reinterpret_cast<const uint4*>(input);
     // q_step del grupo `lane`: 5 bits a partir del bit lane*5 de los bytes 4..24.
     const int q_word = 1 + (lane * 5) / 32;
@@ -149,7 +137,14 @@ __global__ void gemv_hq_symmetric_rowwarp_kernel(
     #pragma unroll 2
     for (int sb = 0; sb < total_sb; ++sb) {
         const uint32_t* block32 = reinterpret_cast<const uint32_t*>(row_weights + size_t(sb) * BLOCK_BYTES);
-        const uint4 x4 = __ldg(input4 + sb * (SUPER_BLOCK_SIZE / 8) + lane);
+        uint4 x4;
+        if constexpr (VEC) {
+            x4 = __ldg(input4 + sb * (SUPER_BLOCK_SIZE / 8) + lane);
+        } else {
+            half* staged = reinterpret_cast<half*>(&x4);
+            #pragma unroll
+            for (int i = 0; i < GROUP_SIZE; ++i) staged[i] = input[sb * SUPER_BLOCK_SIZE + lane * GROUP_SIZE + i];
+        }
         const uint32_t h0 = __ldg(block32);
         const uint32_t q_step = __funnelshift_r(__ldg(block32 + q_word), __ldg(block32 + q_word + 1), q_shift) & 0x1f;
         const float d_step = __half2float(__ushort_as_half(uint16_t(h0 & 0xffff)));
@@ -184,7 +179,64 @@ __global__ void gemv_hq_symmetric_rowwarp_kernel(
         acc += __shfl_down_sync(0xffffffff, acc, offset);
         acc_odd += __shfl_down_sync(0xffffffff, acc_odd, offset);
     }
-    if (lane == 0) output[row] = __float2half(acc + acc_odd);
+    return acc + acc_odd;
+}
+
+// La geometría A (un warp por fila) sin pasar la entrada por memoria compartida.
+// En el lm_head del E4B (K=2560, N=262144) el kernel de arriba lanza 65.536
+// bloques de 4 filas, y cada uno copia los 5 KB de entrada y espera en un
+// __syncthreads antes de leer un solo peso: ~335 MB de tráfico extra frente a
+// 482 MB de pesos. Aquí cada lane lee sus 8 halves de entrada con __ldg (la
+// entrada entera cabe en L1) y los pesos con palabras de 32 bits.
+//
+// Bits idénticos a A: los mismos fmaf en el mismo orden, superbloques pares en
+// acc y nones en acc_odd, y la misma reducción. Así una decisión «A» guardada en
+// tune.cache sigue certificando la misma trayectoria greedy.
+// Exige K % 256 == 0, entrada alineada a 16 bytes y pesos a 4.
+template<int BITS, int BLOCK_BYTES, int RPB>
+__global__ void gemv_hq_symmetric_rowwarp_kernel(
+    const half* __restrict__ input,
+    const uint8_t* __restrict__ weights,
+    half* __restrict__ output,
+    int K, int N
+) {
+    const int lane = threadIdx.x % 32;
+    const int row = blockIdx.x * RPB + threadIdx.x / 32;
+    if (row >= N) return;
+    const int total_sb = K / hqs::SUPER_BLOCK_SIZE;
+    const float sum = symmetric_row_dot<BITS, BLOCK_BYTES, true>(
+        input, weights + size_t(row) * total_sb * BLOCK_BYTES, total_sb, lane);
+    if (lane == 0) output[row] = __float2half(sum);
+}
+
+// Expertos MoE en HQ5.2: un GEMV por experto elegido, con la dirección calculada aquí
+// dentro para que valga en un CUDA Graph (`indices` se lee en cada ejecución). La salida
+// de cada fila es la de la geometría A del GEMV de siempre, bit a bit.
+// Con caché de expertos, `weights` es la copia en RAM y `cache` los huecos de VRAM: el
+// mapa da el hueco (>= 0) o el sitio en la copia en RAM (-1 - sitio).
+template<int BITS, int BLOCK_BYTES, int RPB, bool VEC>
+__global__ void gemv_hq_symmetric_indexed_kernel(
+    const half* __restrict__ input, const int32_t* __restrict__ indices,
+    const uint8_t* __restrict__ weights, half* __restrict__ output,
+    size_t expert_stride, int input_stride, int K, int N,
+    const int32_t* __restrict__ slot_map, const uint8_t* __restrict__ cache
+) {
+    const int blocks_per_expert = (N + RPB - 1) / RPB;
+    const int slot = blockIdx.x / blocks_per_expert;
+    const int lane = threadIdx.x % 32;
+    const int row = (blockIdx.x % blocks_per_expert) * RPB + threadIdx.x / 32;
+    if (row >= N) return;
+    const int expert = indices[slot];
+    const uint8_t* matrix = weights + size_t(expert) * expert_stride;
+    if (slot_map) {
+        const int cached = slot_map[expert];
+        matrix = cached >= 0 ? cache + size_t(cached) * expert_stride
+                             : weights + size_t(-1 - cached) * expert_stride;
+    }
+    const int total_sb = K / hqs::SUPER_BLOCK_SIZE;
+    const float sum = symmetric_row_dot<BITS, BLOCK_BYTES, VEC>(
+        input + size_t(slot) * input_stride, matrix + size_t(row) * total_sb * BLOCK_BYTES, total_sb, lane);
+    if (lane == 0) output[size_t(slot) * N + row] = __float2half(sum);
 }
 
 template<int BITS, int BLOCK_BYTES, int WPR, int RPB>
@@ -229,6 +281,27 @@ static void launch_hq52_B(const half* in, const uint8_t* w, half* out, int K, in
 }
 static void launch_hq52_C(const half* in, const uint8_t* w, half* out, int K, int N, cudaStream_t s) {
     launch_symmetric<5, hqs::HQ52_BLOCK_SIZE, CCC_WPR, CCC_RPB>(in, w, out, K, N, s);
+}
+
+void launch_gemv_hq52_indexed(
+    const half* input, const int32_t* indices, const uint8_t* weights, half* output,
+    size_t expert_stride, int input_stride, int slots, int K, int N, cudaStream_t stream,
+    const int32_t* slot_map, const uint8_t* cache
+) {
+    constexpr int ROWS = 8;
+    if (K % hqs::SUPER_BLOCK_SIZE != 0 || expert_stride % 4 != 0 ||
+        (reinterpret_cast<uintptr_t>(weights) & 3u) != 0 || (reinterpret_cast<uintptr_t>(cache) & 3u) != 0) {
+        throw std::invalid_argument("MoE HQ5.2: hacen falta columnas múltiplo de 256 y pesos alineados a 4 bytes");
+    }
+    const int blocks = slots * ((N + ROWS - 1) / ROWS);
+    // Cada experto lee su entrada en input + slot * input_stride: el paso también cuenta.
+    if ((reinterpret_cast<uintptr_t>(input) & 15u) == 0 && input_stride % 8 == 0) {
+        gemv_hq_symmetric_indexed_kernel<5, hqs::HQ52_BLOCK_SIZE, ROWS, true><<<blocks, ROWS * 32, 0, stream>>>(
+            input, indices, weights, output, expert_stride, input_stride, K, N, slot_map, cache);
+    } else {
+        gemv_hq_symmetric_indexed_kernel<5, hqs::HQ52_BLOCK_SIZE, ROWS, false><<<blocks, ROWS * 32, 0, stream>>>(
+            input, indices, weights, output, expert_stride, input_stride, K, N, slot_map, cache);
+    }
 }
 
 // ============================================================================

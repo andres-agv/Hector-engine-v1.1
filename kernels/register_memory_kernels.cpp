@@ -16,7 +16,13 @@ namespace kernels {
 // ============================================================================
 
 static bool moe_expert_dtype(const TensorInfo& tensor) {
-    return tensor.dtype == dtype::FP16() || tensor.dtype == dtype::HQ44();
+    return tensor.dtype == dtype::FP16() || tensor.dtype == dtype::HQ44() || tensor.dtype == dtype::HQ52();
+}
+
+static MoeWeights moe_weights(const TensorInfo& tensor) {
+    if (tensor.dtype == dtype::HQ44()) return MoeWeights::HQ44;
+    if (tensor.dtype == dtype::HQ52()) return MoeWeights::HQ52;
+    return MoeWeights::FP16;
 }
 
 // La caché de expertos, si la orden la trae: a partir de `first`, los expertos de la
@@ -214,7 +220,7 @@ void register_memory_kernels(Engine& engine) {
             throw std::runtime_error("MOE_EXPERTS: missing tensors");
         }
         if (!moe_expert_dtype(*gate_up) || !moe_expert_dtype(*down)) {
-            throw std::runtime_error("MOE_EXPERTS: experts must be FP16 or HQ44");
+            throw std::runtime_error("MOE_EXPERTS: experts must be FP16, HQ44 or HQ52");
         }
         const MoeExpertShape shape = moe_expert_shape(*input, *gate_up, *down, *output);
         MoeExpertCache cache;
@@ -226,7 +232,7 @@ void register_memory_kernels(Engine& engine) {
         }
         run_moe_experts_reference(
             as_fp16_const(input), as_i32(indices), static_cast<const float*>(weights->ptr),
-            gate_up->ptr, gate_up->dtype == dtype::HQ44(), down->ptr, down->dtype == dtype::HQ44(),
+            gate_up->ptr, moe_weights(*gate_up), down->ptr, moe_weights(*down),
             as_fp16(output), static_cast<int>(tokens), static_cast<int>(shape.experts),
             static_cast<int>(indices->numel() / tokens), static_cast<int>(hidden),
             static_cast<int>(shape.inner), static_cast<int>(shape.physical), ctx.stream,
@@ -248,7 +254,7 @@ void register_memory_kernels(Engine& engine) {
             throw std::runtime_error("MOE_EXPERTS_DECODE: missing tensors");
         }
         if (!moe_expert_dtype(*gate_up) || !moe_expert_dtype(*down)) {
-            throw std::runtime_error("MOE_EXPERTS_DECODE: experts must be FP16 or HQ44");
+            throw std::runtime_error("MOE_EXPERTS_DECODE: experts must be FP16, HQ44 or HQ52");
         }
         const MoeExpertShape shape = moe_expert_shape(*input, *gate_up, *down, *output);
         MoeExpertCache cache;
@@ -263,7 +269,7 @@ void register_memory_kernels(Engine& engine) {
         }
         launch_moe_experts_decode(
             as_fp16_const(input), as_i32(indices), static_cast<const float*>(weights->ptr),
-            gate_up->ptr, gate_up->dtype == dtype::HQ44(), down->ptr, down->dtype == dtype::HQ44(),
+            gate_up->ptr, moe_weights(*gate_up), down->ptr, moe_weights(*down),
             as_fp16(gate_up_scratch), as_fp16(hidden_scratch), as_fp16(rows_scratch), as_fp16(output),
             static_cast<int>(top_k), static_cast<int>(shape.hidden), static_cast<int>(shape.inner),
             static_cast<int>(shape.physical), ctx.stream, cmd.get<uint32_t>("silu", 0) != 0,

@@ -34,6 +34,9 @@ void launch_moe_add_gated_shared(const half* input, const half* gate, const half
 // Rellena con ceros cada fila de [M, logical] hasta [M, physical].
 void launch_pad_columns_fp16(const half* input, half* output, int M, int logical, int physical,
                              cudaStream_t stream);
+// Cómo están guardados gate_up o down, cada uno por su lado (y puede cambiar de una capa
+// a otra). HQ44 y HQ52 van en superbloques de 256 columnas, [E, filas, columnas / 256].
+enum class MoeWeights : uint8_t { FP16, HQ44, HQ52 };
 // Caché de expertos, para un MoE cuyos expertos no caben todos en la VRAM. Los tensores de
 // expertos de siempre pasan a ser la copia en RAM, lenta de leer desde la tarjeta (la
 // completa, o solo la reserva con los que no están en VRAM); `gate_up` y `down` son los
@@ -61,15 +64,16 @@ bool moe_fetch_any();
 bool moe_fetch(const int32_t* slot_map, const int32_t* host_indices, size_t count);
 // Un solo token sin pasar por la CPU, capturable en un CUDA Graph: lee `indices` y
 // `weights` al ejecutarse, así que pueden cambiar entre repeticiones del grafo.
-// gate_up y down son FP16 o HQ44, cada uno por su lado.
 void launch_moe_experts_decode(const half* input, const int32_t* indices, const float* weights,
-                               const void* gate_up, bool gate_up_hq44, const void* down, bool down_hq44,
+                               const void* gate_up, MoeWeights gate_up_format,
+                               const void* down, MoeWeights down_format,
                                half* gate_up_scratch, half* hidden_scratch, half* rows_scratch, half* output,
                                int K, int H, int I, int P, cudaStream_t stream, bool silu = false,
                                const MoeExpertCache* cache = nullptr);
 // gate_up es [E, 2I, H] y down [E, H, P]. Sincroniza: no es capturable en un grafo.
 void run_moe_experts_reference(const half* input, const int32_t* indices, const float* weights,
-                               const void* gate_up, bool gate_up_hq44, const void* down, bool down_hq44,
+                               const void* gate_up, MoeWeights gate_up_format,
+                               const void* down, MoeWeights down_format,
                                half* output,
                                int L, int E, int K, int H, int I, int P, cudaStream_t stream, bool silu = false,
                                const MoeExpertCache* cache = nullptr);

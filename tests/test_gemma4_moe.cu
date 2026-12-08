@@ -4,6 +4,7 @@
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
@@ -154,7 +155,7 @@ void test_reference(const std::string& path) {
     cuda_require(cudaMalloc(&doutput, size_t(L) * H * sizeof(half)), "output");
     cudaStream_t stream;
     cuda_require(cudaStreamCreate(&stream), "stream");
-    run_moe_experts_reference(dinput, dindices, dexact, dgate_up, false, ddown, false, doutput, L, E, K, H, I, I, stream);
+    run_moe_experts_reference(dinput, dindices, dexact, dgate_up, MoeWeights::FP16, ddown, MoeWeights::FP16, doutput, L, E, K, H, I, I, stream);
     const double output_error = relative_error(floats(download(doutput, size_t(L) * H)), want_output);
     std::cout << "  expertos: error relativo " << output_error << std::endl;
     require(output_error < 2e-3, "salida de los expertos");
@@ -195,7 +196,7 @@ void test_graph_replay_follows_the_router(const std::string& path) {
     cuda_require(cudaStreamCreate(&capture), "capture stream");
     cuda_require(cudaStreamBeginCapture(capture, cudaStreamCaptureModeThreadLocal), "begin capture");
     launch_moe_route(dlogits, dscale, dindices, dweights, 1, E, K, capture);
-    launch_moe_experts_decode(dinput, dindices, dweights, dgate_up, false, ddown, false, s1, s2, s3, doutput,
+    launch_moe_experts_decode(dinput, dindices, dweights, dgate_up, MoeWeights::FP16, ddown, MoeWeights::FP16, s1, s2, s3, doutput,
                               K, H, I, I, capture);
     cudaGraph_t graph = nullptr;
     cudaGraphExec_t exec = nullptr;
@@ -214,7 +215,7 @@ void test_graph_replay_follows_the_router(const std::string& path) {
         cuda_require(cudaStreamSynchronize(stream), "graph sync");
         seen.push_back(download(dindices, K));
         const auto got = floats(download(doutput, H));
-        run_moe_experts_reference(dinput, dindices, dweights, dgate_up, false, ddown, false, dreference, 1, E, K, H, I, I, stream);
+        run_moe_experts_reference(dinput, dindices, dweights, dgate_up, MoeWeights::FP16, ddown, MoeWeights::FP16, dreference, 1, E, K, H, I, I, stream);
         const double error = relative_error(got, floats(download(dreference, H)));
         require(error < 1e-3, "replay frente a la referencia, token " + std::to_string(token));
     }
@@ -281,7 +282,7 @@ void test_hq44_decode_follows_the_indices() {
     cuda_require(cudaStreamCreate(&stream), "stream");
     cuda_require(cudaStreamCreate(&capture), "capture stream");
     cuda_require(cudaStreamBeginCapture(capture, cudaStreamCaptureModeThreadLocal), "begin capture");
-    launch_moe_experts_decode(dinput, dindices, dweights, dgate_up, true, ddown, true, s1, s2, s3, doutput,
+    launch_moe_experts_decode(dinput, dindices, dweights, dgate_up, MoeWeights::HQ44, ddown, MoeWeights::HQ44, s1, s2, s3, doutput,
                               K, H, I, P, capture);
     cudaGraph_t graph = nullptr;
     cudaGraphExec_t exec = nullptr;
@@ -324,6 +325,108 @@ void test_hq44_decode_follows_the_indices() {
     cudaStreamDestroy(stream);
 }
 
+// Superbloques HQ52 al azar con un paso pequeño: 2 bytes de paso, 20 de pasos de
+// grupo de 5 bits y 160 de códigos.
+std::vector<uint8_t> random_hq52(std::mt19937& rng, size_t blocks) {
+    std::vector<uint8_t> bytes(blocks * helios::hqs::HQ52_BLOCK_SIZE);
+    for (uint8_t& byte : bytes) byte = uint8_t(rng());
+    const uint16_t step = __half_as_ushort(__float2half(0.004f));
+    for (size_t block = 0; block < blocks; ++block) {
+        std::memcpy(&bytes[block * helios::hqs::HQ52_BLOCK_SIZE], &step, sizeof(step));
+    }
+    return bytes;
+}
+
+// Lo que pedía el 26B en 8 GB: gate_up en HQ44 y down en HQ52. El decode, grabado en un
+// grafo, da las mismas filas que el GEMV HQ52 de siempre, y la tanda (GEMV con pocas
+// filas por experto, descuantizar y GEMM con muchas) da lo mismo que el decode.
+void test_hq52_down_next_to_hq44() {
+    constexpr int E = 12, K = 4, H = 512, I = 176, P = 256, L = 16;
+    std::mt19937 rng(23);
+    const size_t gate_up_stride = size_t(2) * I * (H / 256) * hqs_v4::BLOCK_BYTES;
+    const size_t down_stride = size_t(H) * (P / 256) * helios::hqs::HQ52_BLOCK_SIZE;
+    uint8_t* dgate_up = upload(random_hq44(rng, size_t(E) * 2 * I * (H / 256)));
+    uint8_t* ddown = upload(random_hq52(rng, size_t(E) * H * (P / 256)));
+
+    std::vector<float> rows(size_t(L) * H);
+    for (float& value : rows) value = float(int(rng() % 2001) - 1000) * 1.0e-3f;
+    half* dinputs = upload(halves(rows));
+    int32_t* dindices = device_array<int32_t>(K);
+    float* dweights = device_array<float>(K);
+    half* s1 = device_array<half>(size_t(K) * 2 * I);
+    half* s2 = device_array<half>(size_t(K) * P);
+    half* s3 = device_array<half>(size_t(K) * H);
+    half* doutput = device_array<half>(H);
+    half* projected = device_array<half>(2 * I);
+    half* activated = device_array<half>(P);
+    half* expert_row = device_array<half>(H);
+
+    cudaStream_t stream, capture;
+    cuda_require(cudaStreamCreate(&stream), "stream");
+    cuda_require(cudaStreamCreate(&capture), "capture stream");
+    cuda_require(cudaStreamBeginCapture(capture, cudaStreamCaptureModeThreadLocal), "begin capture");
+    launch_moe_experts_decode(dinputs, dindices, dweights, dgate_up, MoeWeights::HQ44, ddown, MoeWeights::HQ52,
+                              s1, s2, s3, doutput, K, H, I, P, capture);
+    cudaGraph_t graph = nullptr;
+    cudaGraphExec_t exec = nullptr;
+    cuda_require(cudaStreamEndCapture(capture, &graph), "end capture");
+    cuda_require(cudaGraphInstantiate(&exec, graph, 0), "instantiate");
+
+    const std::vector<std::vector<int32_t>> choices{{0, 3, 7, 11}, {11, 2, 5, 1}};
+    const std::vector<float> weights{0.4f, 0.3f, 0.2f, 0.1f};
+    cuda_require(cudaMemcpy(dweights, weights.data(), K * sizeof(float), cudaMemcpyHostToDevice), "weights");
+    for (const auto& ids : choices) {
+        cuda_require(cudaMemcpy(dindices, ids.data(), K * sizeof(int32_t), cudaMemcpyHostToDevice), "indices");
+        cuda_require(cudaGraphLaunch(exec, stream), "graph launch");
+        cuda_require(cudaStreamSynchronize(stream), "graph sync");
+        for (int k = 0; k < K; ++k) {
+            hqs_v4::launch_gemv2<1, 8, 4>(dinputs, dgate_up + ids[k] * gate_up_stride, projected, H, 2 * I, stream);
+            launch_moe_gate_up_mul(projected, activated, 1, I, P, stream);
+            launch_matmul_hq52(activated, ddown + ids[k] * down_stride, expert_row, 1, P, H, stream);
+            require(floats(download(s3 + size_t(k) * H, H)) == floats(download(expert_row, H)),
+                    "fila HQ52 del experto " + std::to_string(ids[k]));
+        }
+    }
+
+    // Entrada sin alinear a 16 bytes: el GEMV indexado la lee half a half, con los mismos bits.
+    const std::vector<int32_t> one{5};
+    cuda_require(cudaMemcpy(dindices, one.data(), sizeof(int32_t), cudaMemcpyHostToDevice), "indices");
+    launch_gemv_hq52_indexed(dinputs + 1, dindices, ddown, s3, down_stride, 0, 1, P, H, stream);
+    // El GEMV de siempre pide la entrada alineada: se le da una copia de los mismos valores.
+    half* aligned = device_array<half>(P);
+    cuda_require(cudaMemcpy(aligned, dinputs + 1, P * sizeof(half), cudaMemcpyDeviceToDevice), "copia alineada");
+    launch_matmul_hq52(aligned, ddown + 5 * down_stride, expert_row, 1, P, H, stream);
+    require(floats(download(s3, H)) == floats(download(expert_row, H)), "HQ52 con la entrada sin alinear");
+
+    // La tanda: los expertos 0, 1 y 2 salen en los 16 tokens (GEMM) y el resto en uno o dos (GEMV).
+    std::vector<int32_t> batch_ids;
+    std::vector<float> batch_weights;
+    for (int t = 0; t < L; ++t) {
+        for (int32_t id : {3 + t % 9, 0, 1, 2}) batch_ids.push_back(id);
+        for (float w : weights) batch_weights.push_back(w);
+    }
+    int32_t* dbatch_ids = upload(batch_ids);
+    float* dbatch_weights = upload(batch_weights);
+    half* dbatch = device_array<half>(size_t(L) * H);
+    run_moe_experts_reference(dinputs, dbatch_ids, dbatch_weights, dgate_up, MoeWeights::HQ44, ddown,
+                              MoeWeights::HQ52, dbatch, L, E, K, H, I, P, stream);
+    const auto batch = floats(download(dbatch, size_t(L) * H));
+    double worst = 0.0;
+    for (int t = 0; t < L; ++t) {
+        launch_moe_experts_decode(dinputs + size_t(t) * H, dbatch_ids + size_t(t) * K, dbatch_weights + size_t(t) * K,
+                                  dgate_up, MoeWeights::HQ44, ddown, MoeWeights::HQ52, s1, s2, s3, doutput,
+                                  K, H, I, P, stream);
+        const std::vector<float> want(batch.begin() + size_t(t) * H, batch.begin() + size_t(t + 1) * H);
+        worst = std::max(worst, relative_error(floats(download(doutput, H)), want));
+    }
+    require(worst < 2e-3, "tanda HQ52 frente al decode: " + std::to_string(worst));
+    std::cout << "  HQ52: filas identicas al GEMV de siempre; tanda frente a decode " << worst << std::endl;
+    cudaGraphExecDestroy(exec);
+    cudaGraphDestroy(graph);
+    cudaStreamDestroy(capture);
+    cudaStreamDestroy(stream);
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -333,6 +436,7 @@ int main(int argc, char** argv) {
     test_graph_replay_follows_the_router(argv[1]);
     test_nan_logits_keep_valid_ids();
     test_hq44_decode_follows_the_indices();
+    test_hq52_down_next_to_hq44();
     std::cout << "Gemma 4 MoE OK" << std::endl;
     return 0;
 }
