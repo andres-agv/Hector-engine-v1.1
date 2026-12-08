@@ -16,7 +16,10 @@
 //   i, en max(alto/2, ancho/2) + i en los tres ejes.
 //
 // El texto se recalcula en cada paso (su modulación cambia), partiendo de la salida de txt_in.
-// El residuo va en FP32; lo demás en FP16. El bloque de difusión del HNF tiene que estar cargado.
+// El residuo va en FP32 y llega a 1e9. Lo que pasa del rango de FP16 también: las salidas de q, k,
+// v, o, mlp_up y mlp_down. Lo que tiene que volver a FP16 (v para la atención, la capa oculta de la
+// MLP para mlp_down) se baja con una potencia de 2 que se deshace al sumarlo al residuo. El bloque
+// de difusión del HNF tiene que estar cargado.
 #pragma once
 
 #include "command.hpp"

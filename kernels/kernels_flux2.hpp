@@ -37,10 +37,21 @@ void launch_dit_matmul_f32(const half* input, const half* weight, float* output,
 half* dit_weight_scratch(size_t count);
 // Una proyección por cabezas en FP32 [filas, heads·head_dim] a FP16: + sesgo y, con `norm`, RMSNorm
 // por cabeza y RoPE con las tablas cos/sin desde la fila row0 (q y k antes de la atención).
+// `scale` (opcional, un float en la GPU) divide la salida: v, que no cabe en FP16 en algún bloque.
 void launch_dit_head_prep_f32(const float* in, const half* bias, half* out, const half* norm, const float* cos_table,
-                              const float* sin_table, int row0, int rows, int heads, int head_dim, float eps, cudaStream_t stream);
-void launch_flux2_gated_add_f32(float* h, const half* gate, const float* y, const half* bias, int rows, int width,
-                                cudaStream_t stream);
+                              const float* sin_table, const float* scale, int row0, int rows, int heads, int head_dim, float eps,
+                              cudaStream_t stream);
+// h += gate[c] · (y · escala + bias[c]); la escala es la de la fila (scale_stride 1), una para todo
+// (0) o ninguna (scale nullptr).
+void launch_flux2_gated_add_f32(float* h, const half* gate, const float* y, const half* bias, const float* scale, int scale_stride,
+                                int rows, int width, cudaStream_t stream);
+// La capa oculta de una MLP con GELU (tanh) en FP32: in [filas, width] + sesgo, GELU (queda en `in`)
+// y a FP16 dividida por la escala de su fila (potencia de 2, en row_scale) para que quepa.
+void launch_dit_gelu_scale_f32(float* in, const half* bias, half* out, float* row_scale, int rows, int width, cudaStream_t stream);
+// La escala (potencia de 2) que deja |x + bias| en FP16, acumulada sobre varias llamadas: `reset` la
+// pone a cero antes y `finalize` convierte el máximo acumulado en escala.
+void launch_dit_abs_max_scale(const float* x, const half* bias, float* scale, size_t count, int width, bool reset, bool finalize,
+                              cudaStream_t stream);
 // Paso de Euler del flujo: latents (FP32) += dt * velocity, y su copia en FP16.
 void launch_flux2_euler(float* latents, half* latents16, const half* velocity, float dt, size_t count, cudaStream_t stream);
 

@@ -725,6 +725,9 @@ set(HELIOS_TEST_FLUX2_HNF "" CACHE FILEPATH "HNF de FLUX.2 [klein] para Flux2Pip
 set(HELIOS_TEST_QIMAGE21_HNF "" CACHE FILEPATH "HNF de Qwen-Image-2.1 (hex-image) para QImage21PipelineTest")
 add_executable(test_qimage21_pipeline tests/test_qimage21_pipeline.cpp)
 target_link_libraries(test_qimage21_pipeline PRIVATE helios-engine)
+set(HELIOS_TEST_QIMAGE2512_HNF "" CACHE FILEPATH "HNF de Qwen-Image-2512 con Lightning para QImage2512PipelineTest")
+add_executable(test_qimage2512_pipeline tests/test_qimage2512_pipeline.cpp)
+target_link_libraries(test_qimage2512_pipeline PRIVATE helios-engine)
 add_executable(test_flux2_pipeline tests/test_flux2_pipeline.cpp)
 target_link_libraries(test_flux2_pipeline PRIVATE helios-engine)
 function(helios_model_test name target model)
@@ -746,6 +749,7 @@ helios_model_test(SessionIsolationTest sesiones_test "${HELIOS_TEST_GEMMA4_HNF}"
 helios_model_test(HostRamModelTest test_host_ram "${HELIOS_TEST_GEMMA4_HNF}")
 helios_model_test(Flux2PipelineTest test_flux2_pipeline "${HELIOS_TEST_FLUX2_HNF}")
 helios_model_test(QImage21PipelineTest test_qimage21_pipeline "${HELIOS_TEST_QIMAGE21_HNF}")
+helios_model_test(QImage2512PipelineTest test_qimage2512_pipeline "${HELIOS_TEST_QIMAGE2512_HNF}")
 # helios_runtime en modo imagen (alfa, adjuntos RGBA), con Python sin paquetes de fuera.
 find_package(Python3 COMPONENTS Interpreter QUIET)
 if(Python3_Interpreter_FOUND)

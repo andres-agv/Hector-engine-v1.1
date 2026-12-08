@@ -82,9 +82,9 @@ uint64_t QImage2512Dit::working_bytes(const ModelConfig& config, uint32_t text, 
     const uint64_t F = uint64_t(config.get<int64_t>("dit_mlp_hidden", 0)), C = uint64_t(config.get<int64_t>("dit_in_channels", 0));
     const uint64_t X = uint64_t(config.get<int64_t>("dit_context_dim", 0));
     const uint64_t N = uint64_t(grid_h) * grid_w, T = text, M = T + N;
-    // h y o FP32; n, q, k, v, attn FP16; la capa oculta de la MLP; el contexto normalizado y tras
-    // txt_in; latentes y velocidad; RoPE.
-    return 2 * M * D * 4 + 5 * M * D * 2 + M * F * 2 + T * X * 2 + T * D * 2 + N * C * (4 + 2 + 2) + 2 * M * hd * 4;
+    // h y o FP32; n, q, k, v, attn FP16; la capa oculta de la MLP en FP32 y en FP16, con su escala
+    // por fila; el contexto normalizado y tras txt_in; latentes y velocidad; RoPE.
+    return 2 * M * D * 4 + 5 * M * D * 2 + M * F * (4 + 2) + M * 4 + T * X * 2 + T * D * 2 + N * C * (4 + 2 + 2) + 2 * M * hd * 4;
 }
 
 void QImage2512Dit::prepare(Engine& engine, const ModelConfig& config, uint32_t text, uint32_t grid_h, uint32_t grid_w) {
@@ -131,7 +131,14 @@ void QImage2512Dit::prepare(Engine& engine, const ModelConfig& config, uint32_t 
     // La salida de o y de mlp_down, en FP32: pasa del rango de FP16 (llega a 1e8 antes de la puerta).
     make("_q25d.o", {M, D}, dtype::FP32());
     make("_q25d.up", {M, F}, dtype::FP16());
-    for (const char* base : {"_q25d.h", "_q25d.n", "_q25d.q", "_q25d.k", "_q25d.v", "_q25d.attn", "_q25d.o", "_q25d.up"}) {
+    // La capa oculta de la MLP pasa de FP16 (5e4 y más en la corriente de texto): sale de mlp_up en
+    // FP32 y vuelve a FP16 bajada por fila con una potencia de 2 (uscale), que mlp_down deshace. v,
+    // con una sola escala para las dos corrientes (vscale), porque la atención las mezcla.
+    make("_q25d.up32", {M, F}, dtype::FP32());
+    make("_q25d.uscale", {M, 1}, dtype::FP32());
+    make("_q25d.vscale", {1, 1}, dtype::FP32());
+    for (const char* base : {"_q25d.h", "_q25d.n", "_q25d.q", "_q25d.k", "_q25d.v", "_q25d.attn", "_q25d.o", "_q25d.up", "_q25d.up32",
+                             "_q25d.uscale"}) {
         view(engine, std::string(base) + "_txt", base, 0, T);
         view(engine, std::string(base) + "_img", base, T, N);
     }
@@ -193,10 +200,6 @@ CommandBuffer QImage2512Dit::block(uint32_t index, uint32_t step) const {
     // Las columnas de la fila `step` de la tabla, en unidades del ancho.
     const uint32_t at = 6 * step;
     CommandBuffer cb;
-    const auto linear = [&](const std::string& out, const std::string& in, const std::string& name) {
-        cb.add_matmul(out, in, W(name));
-        cb.add_bias(out, out, Bias(name));
-    };
     for (uint32_t s = 0; s < 2; ++s) {
         const std::string x = std::string("_") + kStreams[s];   // "_txt" / "_img"
         const std::string mod = table(part(index, kStreams[s], "mod"));
@@ -204,15 +207,27 @@ CommandBuffer QImage2512Dit::block(uint32_t index, uint32_t step) const {
             .set("width", D).set("shift_at", at).set("scale_at", at + 1).set("eps", eps_);
         // q, k y v salen de la GEMM en FP32 (k llega a infinito en FP16 en algún bloque) por el búfer
         // de o, libre hasta la atención; el sesgo, la RMSNorm por cabeza y el RoPE de q y k se hacen
-        // en FP32 y solo entonces pasan a FP16.
+        // en FP32 y solo entonces pasan a FP16. v se queda en o hasta saber su escala.
         for (const char* name : {"q", "k", "v"}) {
             const std::string p = part(index, kStreams[s], name);
             cb.add_op(op_id("flux2_matmul_f32"), "_q25d.o" + x).in({"_q25d.n" + x, W(p)});
-            Command& prep = cb.add_op(op_id("flux2_head_prep_f32"), "_q25d." + std::string(name) + x)
+            if (name[0] == 'v') continue;
+            cb.add_op(op_id("flux2_head_prep_f32"), "_q25d." + std::string(name) + x)
+                .in({"_q25d.o" + x, Bias(p), W(p + "_norm"), "_q25d.rope_cos", "_q25d.rope_sin"})
                 .set("heads", heads_).set("head_dim", head_dim_).set("row0", s == 0 ? uint32_t(0) : T).set("eps", eps_);
-            if (name[0] == 'v') prep.in({"_q25d.o" + x, Bias(p)});
-            else prep.in({"_q25d.o" + x, Bias(p), W(p + "_norm"), "_q25d.rope_cos", "_q25d.rope_sin"});
         }
+    }
+    // v llega a 4e4 en algún bloque: una escala para las dos corrientes (la atención las mezcla), que
+    // la suma de o deshace (la atención y o son lineales en v).
+    for (uint32_t s = 0; s < 2; ++s) {
+        const std::string x = std::string("_") + kStreams[s];
+        cb.add_op(op_id("flux2_abs_max_scale"), "_q25d.vscale").in({"_q25d.o" + x, Bias(part(index, kStreams[s], "v"))})
+            .set("reset", uint32_t(s == 0)).set("finalize", uint32_t(s == 1));
+    }
+    for (uint32_t s = 0; s < 2; ++s) {
+        const std::string x = std::string("_") + kStreams[s];
+        cb.add_op(op_id("flux2_head_prep_f32"), "_q25d.v" + x).in({"_q25d.o" + x, Bias(part(index, kStreams[s], "v"))})
+            .set("heads", heads_).set("head_dim", head_dim_).set("eps", eps_).set("scale", std::string("_q25d.vscale"));
     }
     cb.add_op(op_id("attention_prefill_cached"), "_q25d.attn").in({"_q25d.q", "_q25d.k", "_q25d.v"})
         .set("num_heads", heads_).set("num_kv_heads", heads_).set("head_dim", head_dim_)
@@ -221,19 +236,22 @@ CommandBuffer QImage2512Dit::block(uint32_t index, uint32_t step) const {
     for (uint32_t s = last ? 1 : 0; s < 2; ++s) {
         const std::string x = std::string("_") + kStreams[s];
         const std::string mod = table(part(index, kStreams[s], "mod"));
-        // Proyección con salida FP32 y, en la suma con puerta, su sesgo.
-        const auto project = [&](const std::string& in, const char* name, uint32_t gate_at) {
+        // Proyección con salida FP32 y, en la suma con puerta, su sesgo y la escala con que se bajó
+        // su entrada (stride 0: una para todo; 1: una por fila).
+        const auto project = [&](const std::string& in, const char* name, uint32_t gate_at, const std::string& scale, uint32_t stride) {
             const std::string p = part(index, kStreams[s], name);
             cb.add_op(op_id("flux2_matmul_f32"), "_q25d.o" + x).in({in, W(p)});
             cb.add_op(op_id("flux2_gated_add_bias"), "_q25d.h" + x).in({mod, "_q25d.o" + x, Bias(p)}).set("width", D)
-                .set("gate_at", gate_at);
+                .set("gate_at", gate_at).set("scale", scale).set("scale_stride", stride);
         };
-        project("_q25d.attn" + x, "o", at + 2);
+        project("_q25d.attn" + x, "o", at + 2, "_q25d.vscale", 0);
         cb.add_op(op_id("flux2_ln_mod"), "_q25d.n" + x).in({"_q25d.h" + x, mod})
             .set("width", D).set("shift_at", at + 3).set("scale_at", at + 4).set("eps", eps_);
-        linear("_q25d.up" + x, "_q25d.n" + x, part(index, kStreams[s], "mlp_up"));
-        cb.add_op(op::GELU(), "_q25d.up" + x).in({"_q25d.up" + x});
-        project("_q25d.up" + x, "mlp_down", at + 5);
+        const std::string up = part(index, kStreams[s], "mlp_up");
+        cb.add_op(op_id("flux2_matmul_f32"), "_q25d.up32" + x).in({"_q25d.n" + x, W(up)});
+        cb.add_op(op_id("flux2_gelu_scale_f32"), "_q25d.up" + x).in({"_q25d.up32" + x, Bias(up)})
+            .set("scale", "_q25d.uscale" + x);
+        project("_q25d.up" + x, "mlp_down", at + 5, "_q25d.uscale" + x, 1);
     }
     return cb;
 }

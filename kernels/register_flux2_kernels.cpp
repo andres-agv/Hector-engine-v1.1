@@ -48,8 +48,28 @@ void register_flux2_kernels(Engine& engine) {
         need({h, mod, y, bias}, "FLUX2_GATED_ADD_BIAS");
         const int width = int(cmd.get<uint32_t>("width", 0));
         if (y->dtype != dtype::FP32() || y->numel() != h->numel()) throw std::runtime_error("FLUX2_GATED_ADD_BIAS: y FP32 del tamaño del residuo");
+        // "scale": la escala con que se bajó lo que entró en la GEMM (por fila o una sola, "scale_stride").
+        TensorInfo* scale = cmd.has("scale") ? ctx.registry->get(cmd.get<std::string>("scale", "")) : nullptr;
+        if (cmd.has("scale") && (!scale || scale->dtype != dtype::FP32())) throw std::runtime_error("FLUX2_GATED_ADD_BIAS: falta la escala FP32");
         launch_flux2_gated_add_f32(f32(h), as_fp16_const(mod) + size_t(cmd.get<uint32_t>("gate_at", 0)) * width, f32(y),
-                                   as_fp16_const(bias), int(h->numel() / width), width, ctx.stream);
+                                   as_fp16_const(bias), scale ? f32(scale) : nullptr, int(cmd.get<uint32_t>("scale_stride", 0)),
+                                   int(h->numel() / width), width, ctx.stream);
+    });
+    engine.register_kernel(id("flux2_gelu_scale_f32"), [f32, need](ExecContext& ctx, const Command& cmd) {
+        TensorInfo* in = ctx.in(0); TensorInfo* bias = ctx.in(1); TensorInfo* out = ctx.output;
+        TensorInfo* scale = ctx.registry->get(cmd.get<std::string>("scale", ""));
+        need({in, bias, out, scale}, "FLUX2_GELU_SCALE_F32");
+        const int width = int(bias->numel());
+        if (in->dtype != dtype::FP32() || in->numel() != out->numel() || scale->numel() * width != in->numel())
+            throw std::runtime_error("FLUX2_GELU_SCALE_F32: entrada FP32 [filas, ancho], salida igual y una escala por fila");
+        launch_dit_gelu_scale_f32(f32(in), as_fp16_const(bias), as_fp16(out), f32(scale), int(in->numel() / width), width, ctx.stream);
+    });
+    engine.register_kernel(id("flux2_abs_max_scale"), [f32, need](ExecContext& ctx, const Command& cmd) {
+        TensorInfo* x = ctx.in(0); TensorInfo* bias = ctx.in(1); TensorInfo* scale = ctx.output;
+        need({x, bias, scale}, "FLUX2_ABS_MAX_SCALE");
+        if (x->dtype != dtype::FP32() || scale->dtype != dtype::FP32()) throw std::runtime_error("FLUX2_ABS_MAX_SCALE: FP32");
+        launch_dit_abs_max_scale(f32(x), as_fp16_const(bias), f32(scale), x->numel(), int(bias->numel()), cmd.get<uint32_t>("reset", 0) != 0,
+                                 cmd.get<uint32_t>("finalize", 0) != 0, ctx.stream);
     });
     engine.register_kernel(id("flux2_head_prep_f32"), [f32, need](ExecContext& ctx, const Command& cmd) {
         TensorInfo* in = ctx.in(0); TensorInfo* bias = ctx.in(1); TensorInfo* out = ctx.output;
@@ -59,8 +79,12 @@ void register_flux2_kernels(Engine& engine) {
         const int heads = int(cmd.get<uint32_t>("heads", 0)), head_dim = int(cmd.get<uint32_t>("head_dim", 0));
         if (in->dtype != dtype::FP32() || in->numel() != out->numel() || bias->numel() != size_t(heads) * head_dim)
             throw std::runtime_error("FLUX2_HEAD_PREP_F32: entrada FP32 del tamaño de la salida y sesgo de heads·head_dim");
+        // "scale": un float en la GPU que divide la salida (v).
+        TensorInfo* scale = cmd.has("scale") ? ctx.registry->get(cmd.get<std::string>("scale", "")) : nullptr;
+        if (cmd.has("scale") && (!scale || scale->dtype != dtype::FP32())) throw std::runtime_error("FLUX2_HEAD_PREP_F32: falta la escala FP32");
         launch_dit_head_prep_f32(f32(in), as_fp16_const(bias), as_fp16(out), norm ? as_fp16_const(norm) : nullptr,
-                                 norm ? f32(cos) : nullptr, norm ? f32(sin) : nullptr, int(cmd.get<uint32_t>("row0", 0)),
+                                 norm ? f32(cos) : nullptr, norm ? f32(sin) : nullptr, scale ? f32(scale) : nullptr,
+                                 int(cmd.get<uint32_t>("row0", 0)),
                                  int(in->numel() / (size_t(heads) * head_dim)), heads, head_dim, cmd.get<float>("eps", 1e-6f), ctx.stream);
     });
     engine.register_kernel(id("flux2_ln_mod"), [f32, need](ExecContext& ctx, const Command& cmd) {

@@ -175,7 +175,9 @@ void OpTypeRegistry::register_builtins() {
             {"flux2_copy_cols", 1},
             {"flux2_euler", 1},      // la salida son los latentes FP32; velocidad
             {"flux2_matmul_f32", 2},     // entrada FP16, peso (cualquier formato); salida FP32
-            {"flux2_gated_add_bias", 3}}) {  // la salida es el residuo; modulación, y FP32, sesgo
+            {"flux2_gated_add_bias", 3},   // la salida es el residuo; modulación, y FP32, sesgo
+            {"flux2_gelu_scale_f32", 2},   // capa oculta FP32 y sesgo; salida FP16 escalada por fila
+            {"flux2_abs_max_scale", 2}}) {  // x FP32 y sesgo; la salida es la escala (un float)
         info = OpTypeInfo{}; info.name = name; info.category = "flux2";
         info.min_inputs = inputs; info.max_inputs = inputs;
         register_op(info);

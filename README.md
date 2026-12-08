@@ -91,6 +91,24 @@ safetensors; los convierte [Hector-convert-v10](https://github.com/andres-agv/He
   (unos 62 TFLOPS, el 77 % del máximo con acumulación en FP32); un 6 % descuantizar los pesos HQ44,
   que va al límite del ancho de banda; y un 11 % las operaciones elemento a elemento. Ganar de
   verdad pediría GEMM en FP8 (Ada y Blackwell); fusionar lo demás daría en torno a un 5-10 %.
+- **Qwen-Image-2512 con Lightning (Apache 2.0).** El DiT de 20B en 8 pasos:
+  `qimage2512_generate <hnf> "<prompt>" salida.png [--size N] [--seed N]`. El HNF lo escribe el
+  conversor con la LoRA Lightning fusionada y la modulación de cada bloque ya calculada para los 8
+  pasos (tablas `dit.blockN.{img,txt}.mod`), así que un tercio del DiT no va en el fichero; los
+  bloques, en `hq31_g16` (3,75 bits): 10,7 GB en total. Piezas:
+  - codificador: el texto del Qwen2.5-VL 7B por el camino de hex-image, con la norma final;
+  - DiT (`src/qimage2512_dit.*`): 60 bloques de dos corrientes (texto e imagen) con atención conjunta.
+    El residuo llega a 1e9 y lo que sale de las proyecciones pasa del rango de FP16: q, k, v, o,
+    `mlp_up` y `mlp_down` salen de la GEMM en FP32 (`kernels/dit_f32.cu`), y lo que vuelve a FP16 (v
+    para la atención, la capa oculta de la MLP para `mlp_down`) se baja con una potencia de 2 que se
+    deshace al sumar al residuo. Sin eso, algunas indicaciones salían en negro;
+  - VAE: el de Wan 2.1 por el modo 2D de `src/qimage21_vae.*`.
+
+  `tools/qimage/qimage2512_ref.py` es la referencia (diffusers en CPU, cada bloque leído del fichero
+  al usarlo). Con un DiT en HQ8 la velocidad del motor se aparta un 0,45 % de la referencia en el
+  primer paso; en `hq31_g16`, un 9-22 %, que es la cuantización: a ojo, las imágenes salen bien
+  (texto y composición incluidos). A 1024² en la 4070 Ti: 9,1 s el DiT, 0,35 s el codificador y
+  0,28 s el VAE.
 - **Generación de imagen por `helios_runtime`.** Con un HNF de imagen arranca en modo imagen:
   petición `image`, fotos de referencia como adjuntos (también RGBA8) y la imagen de vuelta en RGB8,
   o en RGBA8 con `alpha: true` ([contrato](tools/RUNTIME_PROTOCOL.md)).
@@ -188,6 +206,7 @@ está, CTest las lista como no ejecutadas en vez de darlas por buenas:
 | `HELIOS_TEST_QWEN35_HNF` | Familia Qwen3.5 | `Qwen35SessionTest` |
 | `HELIOS_TEST_FLUX2_HNF` | FLUX.2 [klein] (HQ8 o HQ44) | `Flux2PipelineTest` |
 | `HELIOS_TEST_QIMAGE21_HNF` | Qwen-Image-2.1 en HQ44 (en HQ8, la edición a 1024² no cabe en 12 GB) | `QImage21PipelineTest`, `RuntimeImageTest` (este con Python 3) |
+| `HELIOS_TEST_QIMAGE2512_HNF` | Qwen-Image-2512 con Lightning (`hq31_g16`) | `QImage2512PipelineTest` |
 | `HELIOS_26B_VISION_HNF`, `HELIOS_26B_VISION_ORACLE` | 26B con visión y su oráculo FP32 | `Gemma4VisionRunner26BTest` |
 
 ```bash
@@ -412,7 +431,8 @@ rutas mantienen cada operación fusionada.
   - `tools/flux2/`: referencia de FLUX.2 [klein] con diffusers y sus volcados,
     `flux2_dump`, que compara el motor con ella, y `flux2_generate`, que genera.
   - `tools/qimage/`: lo mismo para Qwen-Image-2.1 (`qimage21_ref.py`, `qimage21_dump`,
-    `qimage21_generate`). `tools/npy.hpp` lee y escribe los volcados de las dos.
+    `qimage21_generate`) y para Qwen-Image-2512 (`qimage2512_ref.py`, `qimage2512_generate`).
+    `tools/npy.hpp` lee y escribe los volcados.
   - `tools/bench/`: bancos de velocidad de los kernels GEMV.
   - `tools/quant_bench/`: banco de fidelidad de la cuantización, con su README.
 - `tests/`: todas las pruebas.

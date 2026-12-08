@@ -43,7 +43,10 @@ ctest --test-dir build --output-on-failure -j 1
   `HELIOS_TEST_GEMMA4_HNF`; antes no estaban en CTest y se habían quedado atrás sin
   que se notara (la primera esperaba los formatos del E4B antiguo; la segunda leía
   la tubería en cp1252 en Windows). En Linux eran 56, 54 pasan y 2 se saltan
-  (2026-12-06), antes de esas dos y de `FileSizeTest`.
+  (2026-12-06), antes de esas dos y de `FileSizeTest`. En Linux el 2026-12-08 (rama
+  `formato-hq31-g16`, con `QImage2512PipelineTest` y `HQ31G16Test`): 65 pruebas; con solo
+  Qwen-Image-2512 configurado, 48 pasan y 17 se saltan, y con hex-image y FLUX.2 pasan también
+  `QImage21PipelineTest`, `Flux2PipelineTest` y `RuntimeImageTest`.
 - `FlashDecodeDefaultTest` vigila que el decode use flash desde el primer token
   (`flash_decode_min_seq` ≤ 64). El kernel se elige al empezar cada turno: con el
   umbral antiguo (1024) las conversaciones cortas se quedaban con la referencia y
@@ -344,6 +347,17 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
   por tamaño de grupo para los dos: GEMV por debajo de 9 filas y, desde ahí, descuantizar a
   FP16 + cuBLAS (el HQ31 de grupos de 8 también lo gana). `test_hq31_g16` los compara con un
   decodificador en CPU escrito desde la descripción del formato.
+- **Qwen-Image-2512 con Lightning** (2026-12-08, rama `formato-hq31-g16`): genera de principio a
+  fin. HNF del conversor (`hnf10 convert --lora ... --pasos 8`, su docs/HNFV10.md §22): LoRA
+  fusionada, modulación en tablas por paso y bloques en `hq31_g16`. Su DiT no cabe en FP16: el
+  residuo llega a 1e9 y q, k, v, o, `mlp_up` y `mlp_down` salen de la GEMM en FP32; v y la capa
+  oculta de la MLP vuelven a FP16 bajadas con una potencia de 2 (`kernels/dit_f32.cu`). Sin la
+  escala de la MLP, la indicación larga del retrato salía en negro (paso 6, bloque 33, corriente de
+  texto). `QImage2512PipelineTest` (`HELIOS_TEST_QIMAGE2512_HNF`) lo vigila. Referencia:
+  `tools/qimage/qimage2512_ref.py`, volcados en `~/Documentos/ref_qimage2512/` del equipo Linux;
+  `dit_check.cu` de esa carpeta corre el DiT del motor con la entrada de la referencia. Con el DiT
+  en HQ8 se aparta un 0,45 % en el primer paso; con `hq31_g16`, un 9-22 % (cuantización), y a ojo
+  las imágenes salen bien. A 1024² en la 4070 Ti, 9,1 s el DiT. Sin probar en 8 GB ni en Windows.
 - **Generación de imagen, en curso** (empezada el 2026-12-06): FLUX.2 [klein] 4B, Apache 2.0,
   elegido por el usuario para tarjetas de 8-12 GB; después, Qwen-Image-2512 (Apache) para las
   grandes. FLUX.3 klein tiene licencia «FLUX Kommunity» (no comercial, exige filtro de
