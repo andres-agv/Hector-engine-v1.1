@@ -35,6 +35,10 @@ void launch_flux2_qk_prep(const half* q_in, const half* k_in, const half* v_in, 
 // h += gate[c] · (y + bias[c]) con y en FP32 (bias puede ser nullptr).
 void launch_dit_matmul_f32(const half* input, const half* weight, float* output, int M, int K, int N, cudaStream_t stream);
 half* dit_weight_scratch(size_t count);
+// Una proyección por cabezas en FP32 [filas, heads·head_dim] a FP16: + sesgo y, con `norm`, RMSNorm
+// por cabeza y RoPE con las tablas cos/sin desde la fila row0 (q y k antes de la atención).
+void launch_dit_head_prep_f32(const float* in, const half* bias, half* out, const half* norm, const float* cos_table,
+                              const float* sin_table, int row0, int rows, int heads, int head_dim, float eps, cudaStream_t stream);
 void launch_flux2_gated_add_f32(float* h, const half* gate, const float* y, const half* bias, int rows, int width,
                                 cudaStream_t stream);
 // Paso de Euler del flujo: latents (FP32) += dt * velocity, y su copia en FP16.

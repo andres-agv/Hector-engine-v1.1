@@ -27,7 +27,57 @@ __global__ void gated_add_f32_kernel(float* __restrict__ h, const half* __restri
     }
 }
 
+__device__ __forceinline__ float block_sum(float v, float* shared) {
+    for (int o = 16; o > 0; o >>= 1) v += __shfl_xor_sync(0xffffffff, v, o);
+    const int warp = threadIdx.x / 32, lane = threadIdx.x % 32;
+    if (lane == 0) shared[warp] = v;
+    __syncthreads();
+    v = threadIdx.x < blockDim.x / 32 ? shared[threadIdx.x] : 0.0f;
+    if (warp == 0) for (int o = 16; o > 0; o >>= 1) v += __shfl_xor_sync(0xffffffff, v, o);
+    if (threadIdx.x == 0) shared[0] = v;
+    __syncthreads();
+    const float total = shared[0];
+    __syncthreads();
+    return total;
+}
+
+// Una cabeza de una fila por bloque, un par por hilo: sesgo y, si hay norma, RMSNorm con su peso y
+// RoPE de pares intercalados desde la fila row0 de las tablas. Todo en FP32; sale en FP16.
+__global__ void head_prep_f32_kernel(const float* __restrict__ in, const half* __restrict__ bias, half* __restrict__ out,
+                                     const half* __restrict__ norm, const float* __restrict__ cos_table,
+                                     const float* __restrict__ sin_table, int row0, int width, int head_dim, float eps) {
+    __shared__ float shared[32];
+    const int r = blockIdx.x, h = blockIdx.y, d = 2 * threadIdx.x;
+    const bool active = d < head_dim;
+    const size_t at = size_t(r) * width + size_t(h) * head_dim + d;
+    const int c = h * head_dim + d;
+    float a = active ? in[at] + __half2float(bias[c]) : 0.0f;
+    float b = active ? in[at + 1] + __half2float(bias[c + 1]) : 0.0f;
+    if (norm) {
+        const float rms = rsqrtf(block_sum(a * a + b * b, shared) / head_dim + eps);
+        if (!active) return;
+        a *= rms * __half2float(norm[d]);
+        b *= rms * __half2float(norm[d + 1]);
+        const float* co = cos_table + size_t(row0 + r) * head_dim;
+        const float* si = sin_table + size_t(row0 + r) * head_dim;
+        const float x = a * co[d] - b * si[d], y = b * co[d + 1] + a * si[d + 1];
+        a = x;
+        b = y;
+    }
+    if (!active) return;
+    out[at] = __float2half(a);
+    out[at + 1] = __float2half(b);
+}
+
 }  // namespace
+
+void launch_dit_head_prep_f32(const float* in, const half* bias, half* out, const half* norm, const float* cos_table,
+                              const float* sin_table, int row0, int rows, int heads, int head_dim, float eps, cudaStream_t stream) {
+    if (rows <= 0) return;
+    const int threads = ((head_dim / 2 + 31) / 32) * 32;
+    head_prep_f32_kernel<<<dim3(rows, heads), threads, 0, stream>>>(in, bias, out, norm, cos_table, sin_table, row0, heads * head_dim,
+                                                                      head_dim, eps);
+}
 
 half* dit_weight_scratch(size_t count) {
     struct Scratch { half* data = nullptr; size_t capacity = 0; };

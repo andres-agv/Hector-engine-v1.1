@@ -202,16 +202,17 @@ CommandBuffer QImage2512Dit::block(uint32_t index, uint32_t step) const {
         const std::string mod = table(part(index, kStreams[s], "mod"));
         cb.add_op(op_id("flux2_ln_mod"), "_q25d.n" + x).in({"_q25d.h" + x, mod})
             .set("width", D).set("shift_at", at).set("scale_at", at + 1).set("eps", eps_);
-        linear("_q25d.q" + x, "_q25d.n" + x, part(index, kStreams[s], "q"));
-        linear("_q25d.k" + x, "_q25d.n" + x, part(index, kStreams[s], "k"));
-        linear("_q25d.v" + x, "_q25d.n" + x, part(index, kStreams[s], "v"));
-        // RMSNorm por cabeza y RoPE en su sitio; v no se toca (v_out es v_in).
-        cb.add_op(op_id("flux2_qk_prep"), "_q25d.q" + x)
-            .in({"_q25d.q" + x, "_q25d.k" + x, "_q25d.v" + x, W(part(index, kStreams[s], "q_norm")),
-                 W(part(index, kStreams[s], "k_norm")), "_q25d.rope_cos", "_q25d.rope_sin"})
-            .set("k_out", "_q25d.k" + x).set("v_out", "_q25d.v" + x).set("in_stride", D).set("out_stride", D)
-            .set("row0", s == 0 ? uint32_t(0) : T).set("rows", s == 0 ? T : N).set("heads", heads_).set("head_dim", head_dim_)
-            .set("eps", eps_);
+        // q, k y v salen de la GEMM en FP32 (k llega a infinito en FP16 en algún bloque) por el búfer
+        // de o, libre hasta la atención; el sesgo, la RMSNorm por cabeza y el RoPE de q y k se hacen
+        // en FP32 y solo entonces pasan a FP16.
+        for (const char* name : {"q", "k", "v"}) {
+            const std::string p = part(index, kStreams[s], name);
+            cb.add_op(op_id("flux2_matmul_f32"), "_q25d.o" + x).in({"_q25d.n" + x, W(p)});
+            Command& prep = cb.add_op(op_id("flux2_head_prep_f32"), "_q25d." + std::string(name) + x)
+                .set("heads", heads_).set("head_dim", head_dim_).set("row0", s == 0 ? uint32_t(0) : T).set("eps", eps_);
+            if (name[0] == 'v') prep.in({"_q25d.o" + x, Bias(p)});
+            else prep.in({"_q25d.o" + x, Bias(p), W(p + "_norm"), "_q25d.rope_cos", "_q25d.rope_sin"});
+        }
     }
     cb.add_op(op_id("attention_prefill_cached"), "_q25d.attn").in({"_q25d.q", "_q25d.k", "_q25d.v"})
         .set("num_heads", heads_).set("num_kv_heads", heads_).set("head_dim", head_dim_)

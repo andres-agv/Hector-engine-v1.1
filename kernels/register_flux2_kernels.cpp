@@ -51,6 +51,18 @@ void register_flux2_kernels(Engine& engine) {
         launch_flux2_gated_add_f32(f32(h), as_fp16_const(mod) + size_t(cmd.get<uint32_t>("gate_at", 0)) * width, f32(y),
                                    as_fp16_const(bias), int(h->numel() / width), width, ctx.stream);
     });
+    engine.register_kernel(id("flux2_head_prep_f32"), [f32, need](ExecContext& ctx, const Command& cmd) {
+        TensorInfo* in = ctx.in(0); TensorInfo* bias = ctx.in(1); TensorInfo* out = ctx.output;
+        need({in, bias, out}, "FLUX2_HEAD_PREP_F32");
+        TensorInfo* norm = ctx.in(2); TensorInfo* cos = ctx.in(3); TensorInfo* sin = ctx.in(4);
+        if (norm) need({cos, sin}, "FLUX2_HEAD_PREP_F32");
+        const int heads = int(cmd.get<uint32_t>("heads", 0)), head_dim = int(cmd.get<uint32_t>("head_dim", 0));
+        if (in->dtype != dtype::FP32() || in->numel() != out->numel() || bias->numel() != size_t(heads) * head_dim)
+            throw std::runtime_error("FLUX2_HEAD_PREP_F32: entrada FP32 del tamaño de la salida y sesgo de heads·head_dim");
+        launch_dit_head_prep_f32(f32(in), as_fp16_const(bias), as_fp16(out), norm ? as_fp16_const(norm) : nullptr,
+                                 norm ? f32(cos) : nullptr, norm ? f32(sin) : nullptr, int(cmd.get<uint32_t>("row0", 0)),
+                                 int(in->numel() / (size_t(heads) * head_dim)), heads, head_dim, cmd.get<float>("eps", 1e-6f), ctx.stream);
+    });
     engine.register_kernel(id("flux2_ln_mod"), [f32, need](ExecContext& ctx, const Command& cmd) {
         TensorInfo* x = ctx.in(0); TensorInfo* mod = ctx.in(1); TensorInfo* out = ctx.output;
         need({x, mod, out}, "FLUX2_LN_MOD");

@@ -180,6 +180,10 @@ void OpTypeRegistry::register_builtins() {
         info.min_inputs = inputs; info.max_inputs = inputs;
         register_op(info);
     }
+    // Entrada FP32 y sesgo; opcionales, la norma por cabeza y las tablas cos y sin (q y k).
+    info = OpTypeInfo{}; info.name = "flux2_head_prep_f32"; info.category = "flux2";
+    info.min_inputs = 2; info.max_inputs = 5;
+    register_op(info);
     // MoE de Qwen: entrada del enrutador sin escalar, y la suma del experto compartido.
     info = OpTypeInfo{}; info.name = "moe_widen"; info.category = "moe";
     info.min_inputs = 1; info.max_inputs = 1;
