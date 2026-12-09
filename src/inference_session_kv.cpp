@@ -1,65 +1,42 @@
-// El KV de una sesión y el estado de sus capas lineales: rebobinar, vaciar, dejar
-// copias y las posiciones del texto. Ver InferenceSession::Impl.
+// Rebobinar, vaciar y dejar copias del estado de una sesión, y las posiciones del texto. Lo que
+// depende del modelo (KV, anillos, capas lineales) lo hace su SessionState; aquí va lo común:
+// los tokens que hay en el KV y las posiciones de Qwen3.5 con visión. Ver InferenceSession::Impl.
 
 #include "inference_session_internal.hpp"
 
 namespace helios {
 
+SessionModel InferenceSession::Impl::session_model() const {
+    SessionModel m{*engine, loader, gb, model_config, arch};
+    m.use_cuda_graphs = M.use_cuda_graphs;
+    if (M.split) {
+        m.secondary_engine = M.secondary_engine.get();
+        m.secondary_gb = &M.secondary_gb;
+        m.split = M.split.get();
+        m.split_boundary = M.split_boundary;
+    }
+    m.max_prefill = max_prefill_tanda(loader, is_gemma4);
+    return m;
+}
+
 InferenceSession::Impl::~Impl() {
     std::lock_guard<std::timed_mutex> lock(M.en_uso);
     engine->sync();
+    if (!state) return;
     invalidate_graphs();
-    // External tensor views must not outlive this session's allocations.
-    if (!kv_prefix.empty()) {
-        linear.release(*engine);
-        if (M.split && !is_gemma4) {
-            // Lo reservado en la segunda GPU se libera con ella activa.
-            M.secondary_engine->activate();
-            secondary_linear.release(*M.secondary_engine);
-            secondary_plain_cache.free();
-            engine->activate();
-        }
-        // Todas las capas del modelo: con capas lineales la caché solo cubre las de
-        // atención y sus nombres no son correlativos.
-        for (uint32_t l = 0; l < arch.num_layers; ++l) {
-            Engine& owner = M.split && l >= M.split_boundary ? *M.secondary_engine : *engine;
-            const auto base = kv_prefix + ".layer" + std::to_string(l);
-            owner.tensors().remove(base + ".k");
-            owner.tensors().remove(base + ".v");
-        }
-    }
-}
-
-void InferenceSession::Impl::invalidate_graphs() {
-    if (M.split) {
-        M.secondary_engine->activate();
-        M.secondary_engine->invalidate_graph();
-        engine->activate();
-    }
-    engine->invalidate_graph();
+    // Las vistas de los tensores no pueden sobrevivir a lo que reservó esta sesión.
+    if (!kv_prefix.empty()) state->release();
 }
 
 void InferenceSession::Impl::rewind(uint32_t p) {
-    if (is_gemma4 && !gemma_kv_cache.rewind_to(p)) {
-        clear(); // The required ring window has already been overwritten.
+    // Un estado recurrente no se deshace: vuelve a su copia más cercana por debajo y la sesión
+    // queda AHÍ, no en p. Quien llama mira position() después.
+    const std::optional<uint32_t> at = state->rewind(p);
+    if (!at) {
+        clear();   // la copia o la ventana del anillo que hacía falta ya no está
         return;
     }
-    // Un estado recurrente no se deshace: se vuelve a la copia más cercana por debajo
-    // y la sesión queda AHÍ, no en p. Quien llama mira position() después.
-    if (linear.active() && p < position()) {
-        sync_all();
-        const std::optional<uint32_t> restored = linear.restore_at_or_before(p);
-        if (secondary_linear.active()) {
-            // Las dos se guardan a la vez, así que caen en la misma copia.
-            M.secondary_engine->activate();
-            const std::optional<uint32_t> other = secondary_linear.restore_at_or_before(p);
-            engine->activate();
-            if (other != restored) { clear(); return; }
-        }
-        if (!restored) { clear(); return; }
-        p = *restored;
-    }
-    if (!is_gemma4) kv_cache.rewind_to(p);
+    p = *at;
     while (!rope_steps.empty() && rope_steps.back().first > p) {
         rope_delta = rope_steps.back().second;
         rope_steps.pop_back();
@@ -69,16 +46,7 @@ void InferenceSession::Impl::rewind(uint32_t p) {
 }
 
 void InferenceSession::Impl::clear() {
-    if (is_gemma4) gemma_kv_cache.reset(); else kv_cache.reset();
-    if (linear.active()) {
-        sync_all();
-        linear.reset();
-        if (secondary_linear.active()) {
-            M.secondary_engine->activate();
-            secondary_linear.reset();
-            engine->activate();
-        }
-    }
+    state->reset();
     kv_tokens.clear();
     kv_tracked = true;
     rope_delta = 0;
@@ -108,24 +76,8 @@ void InferenceSession::Impl::write_positions(const std::vector<int32_t>& rows) {
     put(*engine);
 }
 
-void InferenceSession::Impl::snapshot(bool anchor) {
-    if (!linear.active()) return;
-    sync_all();
-    linear.save(position(), anchor);
-    if (secondary_linear.active()) {
-        M.secondary_engine->activate();
-        secondary_linear.save(position(), anchor);
-        engine->activate();
-    }
-}
+void InferenceSession::Impl::snapshot(bool anchor) { state->snapshot(anchor); }
 
-void InferenceSession::Impl::sync_all() {
-    if (M.split) {
-        M.secondary_engine->activate();
-        M.secondary_engine->sync();
-        engine->activate();
-    }
-    engine->sync();
-}
+void InferenceSession::Impl::sync_all() { state->sync(); }
 
 }  // namespace helios

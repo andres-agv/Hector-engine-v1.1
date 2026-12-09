@@ -75,16 +75,14 @@ bool InferenceSession::run_turn(const std::vector<ChatMessage>& messages,
     // Engine owns a single executable graph. Rebind it at every turn so no
     // session can replay another session's KV pointers or stale scratch shapes.
     s.invalidate_graphs();
-    s.decode_cb_built = false;
-    s.graph_unavailable = false;
-    s.graph_captures = s.graph_replays = s.graph_fallbacks = 0;
+    s.state->retry_graphs();
     struct GraphStatsGuard {
         Impl& session;
         TurnStats& stats;
         ~GraphStatsGuard() {
-            stats.decode_graph_captures = session.graph_captures;
-            stats.decode_graph_replays = session.graph_replays;
-            stats.decode_graph_fallbacks = session.graph_fallbacks;
+            stats.decode_graph_captures = session.state->graph_stats().captures;
+            stats.decode_graph_replays = session.state->graph_stats().replays;
+            stats.decode_graph_fallbacks = session.state->graph_stats().fallbacks;
         }
     } graph_stats{s, *stats};
     stats->cache_position_before = antes;
@@ -301,7 +299,6 @@ bool InferenceSession::run_turn(const std::vector<ChatMessage>& messages,
                 // El prefill visual reescribe las vistas de scratch igual que
                 // forward_batch: el próximo decode tiene que reconstruir las suyas.
                 s.invalidate_graphs();
-                s.decode_cb_built = false;
                 turn.position_delta = s.rope_delta;
                 if (cancel_flag.load(std::memory_order_relaxed)) {
                     prefill_cancelled = true;

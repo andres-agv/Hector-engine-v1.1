@@ -85,7 +85,7 @@ std::vector<int32_t> InferenceSession::Impl::encode(
 
 std::vector<size_t> InferenceSession::Impl::prefill_anchors(const std::vector<int32_t>& ids) const {
     std::vector<size_t> out;
-    if (!linear.active()) return out;
+    if (!state->keeps_snapshots()) return out;
     for (size_t i = ids.size(); i-- > 1 && out.size() < kTurnAnchors;) {
         if (ids[i] == turn_start) out.push_back(i);
     }
@@ -97,7 +97,7 @@ std::vector<size_t> InferenceSession::Impl::prefill_anchors(const std::vector<in
 }
 
 size_t InferenceSession::Impl::thinking_anchor(const std::vector<int32_t>& ids) const {
-    if (!linear.active() || !think_open) return SIZE_MAX;
+    if (!state->keeps_snapshots() || !think_open) return SIZE_MAX;
     const auto it = std::find(ids.rbegin(), ids.rend(), *think_open);
     if (it == ids.rend()) return SIZE_MAX;
     const size_t at = static_cast<size_t>(ids.rend() - it) - 1;

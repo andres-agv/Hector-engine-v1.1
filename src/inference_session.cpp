@@ -39,7 +39,6 @@ uint64_t InferenceSession::expert_ram_reads() const {
 void InferenceSession::reset() {
     std::lock_guard<std::timed_mutex> lock(impl_->M.en_uso);
     impl_->invalidate_graphs();
-    impl_->decode_cb_built = false;
     impl_->clear();
     impl_->sampler.clear_context();
 }
@@ -48,8 +47,7 @@ std::vector<int32_t> InferenceSession::argmax_each(const std::vector<int32_t>& i
     std::lock_guard<std::timed_mutex> lock(impl_->M.en_uso);
     auto& s = *impl_;
     s.invalidate_graphs();
-    s.decode_cb_built = false;
-    s.graph_unavailable = false;
+    s.state->retry_graphs();
     s.clear();
     s.sampler.clear_context();
     s.sample_config = SamplingConfig::greedy();
@@ -61,35 +59,17 @@ std::vector<int32_t> InferenceSession::argmax_each(const std::vector<int32_t>& i
 }
 
 bool InferenceSession::borrows_rings() const {
-    return impl_->is_gemma4 && impl_->gemma_kv_cache.borrows_rings();
+    return impl_->state->borrows_rings();
 }
 
 bool InferenceSession::save_rings() {
     std::lock_guard<std::timed_mutex> lock(impl_->M.en_uso);
-    auto& s = *impl_;
-    if (s.M.split) {
-        s.M.secondary_engine->activate();
-        const bool saved = cudaDeviceSynchronize() == cudaSuccess &&
-                           s.secondary_kv_cache.save_rings(s.secondary_saved_rings);
-        s.engine->activate();
-        if (!saved) return false;
-    }
-    return cudaDeviceSynchronize() == cudaSuccess &&
-           s.gemma_kv_cache.save_rings(s.saved_rings);
+    return impl_->state->save_rings();
 }
 
 bool InferenceSession::restore_rings() {
     std::lock_guard<std::timed_mutex> lock(impl_->M.en_uso);
-    auto& s = *impl_;
-    if (s.M.split) {
-        s.M.secondary_engine->activate();
-        const bool restored = cudaDeviceSynchronize() == cudaSuccess &&
-                              s.secondary_kv_cache.restore_rings(s.secondary_saved_rings);
-        s.engine->activate();
-        if (!restored) return false;
-    }
-    return cudaDeviceSynchronize() == cudaSuccess &&
-           s.gemma_kv_cache.restore_rings(s.saved_rings);
+    return impl_->state->restore_rings();
 }
 
 bool InferenceSession::attach(std::shared_ptr<Model> model, std::string* error,
@@ -116,91 +96,17 @@ bool InferenceSession::attach(std::shared_ptr<Model> model, std::string* error,
             : (M.sesiones == 0 ? "_kv" : "_kv_s" + std::to_string(M.sesiones));
         M.sesiones++;
 
-        // Con capas lineales (Qwen3.5) la caché es solo de las capas de atención. Con el
-        // modelo repartido, la de cada capa vive en la GPU de esa capa.
-        const uint32_t boundary = M.split ? M.split_boundary : s.arch.num_layers;
-        std::vector<uint32_t> cached_layers, secondary_cached_layers;
-        for (uint32_t l = 0; l < s.arch.num_layers; ++l) {
-            if (!s.arch.is_linear(l)) (l < boundary ? cached_layers : secondary_cached_layers).push_back(l);
-        }
-        s.kv_config.num_layers = static_cast<uint32_t>(cached_layers.size());
-        s.kv_config.num_kv_heads = M.model_config.num_key_value_heads();
-        s.kv_config.head_dim = M.model_config.head_dim();
-        s.kv_config.max_batch_size = 1;
         s.kv_config.max_seq_len = max_seq_len ? std::min(max_seq_len, M.max_seq_len)
                                               : M.max_seq_len;
-
-        if (s.is_gemma4) {
-            // La tanda más grande que esta sesión va a empujar de una vez: es lo que
-            // decide el anillo de las capas deslizantes. La misma que dimensionó la
-            // memoria de trabajo del modelo; más sitio no se puede llegar a usar.
-            const uint32_t tanda = max_prefill_tanda(s.loader, true);
-            if (!s.gemma_kv_cache.allocate(s.loader.gemma4_config(),
-                                           M.model_config.num_key_value_heads(),
-                                           1, s.kv_config.max_seq_len, tanda,
-                                           ring_owner ? &ring_owner->impl_->gemma_kv_cache
-                                                      : nullptr,
-                                           0, M.split ? M.split_boundary
-                                                      : std::numeric_limits<uint32_t>::max())) {
-                *error = "no pude reservar el KV heterogeneo de Gemma 4";
-                return false;
-            }
-            s.gemma_kv_cache.register_tensors(*s.engine, s.kv_prefix);
-            if (M.split) {
-                M.secondary_engine->activate();
-                const bool allocated = s.secondary_kv_cache.allocate(
-                    s.loader.gemma4_config(), M.model_config.num_key_value_heads(),
-                    1, s.kv_config.max_seq_len, tanda,
-                    ring_owner ? &ring_owner->impl_->secondary_kv_cache : nullptr,
-                    M.split_boundary, s.arch.num_layers);
-                if (allocated) s.secondary_kv_cache.register_tensors(*M.secondary_engine, s.kv_prefix);
-                s.engine->activate();
-                if (!allocated) {
-                    *error = "no pude reservar el KV de la segunda GPU";
-                    return false;
-                }
-            }
-        } else {
-            // Nombres y forma EXACTOS del oraculo: el grafo los busca por
-            // "<prefijo>.layerN.k" y con esta disposicion concreta.
-            const auto reserve = [&](KVCache& cache, Engine& owner, const std::vector<uint32_t>& layers) {
-                KVCacheConfig c = s.kv_config;
-                c.num_layers = static_cast<uint32_t>(layers.size());
-                if (!cache.allocate(c)) return false;
-                for (uint32_t slot = 0; slot < c.num_layers; slot++) {
-                    TensorInfo k_info;
-                    k_info.ptr = cache.k_cache(slot);
-                    k_info.shape = {c.max_batch_size, c.max_seq_len, c.num_kv_heads, c.head_dim};
-                    k_info.dtype = dtype::FP16();
-                    k_info.size_bytes = (size_t)c.max_batch_size * c.max_seq_len *
-                                        c.num_kv_heads * c.head_dim * sizeof(half);
-                    k_info.owns_memory = false;
-                    TensorInfo v_info = k_info;
-                    v_info.ptr = cache.v_cache(slot);
-                    const std::string base = s.kv_prefix + ".layer" + std::to_string(layers[slot]);
-                    owner.tensors().register_tensor(base + ".k", k_info);
-                    owner.tensors().register_tensor(base + ".v", v_info);
-                }
-                return true;
-            };
-            // La posición de la sesión la lleva la caché de la principal.
-            if (!reserve(s.kv_cache, *s.engine, cached_layers)) {
-                *error = "no pude reservar el KV";
-                return false;
-            }
-            s.linear.allocate(*s.engine, s.kv_prefix, s.arch, 0, boundary);
-            if (M.split) {
-                M.secondary_engine->activate();
-                const bool reserved = secondary_cached_layers.empty() ||
-                    reserve(s.secondary_plain_cache, *M.secondary_engine, secondary_cached_layers);
-                if (reserved) s.secondary_linear.allocate(*M.secondary_engine, s.kv_prefix, s.arch, boundary, s.arch.num_layers);
-                s.engine->activate();
-                if (!reserved) {
-                    *error = "no pude reservar el KV de la segunda GPU";
-                    return false;
-                }
-            }
-        }
+        // El estado de la familia del modelo: KV con anillos (Gemma 4) o KV normal y capas
+        // lineales (los demás). Es lo único que la sesión elige según el modelo.
+        const SessionModel view = s.session_model();
+        s.state = s.is_gemma4 ? make_gemma4_session_state(view) : make_plain_session_state(view);
+        SessionState::Init init;
+        init.prefix = s.kv_prefix;
+        init.max_seq_len = s.kv_config.max_seq_len;
+        init.ring_owner = ring_owner ? ring_owner->impl_->state.get() : nullptr;
+        if (!s.state->allocate(init, error)) return false;
 
         // Muestreador PROPIO: las penalizaciones son historia de ESTA
         // conversacion. Compartirlo haria que lo dicho en una sesion frenara

@@ -174,6 +174,9 @@ set(ENGINE_SOURCES
     src/inference_session.cpp
     src/inference_model.cpp
     src/inference_session_kv.cpp
+    src/session_state_graph.cpp
+    src/session_state_plain.cpp
+    src/session_state_gemma4.cpp
     src/inference_session_prompt.cpp
     src/inference_session_forward.cpp
     src/inference_session_turn.cpp

@@ -5,15 +5,17 @@
 // Solo lo incluyen esos ficheros; no es interfaz del motor. Quién lleva qué:
 //   inference_session.cpp          API pública de la sesión, anillos y attach
 //   inference_model.cpp            Model::load: plan de VRAM y RAM, pesos, ventana
-//   inference_session_kv.cpp       KV y estado lineal: rebobinar, vaciar, copias
+//   inference_session_kv.cpp       rebobinar, vaciar, copias y posiciones del texto
 //   inference_session_prompt.cpp   codificar mensajes, anclas y prefijo reaprovechado
-//   inference_session_forward.cpp  un paso del grafo: decode y prefill por tandas
+//   inference_session_forward.cpp  un token o una tanda: entrada, paso y muestreo
+//   session_state*.cpp             el estado de cada familia (KV, anillos, capas lineales)
+//                                  y su paso del grafo, con una GPU o con dos
 //   inference_session_turn.cpp     run_turn: el turno entero
 //   qwen35_vision_adapter.*        la visión de la familia Qwen3.5
 
 #include "inference_session.hpp"
-#include "linear_state.hpp"
 #include "expert_cache.hpp"
+#include "session_state.hpp"
 
 #include <atomic>
 #include <cstdint>
@@ -178,24 +180,13 @@ struct InferenceSession::Impl {
     std::optional<int32_t> think_open, think_close;
 
     // --- lo que de verdad es de esta conversacion ---
+    // Solo max_seq_len: la caché de cada familia la lleva `state`.
     KVCacheConfig kv_config;
-    KVCache kv_cache;
-    Gemma4KVCache gemma_kv_cache;
-    Gemma4KVCache secondary_kv_cache;
-    // Qwen3.5: el estado de las capas lineales, que no llevan caché. Con el modelo
-    // repartido, la caché y el estado de las capas de la segunda GPU viven allí.
-    LinearState linear;
-    KVCache secondary_plain_cache;
-    LinearState secondary_linear;
-    std::vector<char> saved_rings;
-    std::vector<char> secondary_saved_rings;
+    // El KV, los anillos o el estado lineal, según el modelo, y su paso del grafo
+    // (session_state.hpp). Se crea en attach.
+    std::unique_ptr<SessionState> state;
     Sampler sampler;
     SamplingConfig sample_config;
-    CommandBuffer decode_cb;
-    CommandBuffer decode_rest, decode_head;
-    bool decode_cb_built = false;
-    bool graph_unavailable = false;
-    uint32_t graph_captures = 0, graph_replays = 0, graph_fallbacks = 0;
 
     // Los tokens que hay AHORA MISMO en el KV, en orden. Sirve para saber qué
     // parte de un prompt nuevo ya está procesada. Se mantiene junto a position():
@@ -229,17 +220,14 @@ struct InferenceSession::Impl {
 
     ~Impl();
 
-    void invalidate_graphs();
+    void invalidate_graphs() { state->invalidate_graphs(); }
 
-    // Las mismas piezas de build_gemma4_forward_cached, cada una en su GPU.
-    void build_split(uint32_t seq, uint32_t pos, CommandBuffer& first, CommandBuffer& rest,
-                     CommandBuffer& head);
+    // Lo que el estado necesita del modelo (session_state.hpp).
+    SessionModel session_model() const;
 
-    uint32_t position() const {
-        return is_gemma4 ? gemma_kv_cache.position() : kv_cache.position();
-    }
+    uint32_t position() const { return state->position(); }
     void advance(uint32_t n) {
-        if (is_gemma4) gemma_kv_cache.advance(n); else kv_cache.advance(n);
+        state->advance(n);
         published_position.store(position(), std::memory_order_relaxed);
     }
     // Vuelve al puesto `p` del KV, o a la copia del estado lineal más cercana por debajo.
@@ -271,9 +259,7 @@ struct InferenceSession::Impl {
     bool prefix_usable() const {
         return kv_tracked && kv_tokens.size() == position();
     }
-    bool can_rewind(uint32_t p) const {
-        return p <= position() && (!is_gemma4 || gemma_kv_cache.can_rewind_to(p));
-    }
+    bool can_rewind(uint32_t p) const { return state->can_rewind(p); }
 
     // Codifica los mensajes NUEVOS como fragmento incremental: la historia ya
     // está en KV, así que la plantilla completa (con su BOS) solo vale para el
