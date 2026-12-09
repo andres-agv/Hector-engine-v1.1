@@ -144,7 +144,7 @@ __global__ void moe_gather_rows_kernel(
 // gate_up trae gate en la primera mitad de cada fila y up en la segunda. La salida
 // tiene P columnas: las que pasan de I son el relleno de down y van a cero.
 __global__ void moe_gate_up_mul_kernel(
-    const half* __restrict__ gate_up, half* __restrict__ output, int M, int I, int P, int silu
+    const half* __restrict__ gate_up, half* __restrict__ output, int M, int I, int P, MoeActivation act
 ) {
     const size_t i = size_t(blockIdx.x) * blockDim.x + threadIdx.x;
     if (i >= size_t(M) * P) return;
@@ -155,8 +155,14 @@ __global__ void moe_gate_up_mul_kernel(
     }
     const float x = __half2float(gate_up[size_t(row) * 2 * I + column]);
     const float up = __half2float(gate_up[size_t(row) * 2 * I + I + column]);
-    if (silu) {
+    if (act.kind == 1) {
         output[i] = __float2half(x / (1.0f + expf(-x)) * up);
+        return;
+    }
+    if (act.kind == 2) {
+        // Inkling 2: la sigmoide ve la puerta sin recortar; los softcaps acotan el factor lineal y up.
+        const float gate = act.gate_cap * tanhf(x / act.gate_cap) / (1.0f + expf(-x));
+        output[i] = __float2half(gate * act.up_cap * tanhf(up / act.up_cap));
         return;
     }
     const float x3 = x * x * x;
@@ -393,7 +399,7 @@ void launch_moe_route(const float* logits, const half* expert_scale, int32_t* in
 void launch_moe_experts_decode(const half* input, const int32_t* indices, const float* weights,
                                const void* gate_up, MoeWeights gate_up_format, const void* down, MoeWeights down_format,
                                half* gate_up_scratch, half* hidden_scratch, half* rows_scratch, half* output,
-                               int K, int H, int I, int P, cudaStream_t stream, bool silu,
+                               int K, int H, int I, int P, cudaStream_t stream, MoeActivation act,
                                const MoeExpertCache* cache) {
     if (K <= 0 || H <= 0 || I <= 0 || P < I) throw std::invalid_argument("MoE decode: dimensiones inválidas");
     if (cache) {
@@ -415,7 +421,7 @@ void launch_moe_experts_decode(const half* input, const int32_t* indices, const 
         indexed_gemv(input, indices, gate_up, gate_up_format, gate_up_scratch, 0, K, 2 * I, H, stream,
                      cache->slot_map, cache->gate_up);
         moe_gate_up_mul_kernel<<<blocks_for(size_t(K) * P), MOE_BLOCK, 0, stream>>>(
-            gate_up_scratch, hidden_scratch, K, I, P, silu ? 1 : 0);
+            gate_up_scratch, hidden_scratch, K, I, P, act);
         indexed_gemv(hidden_scratch, indices, down, down_format, rows_scratch, P, K, H, P, stream,
                      cache->slot_map, cache->down);
         moe_weighted_sum_kernel<<<blocks_for(H), MOE_BLOCK, 0, stream>>>(rows_scratch, weights, output, K, H);
@@ -423,7 +429,7 @@ void launch_moe_experts_decode(const half* input, const int32_t* indices, const 
     }
     indexed_gemv(input, indices, gate_up, gate_up_format, gate_up_scratch, 0, K, 2 * I, H, stream);
     moe_gate_up_mul_kernel<<<blocks_for(size_t(K) * P), MOE_BLOCK, 0, stream>>>(
-        gate_up_scratch, hidden_scratch, K, I, P, silu ? 1 : 0);
+        gate_up_scratch, hidden_scratch, K, I, P, act);
     indexed_gemv(hidden_scratch, indices, down, down_format, rows_scratch, P, K, H, P, stream);
     moe_weighted_sum_kernel<<<blocks_for(H), MOE_BLOCK, 0, stream>>>(rows_scratch, weights, output, K, H);
 }
@@ -461,9 +467,9 @@ void launch_moe_probabilities(const float* logits, float* probabilities, int L, 
     moe_probabilities_kernel<<<L, 1, 0, stream>>>(logits, probabilities, L, E);
 }
 
-void launch_moe_gate_up_mul(const half* gate_up, half* output, int M, int I, int P, cudaStream_t stream, bool silu) {
+void launch_moe_gate_up_mul(const half* gate_up, half* output, int M, int I, int P, cudaStream_t stream, MoeActivation act) {
     if (M <= 0 || I <= 0 || P < I) throw std::invalid_argument("MoE gate_up: dimensiones inválidas");
-    moe_gate_up_mul_kernel<<<blocks_for(size_t(M) * P), MOE_BLOCK, 0, stream>>>(gate_up, output, M, I, P, silu ? 1 : 0);
+    moe_gate_up_mul_kernel<<<blocks_for(size_t(M) * P), MOE_BLOCK, 0, stream>>>(gate_up, output, M, I, P, act);
 }
 
 void launch_moe_widen(const half* input, float* output, size_t count, cudaStream_t stream) {
@@ -490,7 +496,7 @@ void launch_pad_columns_fp16(const half* input, half* output, int M, int logical
 void run_moe_experts_reference(const half* input, const int32_t* indices, const float* weights,
                                const void* gate_up, MoeWeights gate_up_format, const void* down, MoeWeights down_format,
                                half* output, int L, int E, int K, int H, int I, int P, cudaStream_t stream,
-                               bool silu, const MoeExpertCache* cache) {
+                               MoeActivation act, const MoeExpertCache* cache) {
     if (L <= 0 || E <= 0 || K <= 0 || H <= 0 || I <= 0 || P < I) {
         throw std::invalid_argument("MoE expertos: dimensiones inválidas");
     }
@@ -552,7 +558,7 @@ void run_moe_experts_reference(const half* input, const int32_t* indices, const 
         expert_matmul(gathered.data, cached ? cache->gate_up : gate_up, gate_up_format, place, gate_up_stride, dequant.data,
                       gate_up_out.data, M, H, 2 * I, stream);
         moe_gate_up_mul_kernel<<<blocks_for(inner), MOE_BLOCK, 0, stream>>>(gate_up_out.data, hidden.data, M, I, P,
-                                                                            silu ? 1 : 0);
+                                                                            act);
         expert_matmul(hidden.data, cached ? cache->down : down, down_format, place, down_stride, dequant.data, rows.data,
                       M, P, H, stream);
         moe_scatter_add_kernel<<<blocks_for(count), MOE_BLOCK, 0, stream>>>(

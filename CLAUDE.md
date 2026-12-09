@@ -544,7 +544,17 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
   `helios_server` mientras el motor no interprete la plantilla del HNF.
 - **Descarga de modelos**: se hará (Hugging Face o servidor propio), pero no se
   implementa hasta que el usuario lo pida.
-- **Inkling 2**: se portará más adelante; no empezarlo ni proponerlo.
+- **Inkling 2 Mini, en curso** (empezado el 2026-12-09, rama `inkling2`): el checkpoint está en
+  `Nuevo vol/Inkling-2-Mini` (nombres originales `model.llm.*`; expertos en NVFP4 y MXFP8). Los modelos
+  tienen que funcionar en todas las series RTX, así que los expertos se descuantizan y van a HQ44 (el
+  NVFP4 nativo solo lo calcula Blackwell). Conversor: `src/inkling2.rs`. Motor: clase propia
+  `Inkling2Model` (`src/inkling2_model.*`, `kernels/inkling2.cu`, ops `ink_*`), con el residuo en FP32;
+  el MoE usa los kernels de siempre con `MoeActivation::inkling` (SwiGLU con softcaps). Comprobado con el
+  sintético de `tools/inkling2/` (`inkling2_dump`): la primera pasada del bucle va al 0,1-0,7 % por capa
+  y el resto crece como la propia referencia con un 0,1 % de ruido (el sintético es caótico). Con
+  top-4 los empates del enrutador cambian algún experto: para comparar sin eso, `--top-k 16`. Falta el
+  real (caché de expertos en 12 GB, referencia por capas), atención flash, caché local en anillo,
+  sesiones, runtime, visión y MTP. Plan en `informes/PLAN_INKLING2_MINI_2026-12-09.md` (no se publica).
 
 ## Limpieza pendiente, por orden
 

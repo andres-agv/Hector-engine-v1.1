@@ -31,6 +31,12 @@ safetensors; los convierte [Hector-convert-v10](https://github.com/andres-agv/He
 - **Modelos.** Gemma 4 E2B/E4B, 12B unified y 26B MoE; Qwen3 y la familia
   Qwen3.5. Cada arquitectura tiene su ruta: no se admite un transformer
   cualquiera por reconocer los nombres de sus tensores.
+- **Inkling 2 Mini, en curso** (`thinkingmachines/Inkling-2-Mini`, Apache 2.0). Sin RoPE: la atención
+  suma un sesgo por distancia y un sumidero por token, q/k/v pasan por convoluciones cortas con estado,
+  el residuo es una atención sobre estados de bloque y las capas 6-17 se recorren tres veces con
+  mensajes entre pasadas. Va por su propia clase (`src/inkling2_model.*`, `kernels/inkling2.cu`), no
+  por el GraphBuilder. Comprobado con un modelo sintético pequeño contra transformers en prefill y
+  decode (`tools/inkling2/`); el modelo real aún no.
 - **Qwen4 MoE, en curso.** Están las hyper-connections, la PLE de n-gramas y la
   puerta sigmoide de la DeltaNet (`src/graph_qwen4.cpp`, `kernels/hyper_conn.cu`),
   comprobadas capa a capa contra transformers en un modelo sintético pequeño y en
@@ -428,6 +434,9 @@ rutas mantienen cada operación fusionada.
   - `tools/qwen35/`: volcados capa a capa de Qwen 3.5 y sus referencias en Python.
     `qwen35_dump` vale también para el Qwen4.
   - `tools/qwen4/`: el Qwen4 sintético y su referencia, con transformers.
+  - `tools/inkling2/`: el Inkling 2 sintético (con los expertos en NVFP4/MXFP8 como el real), su
+    referencia con transformers (`--piezas N` vuelca las piezas de una capa) e `inkling2_dump`, que
+    compara el motor con ella capa a capa y en decode.
   - `tools/flux2/`: referencia de FLUX.2 [klein] con diffusers y sus volcados,
     `flux2_dump`, que compara el motor con ella, y `flux2_generate`, que genera.
   - `tools/qimage/`: lo mismo para Qwen-Image-2.1 (`qimage21_ref.py`, `qimage21_dump`,

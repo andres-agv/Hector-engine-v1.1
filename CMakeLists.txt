@@ -157,6 +157,7 @@ set(ENGINE_SOURCES
     src/qimage21_pipeline.cpp
     src/qimage2512_dit.cpp
     src/qimage2512_pipeline.cpp
+    src/inkling2_model.cpp
     src/png_write.cpp
     src/sampler.cpp
     src/htf_tokenizer.cpp
@@ -210,11 +211,13 @@ set(KERNEL_SOURCES
     kernels/flux2.cu
     kernels/dit_f32.cu
     kernels/flux2_vae.cu
+    kernels/inkling2.cu
     kernels/register_kernels.cpp
     kernels/register_memory_kernels.cpp
     kernels/register_attention_kernels.cpp
     kernels/register_qwen_kernels.cpp
     kernels/register_flux2_kernels.cpp
+    kernels/register_inkling2_kernels.cpp
 )
 
 # ============================================================================
@@ -393,6 +396,8 @@ target_link_libraries(test_flux2_kernels PRIVATE helios-engine)
 # No es un add_test: necesita un HNF que no vive en el repositorio.
 add_executable(qwen35_dump tools/qwen35/qwen35_dump.cu)
 target_link_libraries(qwen35_dump PRIVATE helios-engine)
+add_executable(inkling2_dump tools/inkling2/inkling2_dump.cu)
+target_link_libraries(inkling2_dump PRIVATE helios-engine)
 add_executable(qwen35_vision_dump tools/qwen35/qwen35_vision_dump.cu)
 target_link_libraries(qwen35_vision_dump PRIVATE helios-engine)
 

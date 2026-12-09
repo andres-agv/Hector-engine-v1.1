@@ -21,11 +21,25 @@ void launch_moe_route(const float* logits, const half* expert_scale, int32_t* in
                       int L, int E, int K, cudaStream_t stream);
 // Solo para comparar con el oráculo: las probabilidades que moe_route descarta.
 void launch_moe_probabilities(const float* logits, float* probabilities, int L, int E, cudaStream_t stream);
-// gelu(gate) * up de una salida [M, 2I] de gate_up. Escribe [M, P]: P >= I son las
+// La activación de los expertos: GELU (Gemma), SiLU (Qwen) o la SwiGLU con softcaps de Inkling 2,
+// softcap(g, gate_cap) · σ(g) · softcap(u, up_cap). Se construye desde un bool (`silu`) para que
+// las llamadas de siempre sigan valiendo.
+struct MoeActivation {
+    int kind = 0;                        // 0 GELU, 1 SiLU, 2 Inkling
+    float gate_cap = 0.0f, up_cap = 0.0f;
+    MoeActivation(bool silu = false) : kind(silu ? 1 : 0) {}
+    static MoeActivation inkling(float gate_cap, float up_cap) {
+        MoeActivation a;
+        a.kind = 2;
+        a.gate_cap = gate_cap;
+        a.up_cap = up_cap;
+        return a;
+    }
+};
+// act(gate) * up de una salida [M, 2I] de gate_up. Escribe [M, P]: P >= I son las
 // columnas físicas de down, y las que sobran quedan a cero.
-// Con `silu`, la activación es SiLU (Qwen) en vez de GELU (Gemma).
 void launch_moe_gate_up_mul(const half* gate_up, half* output, int M, int I, int P, cudaStream_t stream,
-                            bool silu = false);
+                            MoeActivation act = {});
 // Qwen: la entrada del enrutador es la salida de la norma, solo pasada a FP32.
 void launch_moe_widen(const half* input, float* output, size_t count, cudaStream_t stream);
 // Qwen3.5 MoE: dense <- experts + sigmoide(gate · input) · dense, token a token.
@@ -68,14 +82,14 @@ void launch_moe_experts_decode(const half* input, const int32_t* indices, const 
                                const void* gate_up, MoeWeights gate_up_format,
                                const void* down, MoeWeights down_format,
                                half* gate_up_scratch, half* hidden_scratch, half* rows_scratch, half* output,
-                               int K, int H, int I, int P, cudaStream_t stream, bool silu = false,
+                               int K, int H, int I, int P, cudaStream_t stream, MoeActivation act = {},
                                const MoeExpertCache* cache = nullptr);
 // gate_up es [E, 2I, H] y down [E, H, P]. Sincroniza: no es capturable en un grafo.
 void run_moe_experts_reference(const half* input, const int32_t* indices, const float* weights,
                                const void* gate_up, MoeWeights gate_up_format,
                                const void* down, MoeWeights down_format,
                                half* output,
-                               int L, int E, int K, int H, int I, int P, cudaStream_t stream, bool silu = false,
+                               int L, int E, int K, int H, int I, int P, cudaStream_t stream, MoeActivation act = {},
                                const MoeExpertCache* cache = nullptr);
 
 } // namespace kernels

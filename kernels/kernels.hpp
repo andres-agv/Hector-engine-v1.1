@@ -45,6 +45,7 @@ void register_memory_kernels(Engine& engine);    // copy, embedding
 void register_qwen35_kernels(Engine& engine);  // register_qwen_kernels.cpp
 void register_qwen4_kernels(Engine& engine);
 void register_flux2_kernels(Engine& engine);   // register_flux2_kernels.cpp
+void register_inkling2_kernels(Engine& engine); // register_inkling2_kernels.cpp
 
 } // namespace kernels
 } // namespace helios

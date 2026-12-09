@@ -2,6 +2,7 @@
 // HELIOS ENGINE - OpType Registry Implementation
 // ==============================================
 
+#include <tuple>
 #include "optype.hpp"
 #include <stdexcept>
 #include <utility>
@@ -163,6 +164,22 @@ void OpTypeRegistry::register_builtins() {
             {"ple_gate", 3}}) {     // clave normalizada, consulta normalizada, valor
         info = OpTypeInfo{}; info.name = name; info.category = "qwen4";
         info.min_inputs = inputs; info.max_inputs = inputs;
+        register_op(info);
+    }
+    // Inkling 2 (kernels/inkling2.cu, src/inkling2_model.cpp).
+    for (const auto& [name, low, high] : std::initializer_list<std::tuple<const char*, int, int>>{
+            {"ink_rmsnorm", 1, 2},     // x [, peso]
+            {"ink_block_res", 2, 0},   // consultas, actual, estados...
+            {"ink_conv", 3, 4},        // x, pesos, estado [, tomas del token]
+            {"ink_head_norm", 1, 2},   // x [, escala]
+            {"ink_attention", 6, 6},   // q, k, v, rel, tabla, sumidero
+            {"ink_gate_input", 2, 2},  // h, mensaje
+            {"ink_gate_mix", 4, 4},    // h, mensaje, olvido, ganancia
+            {"ink_route", 3, 3},       // logits, sesgo, pesos (se escriben)
+            {"ink_add", 2, 2},
+            {"ink_copy", 1, 1}}) {
+        info = OpTypeInfo{}; info.name = name; info.category = "inkling2";
+        info.min_inputs = uint8_t(low); info.max_inputs = uint8_t(high);
         register_op(info);
     }
     // FLUX.2 [klein]: el transformer de difusión (kernels/flux2.cu, src/flux2_dit.cpp).

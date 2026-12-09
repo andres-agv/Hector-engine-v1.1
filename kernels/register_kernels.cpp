@@ -488,6 +488,7 @@ void register_all_kernels(Engine& engine) {
     register_qwen35_kernels(engine);
     register_qwen4_kernels(engine);
     register_flux2_kernels(engine);
+    register_inkling2_kernels(engine);
 }
 
 } // namespace kernels

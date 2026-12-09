@@ -61,6 +61,15 @@ static MoeExpertShape moe_expert_shape(const TensorInfo& input, const TensorInfo
     return {gate_up.shape[0], hidden, inner, physical};
 }
 
+
+// La activación de los expertos que pide el comando: `silu` 0 (GELU), 1 (SiLU) o 2 (Inkling 2, con
+// `gate_cap` y `up_cap`).
+static MoeActivation moe_activation(const Command& cmd) {
+    const uint32_t kind = cmd.get<uint32_t>("silu", 0);
+    if (kind == 2) return MoeActivation::inkling(cmd.get<float>("gate_cap", 0.0f), cmd.get<float>("up_cap", 0.0f));
+    return MoeActivation(kind != 0);
+}
+
 void register_memory_kernels(Engine& engine) {
     
     // EMBEDDING
@@ -236,7 +245,7 @@ void register_memory_kernels(Engine& engine) {
             as_fp16(output), static_cast<int>(tokens), static_cast<int>(shape.experts),
             static_cast<int>(indices->numel() / tokens), static_cast<int>(hidden),
             static_cast<int>(shape.inner), static_cast<int>(shape.physical), ctx.stream,
-            cmd.get<uint32_t>("silu", 0) != 0, moe_cache(ctx, 5, false, cache) ? &cache : nullptr);
+            moe_activation(cmd), moe_cache(ctx, 5, false, cache) ? &cache : nullptr);
     });
 
     engine.register_kernel(op::MOE_EXPERTS_DECODE(), [](ExecContext& ctx, const Command& cmd) {
@@ -272,7 +281,7 @@ void register_memory_kernels(Engine& engine) {
             gate_up->ptr, moe_weights(*gate_up), down->ptr, moe_weights(*down),
             as_fp16(gate_up_scratch), as_fp16(hidden_scratch), as_fp16(rows_scratch), as_fp16(output),
             static_cast<int>(top_k), static_cast<int>(shape.hidden), static_cast<int>(shape.inner),
-            static_cast<int>(shape.physical), ctx.stream, cmd.get<uint32_t>("silu", 0) != 0,
+            static_cast<int>(shape.physical), ctx.stream, moe_activation(cmd),
             moe_cache(ctx, 8, true, cache) ? &cache : nullptr);
     });
 
