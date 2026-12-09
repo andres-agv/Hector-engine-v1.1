@@ -104,6 +104,11 @@ void launch_matmul_fp16_cublas(
     const half* A, const half* B, half* C,
     int M, int K, int N, cudaStream_t stream = nullptr
 );
+// La salida por `alpha`, aplicado en FP32 antes de pasar a FP16.
+void launch_matmul_fp16_cublas_scaled(
+    const half* A, const half* B, half* C,
+    int M, int K, int N, float alpha, cudaStream_t stream = nullptr
+);
 
 } // namespace kernels
 } // namespace helios

@@ -207,12 +207,14 @@ set(KERNEL_SOURCES
     kernels/fused_add_rmsnorm.cu
     kernels/gemma4_vision.cu
     kernels/moe.cu
+    kernels/moe_fp4.cu
     kernels/delta_net.cu
     kernels/hyper_conn.cu
     kernels/flux2.cu
     kernels/dit_f32.cu
     kernels/flux2_vae.cu
     kernels/inkling2.cu
+    kernels/inkling2_vision.cu
     kernels/register_kernels.cpp
     kernels/register_memory_kernels.cpp
     kernels/register_attention_kernels.cpp
@@ -384,6 +386,8 @@ target_link_libraries(test_gemma4_primitives PRIVATE helios-engine)
 # Gemma 4 MoE contra una referencia generada con Transformers
 add_executable(test_gemma4_moe tests/test_gemma4_moe.cu)
 target_link_libraries(test_gemma4_moe PRIVATE helios-engine)
+add_executable(test_moe_fp4 tests/test_moe_fp4.cu)
+target_link_libraries(test_moe_fp4 PRIVATE helios-engine)
 
 # Gated DeltaNet (Qwen3.5) contra un cálculo en CPU, de golpe y por partes
 add_executable(test_delta_net tests/test_delta_net.cu)
@@ -397,7 +401,7 @@ target_link_libraries(test_flux2_kernels PRIVATE helios-engine)
 # No es un add_test: necesita un HNF que no vive en el repositorio.
 add_executable(qwen35_dump tools/qwen35/qwen35_dump.cu)
 target_link_libraries(qwen35_dump PRIVATE helios-engine)
-add_executable(inkling2_dump tools/inkling2/inkling2_dump.cu)
+add_executable(inkling2_dump tools/inkling2/inkling2_dump.cu tools/stb_image_impl.cpp)
 target_link_libraries(inkling2_dump PRIVATE helios-engine)
 add_executable(qwen35_vision_dump tools/qwen35/qwen35_vision_dump.cu)
 target_link_libraries(qwen35_vision_dump PRIVATE helios-engine)
@@ -533,6 +537,7 @@ add_test(NAME Gemma4UnifiedEmbedderTest COMMAND test_gemma4_unified_embedder)
 add_test(NAME Gemma4PrimitivesTest COMMAND test_gemma4_primitives)
 add_test(NAME Gemma4SplitTest COMMAND test_gemma4_split)
 add_test(NAME Gemma4MoeTest COMMAND test_gemma4_moe ${CMAKE_SOURCE_DIR}/tests/data/gemma4_moe_small.bin)
+add_test(NAME MoeFp4Test COMMAND test_moe_fp4)
 add_test(NAME DeltaNetTest COMMAND test_delta_net)
 add_test(NAME HyperConnTest COMMAND test_hyper_conn)
 add_test(NAME Flux2KernelsTest COMMAND test_flux2_kernels)

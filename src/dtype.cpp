@@ -197,6 +197,22 @@ void DTypeRegistry::register_builtins() {
     info.is_quantized = true;
     info.calc_size = [](size_t n) -> size_t { return ((n + 255) / 256) * 120; };
     register_dtype(info);
+    // Los expertos tal como los publica su autor (kernels/moe_fp4.cu): cada fila, sus códigos y detrás
+    // sus escalas. nvfp4, E2M1 y una escala E4M3 por 16 (18 B por 32 pesos, con un factor FP32 por
+    // experto aparte); mxfp8, E4M3 y una escala E8M0 por 32 (33 B). Al final, para no mover los ids.
+    for (const auto& [name, bits, bytes] : {std::tuple<const char*, size_t, size_t>{"nvfp4", 4, 18},
+                                            std::tuple<const char*, size_t, size_t>{"mxfp8", 8, 33}}) {
+        info = DTypeInfo{};
+        info.name = name;
+        info.element_bits = bits;
+        info.block_elements = 32;
+        info.block_bytes = bytes;
+        info.is_quantized = true;
+        info.is_signed = true;
+        const size_t block_bytes = bytes;
+        info.calc_size = [block_bytes](size_t n) -> size_t { return ((n + 31) / 32) * block_bytes; };
+        register_dtype(info);
+    }
 }
 
 DTypeID DTypeRegistry::register_dtype(const DTypeInfo& info) {

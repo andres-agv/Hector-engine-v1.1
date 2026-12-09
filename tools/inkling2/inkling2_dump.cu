@@ -10,10 +10,15 @@
 // Prefill del prompt de la referencia (`input_ids`): el error relativo de la salida de cada capa
 // efectiva (`capa{j}`) y de los logits del último token; luego decode token a token con los
 // `generados` de la referencia, comparando sus logits (`logits_paso{i}`) y el argmax.
+//
+// Con INK_IMAGEN=<foto> (y los volcados de inkling2_vision_ref.py): los vectores de la torre de visión
+// frente a `imagen_vectores` y, con ellos en los puestos del marcador, la fidelidad con el texto forzado
+// (como INK_TODOS).
 #include "engine.hpp"
 #include "expert_cache.hpp"
 #include "hnf_loader.hpp"
 #include "inkling2_model.hpp"
+#include "inkling2_vision.hpp"
 #include "kernels.hpp"
 
 #include <cuda_fp16.h>
@@ -31,6 +36,13 @@
 #include <stdexcept>
 #include <string>
 #include <vector>
+
+// third_party/stb_image.h, compilado en tools/stb_image_impl.cpp.
+extern "C" {
+unsigned char* stbi_load_from_memory(const unsigned char* buffer, int len, int* x, int* y, int* channels_in_file,
+                                     int desired_channels);
+void stbi_image_free(void* retval_from_stbi_load);
+}
 
 using namespace helios;
 
@@ -166,10 +178,10 @@ Agreement agree(const float* got, const float* want, size_t vocab) {
 // generados menos el último) contra `logits_todos` de inkling2_ref_grande.py --todos, puesto a puesto.
 // Si hay generados, el decode del motor contra su propia pasada forzada: separa el decode del resto.
 int forced(Engine& engine, Inkling2Model& model, ExpertCache* cache, const std::string& ref, const std::vector<int32_t>& seq,
-           uint32_t prompt, size_t steps) {
+           uint32_t prompt, size_t steps, const std::vector<Inkling2Model::ImageRows>& images = {}) {
     const size_t vocab = model.shape().vocab, T = seq.size();
     put_tokens(engine, seq);
-    model.run(engine, model.step(engine, "_ink.tokens", uint32_t(T), 0));
+    model.run(engine, model.step(engine, "_ink.tokens", uint32_t(T), 0, nullptr, images));
     const std::vector<float> all = logit_rows(engine, 0, T, vocab);
     // INK_GUARDAR=fichero.npy: los logits de todos los puestos, para tools/quant_bench/compare_forced.py.
     if (const char* path = std::getenv("INK_GUARDAR")) {
@@ -290,7 +302,7 @@ int main(int argc, char** argv) {
         // velocidad con la caché de expertos ya caliente.
         const uint32_t extra = std::getenv("INK_DECODE") ? uint32_t(std::atoi(std::getenv("INK_DECODE"))) : 0;
         // INK_TODOS=1: los logits de todos los puestos del texto forzado (ver forced()).
-        const bool all_rows = std::getenv("INK_TODOS") != nullptr;
+        const bool all_rows = std::getenv("INK_TODOS") != nullptr || std::getenv("INK_IMAGEN") != nullptr;
         std::vector<int32_t> seq = ids;
         if (all_rows && generated.size() > 1) seq.insert(seq.end(), generated.begin(), generated.end() - 1);
         const uint32_t max_rows = uint32_t(seq.size());
@@ -307,6 +319,41 @@ int main(int argc, char** argv) {
             std::printf("caché de expertos: %u huecos, subidas %s\n", slots, async ? "en segundo plano" : "síncronas");
         }
         std::printf("%u capas (%u efectivas), %u tokens\n", s.layers, s.effective_layers(), L);
+        if (const char* path = std::getenv("INK_IMAGEN")) {
+            // La torre con la foto, frente a la referencia, y sus vectores en los puestos del marcador.
+            Inkling2VisionConfig vc;
+            if (!vc.read(loader.config())) throw std::runtime_error("el HNF no trae la torre de visión de Inkling 2");
+            std::ifstream in(path, std::ios::binary);
+            const std::string bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+            int w = 0, h = 0, channels = 0;
+            unsigned char* rgb = stbi_load_from_memory(reinterpret_cast<const unsigned char*>(bytes.data()), int(bytes.size()),
+                                                       &w, &h, &channels, 3);
+            if (!rgb) throw std::runtime_error(std::string("no leo ") + path);
+            const uint32_t max_tokens = vc.max_patches / (vc.merge * vc.merge);
+            engine.tensors().allocate_and_register("_ink.image", {max_tokens, vc.out_hidden}, dtype::FP16());
+            TensorInfo* image = engine.tensors().get("_ink.image");
+            Inkling2VisionRunner runner(loader, vc);
+            runner.keep_output = true;
+            Inkling2ImageGrid grid;
+            std::string error;
+            const auto start = std::chrono::steady_clock::now();
+            const bool ok = runner.run(Gemma4RgbView{rgb, uint32_t(w), uint32_t(h), 0}, static_cast<half*>(image->ptr), grid,
+                                       nullptr, &error);
+            stbi_image_free(rgb);
+            if (!ok) throw std::runtime_error("torre de visión: " + error);
+            const std::vector<float> want = npy(ref + "imagen_vectores.npy"), want_grid = npy(ref + "imagen_rejilla.npy");
+            std::printf("imagen %dx%d: %ux%u tokens (referencia %.0fx%.0f) en %.2f s; vectores %.5f\n", w, h, grid.rows,
+                        grid.columns, want_grid[0], want_grid[1],
+                        std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count(),
+                        rel(runner.last_output(), want));
+            image->shape[0] = grid.tokens();
+            const auto first = std::find(ids.begin(), ids.end(), vc.image_token);
+            if (first == ids.end() || size_t(std::count(ids.begin(), ids.end(), vc.image_token)) != grid.tokens()) {
+                throw std::runtime_error("los marcadores de imagen de input_ids no cuadran con la rejilla");
+            }
+            return forced(engine, model, cache.get(), ref, ids, L, 0,
+                          {{uint32_t(first - ids.begin()), grid.tokens(), "_ink.image"}});
+        }
         if (all_rows) return forced(engine, model, cache.get(), ref, seq, L, generated.size());
 
         put_tokens(engine, ids);

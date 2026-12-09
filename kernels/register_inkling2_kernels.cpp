@@ -125,6 +125,18 @@ void register_inkling2_kernels(Engine& engine) {
             throw std::runtime_error("INK_COPY: cudaMemcpyAsync");
         }
     });
+    // filas FP16 [n, H] → salida FP32 a partir de `first_row` (una imagen sobre los embebidos).
+    engine.register_kernel(id("ink_put_rows"), [](ExecContext& ctx, const Command& cmd) {
+        TensorInfo* src = ctx.in(0); TensorInfo* dst = ctx.output;
+        if (!src || !dst || src->dtype != dtype::FP16() || dst->dtype != dtype::FP32() || src->shape.back() != dst->shape.back()) {
+            throw std::runtime_error("INK_PUT_ROWS: tensores que no cuadran");
+        }
+        const size_t width = dst->shape.back(), rows = rows_of(cmd), first = cmd.get<uint32_t>("first_row", 0);
+        if (rows * width > src->numel() || (first + rows) * width > dst->numel()) {
+            throw std::runtime_error("INK_PUT_ROWS: más filas que el tensor");
+        }
+        launch_inkling_put_rows(as_fp16_const(src), static_cast<float*>(dst->ptr) + first * width, rows * width, ctx.stream);
+    });
     engine.register_kernel(id("ink_add"), [](ExecContext& ctx, const Command& cmd) {
         TensorInfo* a = ctx.in(0); TensorInfo* b = ctx.in(1);
         if (!a || !b || !ctx.output) throw std::runtime_error("INK_ADD: faltan tensores");

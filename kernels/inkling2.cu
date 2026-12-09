@@ -306,6 +306,12 @@ __global__ void add_kernel(const float* __restrict__ a, const B* __restrict__ b,
     }
 }
 
+__global__ void put_rows_kernel(const half* __restrict__ src, float* __restrict__ out, size_t count) {
+    for (size_t i = blockIdx.x * size_t(blockDim.x) + threadIdx.x; i < count; i += size_t(gridDim.x) * blockDim.x) {
+        out[i] = __half2float(src[i]);
+    }
+}
+
 int grid_for(size_t count) { return int(std::min<size_t>((count + kThreads - 1) / kThreads, 4096)); }
 
 }  // namespace
@@ -389,6 +395,12 @@ void launch_inkling_add(const float* a, const void* b, bool b_half, float* out, 
     if (b_half) add_kernel<<<grid_for(count), kThreads, 0, stream>>>(a, (const half*)b, out, count);
     else add_kernel<<<grid_for(count), kThreads, 0, stream>>>(a, (const float*)b, out, count);
     check(cudaGetLastError(), "suma");
+}
+
+void launch_inkling_put_rows(const half* src, float* out, size_t count, cudaStream_t stream) {
+    if (!count) return;
+    put_rows_kernel<<<grid_for(count), kThreads, 0, stream>>>(src, out, count);
+    check(cudaGetLastError(), "filas de imagen");
 }
 
 }  // namespace kernels

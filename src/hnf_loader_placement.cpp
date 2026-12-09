@@ -45,6 +45,12 @@ bool HnfLoader::load_tensor(std::ifstream& f, const TensorEntry& entry,
     // Rango 3 solo para los expertos MoE empaquetados (HQ44 o HQ52): [E, filas, columnas].
     const bool packed_experts = (dtype == helios::dtype::HQ44() || dtype == helios::dtype::HQ52()) &&
                                 entry.shape.size() == 3;
+    // NVFP4 y MXFP8: expertos [E, filas, columnas] con filas de un múltiplo de 32.
+    if ((dtype == helios::dtype::NVFP4() || dtype == helios::dtype::MXFP8()) &&
+        (entry.shape.size() != 3 || entry.shape.back() % 32 != 0)) {
+        std::cerr << "HnfLoader: NVFP4/MXFP8 are packed experts with rows of a multiple of 32: " << entry.name << std::endl;
+        return false;
+    }
     if ((helios::dtype::hqs_v3(dtype) || dtype == helios::dtype::HQ44() || dtype == helios::dtype::HQ8() ||
          dtype == helios::dtype::HQ31G16() || packed_experts) &&
         ((entry.shape.size() != 2 && !packed_experts) || entry.shape.back() % 256 != 0)) {

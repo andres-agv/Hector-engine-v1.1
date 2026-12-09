@@ -377,6 +377,8 @@ DTypeID HnfLoader::dtype_from_string(const std::string& name) const {
     if (s == "hq8") return dtype::HQ8();
     if (s == "q8_b32") return dtype::Q8B32();
     if (s == "iq4nl_b32") return dtype::IQ4NLB32();
+    if (s == "nvfp4") return dtype::NVFP4();
+    if (s == "mxfp8") return dtype::MXFP8();
     if (s == "int8") return dtype::INT8();
     if (s == "int32") return dtype::INT32();
     return DTYPE_INVALID;

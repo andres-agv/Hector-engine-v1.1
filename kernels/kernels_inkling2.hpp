@@ -48,6 +48,8 @@ void launch_inkling_route(const float* logits, const float* bias, int32_t* indic
                           int top_k, float scale, cudaStream_t stream);
 // out = a + b (b en FP16 o FP32).
 void launch_inkling_add(const float* a, const void* b, bool b_half, float* out, size_t count, cudaStream_t stream);
+// out = src (FP16 → FP32): los vectores de una imagen sobre los embebidos ya normalizados.
+void launch_inkling_put_rows(const half* src, float* out, size_t count, cudaStream_t stream);
 
 }  // namespace kernels
 }  // namespace helios

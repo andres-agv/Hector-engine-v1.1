@@ -16,11 +16,16 @@ original (`local_layer_ids`, `loop_config`) y los expertos cuantizados como los 
 todas las capas menos la última, que va en MXFP8 (E4M3 con escala E8M0 por 32). Los pesos del
 modelo en memoria se sustituyen por los descuantizados, así que la referencia (inkling2_ref.py)
 y el motor leen los mismos números. El resto va en BF16, como en el real.
+
+Lleva también una torre de visión pequeña (2 capas de 64, rejilla de posición 8×8, proyector a 128) con
+pesos al azar y los nombres originales (`model.visual.*`); su estado de transformers va en
+`referencia_vision_hf.pt` para inkling2_vision_ref.py.
 """
 import argparse
 import json
 import math
 import shutil
+import sys
 from pathlib import Path
 
 import torch
@@ -34,7 +39,9 @@ BLOQUE = 2                 # capas por bloque del residuo por atención
 BUCLE = dict(core_start=2, core_end=6, num_passes=3, gate_rank=16, is_varloop=False)
 E2M1 = torch.tensor([0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0])
 FICHEROS_TOKENIZER = ['tokenizer.json', 'tokenizer_config.json', 'special_tokens_map.json', 'chat_template.jinja',
-                      'generation_config.json']
+                      'generation_config.json', 'processor_config.json']
+# La torre de visión en pequeño (la del real: 23 capas de 1024, rejilla 32, proyector a 4096).
+VISION = dict(hidden_size=64, num_attention_heads=4, num_hidden_layers=2, posemb_grid_size=8, projection_hidden_dim=128)
 
 
 def configuracion_original(real, top_k=4):
@@ -51,8 +58,7 @@ def configuracion_original(real, top_k=4):
                  layer_types=['hybrid' if i in GLOBALES else 'hybrid_sliding' for i in range(CAPAS)])
     return dict(dtype='bfloat16', architectures=['Inkling2LoopForConditionalGeneration'], model_type='inkling2_loop',
                 eos_token_id=real['eos_token_id'], text_config=texto,
-                # Sin torre de visión en el checkpoint; transformers pide que la configuración cuadre.
-                vision_config=dict(real['vision_config'], text_hidden_size=texto['hidden_size'], num_hidden_layers=1),
+                vision_config=dict(real['vision_config'], text_hidden_size=texto['hidden_size'], **VISION),
                 quantization_config=dict(quant_method='modelopt', quant_algo='NVFP4'))
 
 
@@ -166,6 +172,32 @@ def cuantizar_expertos(modelo, tensores):
             getattr(expertos, hf).copy_(separar(plano) if nombre == 'w13' else plano)
 
 
+@torch.no_grad()
+def torre_al_azar(config, semilla):
+    """La torre de visión con pesos al azar, redondeados a BF16, y sus tensores con los nombres originales."""
+    from transformers.models.inkling2.configuration_inkling2 import Inkling2VisionConfig
+    from transformers.models.inkling2.modeling_inkling2 import Inkling2VisionModel
+    sys.path.insert(0, str(Path(__file__).parent))
+    from inkling2_vision_ref import nombre_original_vision
+    torre = Inkling2VisionModel(Inkling2VisionConfig(**config)).float().eval()
+    g = torch.Generator().manual_seed(semilla + 1)
+    for nombre, p in torre.named_parameters():
+        ruido = torch.randn(p.shape, generator=g)
+        if nombre.endswith('lambda_1') or nombre.endswith('lambda_2'):
+            p.copy_(0.5 + 0.2 * ruido)                       # layer scale
+        elif p.ndim == 1 and ('layernorm' in nombre or 'pre_layernorm' in nombre) and nombre.endswith('weight'):
+            p.copy_(1.0 + 0.1 * ruido)
+        elif p.ndim == 1:
+            p.copy_(0.2 * ruido)                             # sesgos, CLS y su posición
+        elif nombre.endswith('position_embedding.weight'):
+            p.copy_(0.5 * ruido)
+        else:
+            p.copy_(ruido / math.sqrt(p.shape[1]))
+        p.copy_(p.bfloat16().float())
+    tensores = {nombre_original_vision(n): t.bfloat16().contiguous() for n, t in torre.state_dict().items()}
+    return torre.state_dict(), tensores
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     ap.add_argument('salida', type=Path)
@@ -188,10 +220,12 @@ def main():
     for k in [k for k in tensores if '.mlp.experts.' in k]:
         del tensores[k]
     cuantizar_expertos(modelo, tensores)
+    vision_hf, vision = torre_al_azar(original['vision_config'], args.semilla)
     for k, t in tensores.items():
         if t.dtype == torch.float32 and not (k.startswith('model.llm.attn_res') or k.endswith('mlp.gate.bias')
                                              or 'middle_cycle' in k or '_amax' in k or 'denominator' in k):
             tensores[k] = t.bfloat16()
+    tensores.update(vision)
     save_file({k: v.contiguous() for k, v in tensores.items()}, args.salida / 'model-00001-of-00001.safetensors')
     indice = dict(metadata=dict(total_size=sum(t.numel() * t.element_size() for t in tensores.values())),
                   weight_map={k: 'model-00001-of-00001.safetensors' for k in sorted(tensores)})
@@ -202,6 +236,7 @@ def main():
             shutil.copy(args.tokenizer / f, args.salida / f)
     # La referencia carga este estado: los expertos descuantizados, sin pasar por el cargador.
     torch.save(modelo.state_dict(), args.salida / 'referencia_hf.pt')
+    torch.save(vision_hf, args.salida / 'referencia_vision_hf.pt')
     print(f'{sum(t.numel() for t in tensores.values()) / 1e6:.1f} M valores en {args.salida}')
 
 

@@ -291,8 +291,10 @@ void check(cudaError_t error, const char* where) {
     }
 }
 
-// Bytes de un experto de [rows, columns] en superbloques de 256 columnas.
+// Bytes de un experto de [rows, columns]: superbloques de 256 columnas (HQ44, HQ52) o tramos de 32
+// (NVFP4, MXFP8).
 size_t packed_stride(MoeWeights format, int rows, int columns) {
+    if (moe_fp4_format(format)) return size_t(rows) * (columns / 32) * moe_fp4_block_bytes(format);
     const size_t block = format == MoeWeights::HQ44 ? size_t(hqs_v4::BLOCK_BYTES) : size_t(hqs::HQ52_BLOCK_SIZE);
     return size_t(rows) * (columns / 256) * block;
 }
@@ -302,7 +304,12 @@ size_t packed_stride(MoeWeights format, int rows, int columns) {
 // HQ52 usa la geometría A del GEMV de siempre (un warp por fila).
 void indexed_gemv(const half* input, const int32_t* indices, const void* matrix, MoeWeights format, half* output,
                   int input_stride, int K, int rows, int columns, cudaStream_t stream,
-                  const int32_t* slot_map = nullptr, const void* cache = nullptr) {
+                  const int32_t* slot_map = nullptr, const void* cache = nullptr, const float* factor = nullptr) {
+    if (moe_fp4_format(format)) {
+        launch_gemv_fp4_indexed(input, indices, matrix, format, output, packed_stride(format, rows, columns), input_stride,
+                                K, columns, rows, stream, slot_map, cache, factor);
+        return;
+    }
     if (format == MoeWeights::HQ52) {
         if (columns % 256) throw std::invalid_argument("MoE decode: HQ52 exige columnas múltiplo de 256");
         launch_gemv_hq52_indexed(input, indices, static_cast<const uint8_t*>(matrix), output,
@@ -432,7 +439,7 @@ void launch_moe_experts_decode(const half* input, const int32_t* indices, const 
                                const void* gate_up, MoeWeights gate_up_format, const void* down, MoeWeights down_format,
                                half* gate_up_scratch, half* hidden_scratch, half* rows_scratch, half* output,
                                int K, int H, int I, int P, cudaStream_t stream, MoeActivation act,
-                               const MoeExpertCache* cache) {
+                               const MoeExpertCache* cache, MoeFactors factors) {
     if (K <= 0 || H <= 0 || I <= 0 || P < I) throw std::invalid_argument("MoE decode: dimensiones inválidas");
     if (cache) {
         if (K > 256) throw std::invalid_argument("MoE decode: demasiados expertos por token para la caché");
@@ -452,18 +459,20 @@ void launch_moe_experts_decode(const half* input, const int32_t* indices, const 
         }
         moe_cache_record_kernel<<<1, K, 0, stream>>>(indices, cache->slot_map, cache->record, K);
         indexed_gemv(input, indices, gate_up, gate_up_format, gate_up_scratch, 0, K, 2 * I, H, stream,
-                     cache->slot_map, cache->gate_up);
+                     cache->slot_map, cache->gate_up, factors.gate_up);
         moe_gate_up_mul_kernel<<<blocks_for(size_t(K) * P), MOE_BLOCK, 0, stream>>>(
             gate_up_scratch, hidden_scratch, K, I, P, act);
         indexed_gemv(hidden_scratch, indices, down, down_format, rows_scratch, P, K, H, P, stream,
-                     cache->slot_map, cache->down);
+                     cache->slot_map, cache->down, factors.down);
         moe_weighted_sum_kernel<<<blocks_for(H), MOE_BLOCK, 0, stream>>>(rows_scratch, weights, output, K, H);
         return;
     }
-    indexed_gemv(input, indices, gate_up, gate_up_format, gate_up_scratch, 0, K, 2 * I, H, stream);
+    indexed_gemv(input, indices, gate_up, gate_up_format, gate_up_scratch, 0, K, 2 * I, H, stream, nullptr, nullptr,
+                 factors.gate_up);
     moe_gate_up_mul_kernel<<<blocks_for(size_t(K) * P), MOE_BLOCK, 0, stream>>>(
         gate_up_scratch, hidden_scratch, K, I, P, act);
-    indexed_gemv(hidden_scratch, indices, down, down_format, rows_scratch, P, K, H, P, stream);
+    indexed_gemv(hidden_scratch, indices, down, down_format, rows_scratch, P, K, H, P, stream, nullptr, nullptr,
+                 factors.down);
     moe_weighted_sum_kernel<<<blocks_for(H), MOE_BLOCK, 0, stream>>>(rows_scratch, weights, output, K, H);
 }
 
@@ -475,7 +484,13 @@ namespace {
 constexpr int MOE_GEMM_MIN_ROWS = 9;
 
 void expert_matmul(const half* input, const void* weights, MoeWeights format, size_t expert, size_t stride,
-                   half* dequant, half* output, int M, int K, int N, cudaStream_t stream) {
+                   half* dequant, half* output, int M, int K, int N, cudaStream_t stream, float factor = 1.0f) {
+    if (moe_fp4_format(format)) {
+        // Descomprimidos sin el factor (exacto en FP16); el factor va en FP32 dentro del GEMM.
+        launch_dequant_fp4(static_cast<const uint8_t*>(weights) + expert * stride, format, dequant, N, K, stream);
+        launch_matmul_fp16_cublas_scaled(input, dequant, output, M, K, N, factor, stream);
+        return;
+    }
     if (format != MoeWeights::FP16) {
         const uint8_t* matrix = static_cast<const uint8_t*>(weights) + expert * stride;
         const bool hq44 = format == MoeWeights::HQ44;
@@ -529,7 +544,7 @@ void launch_pad_columns_fp16(const half* input, half* output, int M, int logical
 void run_moe_experts_reference(const half* input, const int32_t* indices, const float* weights,
                                const void* gate_up, MoeWeights gate_up_format, const void* down, MoeWeights down_format,
                                half* output, int L, int E, int K, int H, int I, int P, cudaStream_t stream,
-                               MoeActivation act, const MoeExpertCache* cache) {
+                               MoeActivation act, const MoeExpertCache* cache, MoeFactors factors) {
     if (L <= 0 || E <= 0 || K <= 0 || H <= 0 || I <= 0 || P < I) {
         throw std::invalid_argument("MoE expertos: dimensiones inválidas");
     }
@@ -551,6 +566,16 @@ void run_moe_experts_reference(const half* input, const int32_t* indices, const 
         check(cudaMemcpy(slot_of.data(), cache->slot_map, slot_of.size() * sizeof(int32_t),
                          cudaMemcpyDeviceToHost), "leer el mapa de la caché");
     }
+    // Los factores de cada experto (NVFP4), en la CPU: van como alpha de cada GEMM.
+    std::vector<float> gate_up_factor(size_t(E), 1.0f), down_factor(size_t(E), 1.0f);
+    if (factors.gate_up) {
+        check(cudaMemcpy(gate_up_factor.data(), factors.gate_up, size_t(E) * sizeof(float), cudaMemcpyDeviceToHost),
+              "leer los factores");
+    }
+    if (factors.down) {
+        check(cudaMemcpy(down_factor.data(), factors.down, size_t(E) * sizeof(float), cudaMemcpyDeviceToHost),
+              "leer los factores");
+    }
     std::vector<std::vector<int32_t>> tokens(E);
     std::vector<std::vector<float>> token_weights(E);
     for (int token = 0; token < L; ++token) {
@@ -570,7 +595,7 @@ void run_moe_experts_reference(const half* input, const int32_t* indices, const 
     DeviceBuffer<float> device_weights(max_rows);
     check(cudaMemset(sums.data, 0, size_t(L) * H * sizeof(float)), "limpiar suma");
 
-    // Unidades de cada puntero: bytes en HQ44 y HQ52, elementos en FP16.
+    // Unidades de cada puntero: bytes en los formatos por bloques, elementos en FP16.
     const size_t gate_up_stride = gate_up_format == MoeWeights::FP16 ? size_t(2) * I * H
                                                                      : packed_stride(gate_up_format, 2 * I, H);
     const size_t down_stride = down_format == MoeWeights::FP16 ? size_t(H) * P : packed_stride(down_format, H, P);
@@ -589,11 +614,11 @@ void run_moe_experts_reference(const half* input, const int32_t* indices, const 
         const size_t place = !cache ? size_t(expert)
                            : cached ? size_t(slot_of[size_t(expert)]) : size_t(-1 - slot_of[size_t(expert)]);
         expert_matmul(gathered.data, cached ? cache->gate_up : gate_up, gate_up_format, place, gate_up_stride, dequant.data,
-                      gate_up_out.data, M, H, 2 * I, stream);
+                      gate_up_out.data, M, H, 2 * I, stream, gate_up_factor[size_t(expert)]);
         moe_gate_up_mul_kernel<<<blocks_for(inner), MOE_BLOCK, 0, stream>>>(gate_up_out.data, hidden.data, M, I, P,
                                                                             act);
         expert_matmul(hidden.data, cached ? cache->down : down, down_format, place, down_stride, dequant.data, rows.data,
-                      M, P, H, stream);
+                      M, P, H, stream, down_factor[size_t(expert)]);
         moe_scatter_add_kernel<<<blocks_for(count), MOE_BLOCK, 0, stream>>>(
             rows.data, device_tokens.data, device_weights.data, sums.data, M, H);
         check(cudaStreamSynchronize(stream), "esperar al experto");

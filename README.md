@@ -35,11 +35,12 @@ safetensors; los convierte [Hector-convert-v10](https://github.com/andres-agv/He
   suma un sesgo por distancia y un sumidero por token, q/k/v pasan por convoluciones cortas con estado,
   el residuo es una atención sobre estados de bloque y las capas 6-17 se recorren tres veces con
   mensajes entre pasadas. Va por su propia clase (`src/inkling2_model.*`, `kernels/inkling2.cu`), no
-  por el GraphBuilder. Comprobado contra transformers con un modelo sintético pequeño y con el real.
-  Una primera conversión con los expertos recuantizados a HQ44 (16,8 GB; 47 tok/s en una 4070 Ti con
-  80 de 128 expertos por capa en VRAM) quedó por debajo del UD-Q4_K_M de Unsloth en fidelidad y se
-  desechó: la siguiente guardará los expertos en NVFP4 tal cual, con la visión. Aún no está en las
-  sesiones ni en `helios_runtime`.
+  por el GraphBuilder. Los expertos van tal como los publica su autor, en NVFP4 y MXFP8, sin recuantizar
+  (`kernels/moe_fp4.cu`): se descomprimen con aritmética normal, así que valen en todas las series RTX.
+  Con la torre de visión (`src/inkling2_vision.hpp`), el HNF son 17,2 GB (16,6 de texto) y, con el texto
+  forzado, elige el mismo token siguiente que el original en el 97,4 % de los puestos. En una 4070
+  Ti, con 80 de sus 128 expertos por capa en VRAM, el decode va a unos 44 tok/s (`inkling2_dump`). Aún
+  no está en las sesiones ni en `helios_runtime`.
 - **Qwen4 MoE, en curso.** Están las hyper-connections, la PLE de n-gramas y la
   puerta sigmoide de la DeltaNet (`src/graph_qwen4.cpp`, `kernels/hyper_conn.cu`),
   comprobadas capa a capa contra transformers en un modelo sintético pequeño y en
@@ -452,7 +453,8 @@ rutas mantienen cada operación fusionada.
     `INK_TODOS=1`, fidelidad con el texto forzado: KL, el más probable y los cinco primeros en cada puesto
     contra `logits_todos` de la referencia; `INK_GUARDAR=f.npy` guarda además los logits del motor para
     `tools/quant_bench/compare_forced.py`).
-    `inkling2_ref_grande.py` es la referencia del
+    `inkling2_vision_ref.py` es la referencia de la visión (la torre y el texto forzado con la imagen) para
+    `INK_IMAGEN=foto` del dump. `inkling2_ref_grande.py` es la referencia del
     modelo real (lo denso en FP32 y cada experto leído del checkpoint al elegirlo; `--todos` vuelca los
     logits de cada puesto y `--expertos-hnf` toma los expertos de un HNF para medir su cuantización) e
     `inkling2_tokens.py` escribe casos para comparar el tokenizer.

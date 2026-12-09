@@ -177,7 +177,8 @@ void OpTypeRegistry::register_builtins() {
             {"ink_gate_mix", 4, 4},    // h, mensaje, olvido, ganancia
             {"ink_route", 3, 3},       // logits, sesgo, pesos (se escriben)
             {"ink_add", 2, 2},
-            {"ink_copy", 1, 1}}) {
+            {"ink_copy", 1, 1},
+            {"ink_put_rows", 1, 1}}) {  // filas FP16 (una imagen) sobre el estado FP32
         info = OpTypeInfo{}; info.name = name; info.category = "inkling2";
         info.min_inputs = uint8_t(low); info.max_inputs = uint8_t(high);
         register_op(info);

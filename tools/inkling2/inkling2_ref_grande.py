@@ -142,28 +142,16 @@ def expertos_bajo_demanda(modulo, fuente):
     modulo.forward = forward
 
 
-@torch.no_grad()
-def main():
-    ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
-    ap.add_argument('modelo', type=Path)
-    ap.add_argument('volcados', type=Path)
-    ap.add_argument('--prompt', default=PROMPT)
-    ap.add_argument('--prompt-fichero', type=Path, help='el prompt, de un fichero de texto')
-    ap.add_argument('--pasos', type=int, default=8)
-    ap.add_argument('--todos', action='store_true', help='logits de todos los puestos con el texto forzado')
-    ap.add_argument('--expertos-hnf', type=Path, help='los expertos de este HNF en vez de los del checkpoint')
-    args = ap.parse_args()
-    if args.prompt_fichero:
-        args.prompt = args.prompt_fichero.read_text()
-    args.volcados.mkdir(parents=True, exist_ok=True)
-
-    original = json.loads((args.modelo / 'config.json').read_text())
+def cargar(carpeta, expertos_hnf=None):
+    """El modelo de texto real con lo denso en FP32 y los expertos bajo demanda (del checkpoint o de un
+    HNF), y su tokenizer."""
+    original = json.loads((carpeta / 'config.json').read_text())
     texto = original['text_config']
     config = configuracion_hf(texto)
     config._attn_implementation = 'eager'
     with torch.device('meta'):
         modelo = Inkling2LoopForCausalLM(config).eval()
-    fichero = safe_open(str(args.modelo / 'model-00001-of-00001.safetensors'), 'pt')
+    fichero = safe_open(str(carpeta / 'model-00001-of-00001.safetensors'), 'pt')
     unpadded = texto['unpadded_vocab_size']
     for nombre, p in list(modelo.named_parameters()) + list(modelo.named_buffers()):
         if '.mlp.experts.' in nombre:
@@ -187,15 +175,32 @@ def main():
         else:
             modulo._buffers[hoja] = valor
     hnf = None
-    if args.expertos_hnf:
+    if expertos_hnf:
         sys.path.insert(0, str(Path(__file__).parent.parent / 'gemma4'))
         from hnf10 import Hnf10
-        hnf = Hnf10(str(args.expertos_hnf))
+        hnf = Hnf10(str(expertos_hnf))
     for i, capa in enumerate(modelo.model.layers):
         expertos_bajo_demanda(capa.mlp.experts, ExpertosHnf(hnf, i) if hnf else Expertos(fichero, i))
-    print('denso cargado en FP32')
+    return modelo, AutoTokenizer.from_pretrained(carpeta)
 
-    tokenizer = AutoTokenizer.from_pretrained(args.modelo)
+
+@torch.no_grad()
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
+    ap.add_argument('modelo', type=Path)
+    ap.add_argument('volcados', type=Path)
+    ap.add_argument('--prompt', default=PROMPT)
+    ap.add_argument('--prompt-fichero', type=Path, help='el prompt, de un fichero de texto')
+    ap.add_argument('--pasos', type=int, default=8)
+    ap.add_argument('--todos', action='store_true', help='logits de todos los puestos con el texto forzado')
+    ap.add_argument('--expertos-hnf', type=Path, help='los expertos de este HNF en vez de los del checkpoint')
+    args = ap.parse_args()
+    if args.prompt_fichero:
+        args.prompt = args.prompt_fichero.read_text()
+    args.volcados.mkdir(parents=True, exist_ok=True)
+
+    modelo, tokenizer = cargar(args.modelo, args.expertos_hnf)
+    print('denso cargado en FP32')
     ids = torch.tensor([tokenizer.encode(args.prompt, add_special_tokens=False)])
     guardar(args.volcados, 'input_ids', ids[0])
     print(f'{ids.shape[1]} tokens')

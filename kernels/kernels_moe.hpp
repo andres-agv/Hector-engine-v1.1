@@ -50,7 +50,21 @@ void launch_pad_columns_fp16(const half* input, half* output, int M, int logical
                              cudaStream_t stream);
 // Cómo están guardados gate_up o down, cada uno por su lado (y puede cambiar de una capa
 // a otra). HQ44 y HQ52 van en superbloques de 256 columnas, [E, filas, columnas / 256].
-enum class MoeWeights : uint8_t { FP16, HQ44, HQ52 };
+// NVFP4 y MXFP8: los expertos tal como los publica su autor, sin recuantizar (kernels/moe_fp4.cu).
+enum class MoeWeights : uint8_t { FP16, HQ44, HQ52, NVFP4, MXFP8 };
+// El factor FP32 de cada experto (NVFP4: amax / denominador del checkpoint), indexado por experto, en
+// VRAM; nullptr si el formato no lo lleva.
+struct MoeFactors {
+    const float* gate_up = nullptr;
+    const float* down = nullptr;
+};
+bool moe_fp4_format(MoeWeights format);
+size_t moe_fp4_block_bytes(MoeWeights format);   // bytes por cada 32 pesos de una fila
+void launch_gemv_fp4_indexed(const half* input, const int32_t* indices, const void* matrix, MoeWeights format,
+                             half* output, size_t expert_stride, int input_stride, int slots, int K, int N,
+                             cudaStream_t stream, const int32_t* slot_map, const void* cache, const float* factor);
+// [rows, K] a FP16 sin el factor, que es exacto.
+void launch_dequant_fp4(const void* matrix, MoeWeights format, half* out, int rows, int K, cudaStream_t stream);
 // Caché de expertos, para un MoE cuyos expertos no caben todos en la VRAM. Los tensores de
 // expertos de siempre pasan a ser la copia en RAM, lenta de leer desde la tarjeta (la
 // completa, o solo la reserva con los que no están en VRAM); `gate_up` y `down` son los
@@ -89,14 +103,14 @@ void launch_moe_experts_decode(const half* input, const int32_t* indices, const 
                                const void* down, MoeWeights down_format,
                                half* gate_up_scratch, half* hidden_scratch, half* rows_scratch, half* output,
                                int K, int H, int I, int P, cudaStream_t stream, MoeActivation act = {},
-                               const MoeExpertCache* cache = nullptr);
+                               const MoeExpertCache* cache = nullptr, MoeFactors factors = {});
 // gate_up es [E, 2I, H] y down [E, H, P]. Sincroniza: no es capturable en un grafo.
 void run_moe_experts_reference(const half* input, const int32_t* indices, const float* weights,
                                const void* gate_up, MoeWeights gate_up_format,
                                const void* down, MoeWeights down_format,
                                half* output,
                                int L, int E, int K, int H, int I, int P, cudaStream_t stream, MoeActivation act = {},
-                               const MoeExpertCache* cache = nullptr);
+                               const MoeExpertCache* cache = nullptr, MoeFactors factors = {});
 
 } // namespace kernels
 } // namespace helios

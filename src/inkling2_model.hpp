@@ -57,8 +57,14 @@ public:
     // Deja en kLogits los logits de los últimos min(logit_rows, rows) tokens, en orden (con uno, el
     // último), y el estado tras cada capa en kHidden mientras se
     // ejecutan; en `effective`, la capa efectiva de cada comando (-1 si no es una capa).
+    // Una imagen del paso: sus vectores (tensor FP16 [filas, H] de la torre, inkling2_vision.hpp) van
+    // sobre los embebidos ya normalizados de las filas [first_row, first_row + rows).
+    struct ImageRows {
+        uint32_t first_row = 0, rows = 0;
+        std::string tensor;
+    };
     std::vector<CommandBuffer> step(Engine& engine, const std::string& tokens, uint32_t rows, uint32_t position,
-                                    std::vector<int32_t>* effective = nullptr);
+                                    std::vector<int32_t>* effective = nullptr, const std::vector<ImageRows>& images = {});
     void run(Engine& engine, const std::vector<CommandBuffer>& commands);
 
     // Caché de expertos (expert_cache.hpp): con `slots` > 0, los comandos de expertos leen también sus

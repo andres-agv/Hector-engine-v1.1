@@ -82,6 +82,9 @@ uint64_t bytes_for(const std::string& dtype, uint64_t elements) {
     if (dtype == "hq52") return block(184);
     if (dtype == "hq62") return block(264);
     if (dtype == "hq8") return block(272);
+    // Los expertos tal como los publica su autor (kernels/moe_fp4.cu), por tramos de 32.
+    if (dtype == "nvfp4") return elements % 32 == 0 ? elements / 32 * 18 : 0;
+    if (dtype == "mxfp8") return elements % 32 == 0 ? elements / 32 * 33 : 0;
     // Por bloques de 32 (la tabla de n-gramas del Qwen4): Q8_0 e IQ4_NL.
     if (dtype == "q8_b32") return elements % 32 == 0 ? elements / 32 * 34 : 0;
     if (dtype == "iq4nl_b32") return elements % 32 == 0 ? elements / 32 * 18 : 0;

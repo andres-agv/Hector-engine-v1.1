@@ -350,7 +350,7 @@ CommandBuffer Inkling2Model::layer(uint32_t e, uint32_t rows, uint32_t position,
 }
 
 std::vector<CommandBuffer> Inkling2Model::step(Engine& engine, const std::string& tokens, uint32_t rows, uint32_t position,
-                                               std::vector<int32_t>* effective) {
+                                               std::vector<int32_t>* effective, const std::vector<ImageRows>& images) {
     const Shape& s = shape_;
     if (position + rows > max_context_) throw std::runtime_error("Inkling 2: el paso se sale de la caché");
     set_rows(engine, rows);
@@ -358,6 +358,10 @@ std::vector<CommandBuffer> Inkling2Model::step(Engine& engine, const std::string
     CommandBuffer input;
     input.add_embedding(S("emb"), tokens, W("token_embedding.weight"));
     input.add_op(ink_op("ink_rmsnorm"), kHidden).in({S("emb"), W("embed_norm.weight")}).set("rows", rows).set("eps", s.eps);
+    for (const ImageRows& image : images) {
+        if (image.first_row + image.rows > rows) throw std::runtime_error("Inkling 2: una imagen se sale del paso");
+        input.add_op(ink_op("ink_put_rows"), kHidden).in({image.tensor}).set("rows", image.rows).set("first_row", image.first_row);
+    }
     out.push_back(std::move(input));
     if (effective) effective->assign(1, -1);
 

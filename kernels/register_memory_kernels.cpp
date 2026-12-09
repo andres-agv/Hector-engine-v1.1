@@ -16,13 +16,35 @@ namespace kernels {
 // ============================================================================
 
 static bool moe_expert_dtype(const TensorInfo& tensor) {
-    return tensor.dtype == dtype::FP16() || tensor.dtype == dtype::HQ44() || tensor.dtype == dtype::HQ52();
+    return tensor.dtype == dtype::FP16() || tensor.dtype == dtype::HQ44() || tensor.dtype == dtype::HQ52() ||
+           tensor.dtype == dtype::NVFP4() || tensor.dtype == dtype::MXFP8();
 }
 
 static MoeWeights moe_weights(const TensorInfo& tensor) {
     if (tensor.dtype == dtype::HQ44()) return MoeWeights::HQ44;
     if (tensor.dtype == dtype::HQ52()) return MoeWeights::HQ52;
+    if (tensor.dtype == dtype::NVFP4()) return MoeWeights::NVFP4;
+    if (tensor.dtype == dtype::MXFP8()) return MoeWeights::MXFP8;
     return MoeWeights::FP16;
+}
+
+// El factor FP32 por experto de unos expertos NVFP4 va al lado de su peso, [E] en VRAM:
+// `….moe.experts.gate_up.weight` → `….moe.expert_factors.gate_up` (fuera de `.moe.experts.` para que la
+// caché de expertos no lo tome por uno). Se busca por el nombre del comando para no mover las entradas.
+static const float* moe_factor(const ExecContext& ctx, const Command& cmd, size_t input, const TensorInfo& weights) {
+    if (weights.dtype != dtype::NVFP4()) return nullptr;
+    std::string name = cmd.inputs.at(input);
+    const std::string experts = ".moe.experts.", suffix = ".weight";
+    const size_t at = name.find(experts);
+    if (at != std::string::npos) name.replace(at, experts.size(), ".moe.expert_factors.");
+    if (name.size() > suffix.size() && name.compare(name.size() - suffix.size(), suffix.size(), suffix) == 0) {
+        name.resize(name.size() - suffix.size());
+    }
+    const TensorInfo* factor = ctx.tensors.get(name);
+    if (!factor || factor->dtype != dtype::FP32() || factor->numel() != weights.shape.at(0)) {
+        throw std::runtime_error("MOE_EXPERTS: " + cmd.inputs.at(input) + " es NVFP4 y le falta su factor por experto (" + name + ")");
+    }
+    return static_cast<const float*>(factor->ptr);
 }
 
 // La caché de expertos, si la orden la trae: a partir de `first`, los expertos de la
@@ -229,10 +251,11 @@ void register_memory_kernels(Engine& engine) {
             throw std::runtime_error("MOE_EXPERTS: missing tensors");
         }
         if (!moe_expert_dtype(*gate_up) || !moe_expert_dtype(*down)) {
-            throw std::runtime_error("MOE_EXPERTS: experts must be FP16, HQ44 or HQ52");
+            throw std::runtime_error("MOE_EXPERTS: experts must be FP16, HQ44, HQ52, NVFP4 or MXFP8");
         }
         const MoeExpertShape shape = moe_expert_shape(*input, *gate_up, *down, *output);
         MoeExpertCache cache;
+        const MoeFactors factors{moe_factor(ctx, cmd, 3, *gate_up), moe_factor(ctx, cmd, 4, *down)};
         const uint32_t hidden = shape.hidden;
         const size_t tokens = input->numel() / hidden;
         if (tokens == 0 || indices->numel() % tokens != 0 ||
@@ -245,7 +268,7 @@ void register_memory_kernels(Engine& engine) {
             as_fp16(output), static_cast<int>(tokens), static_cast<int>(shape.experts),
             static_cast<int>(indices->numel() / tokens), static_cast<int>(hidden),
             static_cast<int>(shape.inner), static_cast<int>(shape.physical), ctx.stream,
-            moe_activation(cmd), moe_cache(ctx, 5, false, cache) ? &cache : nullptr);
+            moe_activation(cmd), moe_cache(ctx, 5, false, cache) ? &cache : nullptr, factors);
     });
 
     engine.register_kernel(op::MOE_EXPERTS_DECODE(), [](ExecContext& ctx, const Command& cmd) {
@@ -263,8 +286,9 @@ void register_memory_kernels(Engine& engine) {
             throw std::runtime_error("MOE_EXPERTS_DECODE: missing tensors");
         }
         if (!moe_expert_dtype(*gate_up) || !moe_expert_dtype(*down)) {
-            throw std::runtime_error("MOE_EXPERTS_DECODE: experts must be FP16, HQ44 or HQ52");
+            throw std::runtime_error("MOE_EXPERTS_DECODE: experts must be FP16, HQ44, HQ52, NVFP4 or MXFP8");
         }
+        const MoeFactors factors{moe_factor(ctx, cmd, 3, *gate_up), moe_factor(ctx, cmd, 4, *down)};
         const MoeExpertShape shape = moe_expert_shape(*input, *gate_up, *down, *output);
         MoeExpertCache cache;
         const size_t top_k = indices->numel();
@@ -282,7 +306,7 @@ void register_memory_kernels(Engine& engine) {
             as_fp16(gate_up_scratch), as_fp16(hidden_scratch), as_fp16(rows_scratch), as_fp16(output),
             static_cast<int>(top_k), static_cast<int>(shape.hidden), static_cast<int>(shape.inner),
             static_cast<int>(shape.physical), ctx.stream, moe_activation(cmd),
-            moe_cache(ctx, 8, true, cache) ? &cache : nullptr);
+            moe_cache(ctx, 8, true, cache) ? &cache : nullptr, factors);
     });
 
     engine.register_kernel(op::PAD_COLUMNS(), [](ExecContext& ctx, const Command&) {
