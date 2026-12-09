@@ -25,7 +25,7 @@ int main(int argc, char** argv) {
     const uint32_t D = config.hidden_size(), NL = config.num_hidden_layers();
     helios::GraphBuilder b;
     const auto arch = b.detect_architecture(engine, "text", config);
-    b.allocate_gemma4_scratch(engine, config, gemma, arch, 1, 1);
+    b.gemma4().allocate_scratch(engine, config, gemma, arch, 1, 1);
     helios::Gemma4KVCache kv;
     kv.allocate(gemma, config.num_key_value_heads(), 1, 4096);
     kv.register_tensors(engine, "_k");
@@ -35,10 +35,10 @@ int main(int argc, char** argv) {
     std::vector<half> fila(D);
     for (uint32_t p = 0; p < S; p++) {
         cudaMemcpy(tk, &toks[p], 4, cudaMemcpyHostToDevice);
-        engine.execute(b.build_gemma4_input(engine, config, gemma, arch, "t", 1, 1));
+        engine.execute(b.gemma4().build_input(engine, config, gemma, arch, "t", 1, 1));
         helios::KVCacheParams cache{"_k", p, 4096};
         for (uint32_t l = 0; l < NL; l++) {
-            engine.execute(b.build_gemma4_layer_cached(engine, config, gemma, arch, l, 1, 1, cache));
+            engine.execute(b.gemma4().build_layer_cached(engine, config, gemma, arch, l, 1, 1, cache));
             engine.sync();
             cudaMemcpy(dump[l].data() + size_t(p)*D,
                        engine.tensors().at("_s.hidden").ptr, D*2, cudaMemcpyDeviceToHost);

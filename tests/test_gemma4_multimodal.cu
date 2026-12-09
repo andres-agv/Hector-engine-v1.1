@@ -204,7 +204,7 @@ void test_real_persistent_adapter(const std::string& path) {
     helios::GraphBuilder graph;
     const auto text_arch = graph.detect_architecture(
         engine, "text", loader.config());
-    graph.allocate_gemma4_scratch(
+    graph.gemma4().allocate_scratch(
         engine, loader.config(), loader.gemma4_config(), text_arch, 1, 512);
 
     const auto capabilities = helios::inspect_model_capabilities(loader);

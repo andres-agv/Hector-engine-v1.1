@@ -582,7 +582,7 @@ int main(int argc, char** argv) {
         // Scratch para prefill por lotes (hasta PREFILL_CHUNK tokens por forward)
         const uint32_t PREFILL_CHUNK = 512;
         if (is_gemma4) {
-            gb.allocate_gemma4_scratch(engine, model_config,
+            gb.gemma4().allocate_scratch(engine, model_config,
                                        loader.gemma4_config(), arch,
                                        1, PREFILL_CHUNK);
         } else {
@@ -690,7 +690,7 @@ int main(int argc, char** argv) {
                 if (is_gemma4) {
                     const KVCacheParams params{
                         kv_prefix, position, kv_config.max_seq_len};
-                    cb = gb.build_gemma4_forward_cached(
+                    cb = gb.gemma4().build_forward_cached(
                         engine, model_config, loader.gemma4_config(), arch,
                         "input_tokens", 1, 1, params);
                 } else {
@@ -743,7 +743,7 @@ int main(int argc, char** argv) {
                 if (is_gemma4) {
                     const KVCacheParams params{
                         kv_prefix, position, kv_config.max_seq_len};
-                    pcb = gb.build_gemma4_forward_cached(
+                    pcb = gb.gemma4().build_forward_cached(
                         engine, model_config, loader.gemma4_config(), arch,
                         "input_tokens", 1, static_cast<uint32_t>(n), params);
                 } else {

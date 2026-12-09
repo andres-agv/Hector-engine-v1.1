@@ -76,12 +76,12 @@ void test_layer(const std::string& references, const std::string& out, const std
     }
 
     helios::GraphBuilder builder;
-    builder.allocate_gemma4_scratch(engine, config, gemma, arch, 1, TOKENS);
+    builder.gemma4().allocate_scratch(engine, config, gemma, arch, 1, TOKENS);
     const auto residual = to_half(read_file<float>(oracle + "/residual.f32"));
     const auto want_output = read_file<float>(oracle + "/output.f32");
 
     set_residual(engine, residual);
-    engine.execute(builder.build_gemma4_mlp_ple_tail(engine, config, gemma, arch, 0, 1, TOKENS));
+    engine.execute(builder.gemma4().build_mlp_ple_tail(engine, config, gemma, arch, 0, 1, TOKENS));
 
     check_error("logits", scratch_floats(engine, "_s.g4.moe_logits", size_t(TOKENS) * E),
                 read_file<float>(oracle + "/router_logits.f32"), 2e-3);
@@ -107,7 +107,7 @@ void test_layer(const std::string& references, const std::string& out, const std
     for (uint32_t token = 0; token < TOKENS; ++token) {
         set_residual(engine, std::vector<half>(residual.begin() + size_t(token) * H,
                                                residual.begin() + size_t(token + 1) * H));
-        engine.execute(builder.build_gemma4_mlp_ple_tail(engine, config, gemma, arch, 0, 1, 1));
+        engine.execute(builder.gemma4().build_mlp_ple_tail(engine, config, gemma, arch, 0, 1, 1));
         const auto row = scratch_floats(engine, HIDDEN, H);
         one_by_one.insert(one_by_one.end(), row.begin(), row.end());
     }
@@ -115,7 +115,7 @@ void test_layer(const std::string& references, const std::string& out, const std
 
     // La referencia sincroniza: pedir grafo debe caer a ejecucion normal, no capturarla.
     set_residual(engine, residual);
-    const auto tail = builder.build_gemma4_mlp_ple_tail(engine, config, gemma, arch, 0, 1, TOKENS);
+    const auto tail = builder.gemma4().build_mlp_ple_tail(engine, config, gemma, arch, 0, 1, TOKENS);
     engine.execute_graphed(tail);
     check_error("execute_graphed", scratch_floats(engine, HIDDEN, size_t(TOKENS) * H), batched, 1e-6);
     set_residual(engine, residual);
@@ -138,7 +138,7 @@ void test_layer(const std::string& references, const std::string& out, const std
                              [&](const helios::Command& cmd) { return cmd.op == op; });
     };
     set_residual(engine, std::vector<half>(residual.begin(), residual.begin() + H));
-    const auto decode = builder.build_gemma4_mlp_ple_tail(engine, config, gemma, arch, 0, 1, 1);
+    const auto decode = builder.gemma4().build_mlp_ple_tail(engine, config, gemma, arch, 0, 1, 1);
     require(count_ops(decode, helios::op::MOE_EXPERTS_DECODE()) == 1 &&
             count_ops(decode, helios::op::MOE_EXPERTS()) == 0, "un token usa el decode");
     engine.execute(decode);
@@ -212,16 +212,16 @@ void test_layer(const std::string& references, const std::string& out, const std
     helios::Gemma4Config padded = gemma;
     padded.layers[0].moe_down.physical_cols = PI;
     padded.layers[0].moe_shared_down.physical_cols = PS;
-    builder.allocate_gemma4_scratch(engine, config, padded, arch, 1, TOKENS);
+    builder.gemma4().allocate_scratch(engine, config, padded, arch, 1, TOKENS);
     set_residual(engine, residual);
-    const auto padded_batch = builder.build_gemma4_mlp_ple_tail(engine, config, padded, arch, 0, 1, TOKENS);
+    const auto padded_batch = builder.gemma4().build_mlp_ple_tail(engine, config, padded, arch, 0, 1, TOKENS);
     require(count_ops(padded_batch, helios::op::PAD_COLUMNS()) == 1, "el down compartido se rellena");
     engine.execute(padded_batch);
     check_error("lote con padding", scratch_floats(engine, HIDDEN, size_t(TOKENS) * H), batched, 2e-3);
     for (uint32_t token = 0; token < TOKENS; ++token) {
         set_residual(engine, std::vector<half>(residual.begin() + size_t(token) * H,
                                                residual.begin() + size_t(token + 1) * H));
-        engine.execute(builder.build_gemma4_mlp_ple_tail(engine, config, padded, arch, 0, 1, 1));
+        engine.execute(builder.gemma4().build_mlp_ple_tail(engine, config, padded, arch, 0, 1, 1));
         check_error("decode con padding, token " + std::to_string(token),
                     scratch_floats(engine, HIDDEN, H),
                     std::vector<float>(one_by_one.begin() + size_t(token) * H,
@@ -237,7 +237,7 @@ void test_layer(const std::string& references, const std::string& out, const std
     broken.moe_top_k = 0;
     bool rejected = false;
     try {
-        builder.allocate_gemma4_scratch(engine, config, broken, arch, 1, 1);
+        builder.gemma4().allocate_scratch(engine, config, broken, arch, 1, 1);
     } catch (const std::invalid_argument&) {
         rejected = true;
     }

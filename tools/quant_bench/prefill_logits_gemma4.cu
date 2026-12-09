@@ -24,7 +24,7 @@ int main(int argc, char** argv) {
     const auto config = L.config(); const auto& gemma = L.gemma4_config();
     helios::GraphBuilder b;
     const auto arch = b.detect_architecture(engine, "text", config);
-    b.allocate_gemma4_scratch(engine, config, gemma, arch, 1, S);
+    b.gemma4().allocate_scratch(engine, config, gemma, arch, 1, S);
     helios::Gemma4KVCache kv;
     kv.allocate(gemma, config.num_key_value_heads(), 1, 4096);
     kv.register_tensors(engine, "_k");
@@ -34,7 +34,7 @@ int main(int argc, char** argv) {
 
     // una pasada de calentamiento y luego la medida, que el primer run paga
     // el autotune y no vale para cronometrar
-    auto cb = b.build_gemma4_forward_cached(engine, config, gemma, arch, "t", 1, S, {"_k",0,4096});
+    auto cb = b.gemma4().build_forward_cached(engine, config, gemma, arch, "t", 1, S, {"_k",0,4096});
     engine.execute(cb); engine.sync();
 
     cudaEvent_t e0, e1; cudaEventCreate(&e0); cudaEventCreate(&e1);
@@ -43,7 +43,7 @@ int main(int argc, char** argv) {
     // sobrescribe entero, asi que las repeticiones son equivalentes
     for (int rep = 0; rep < 5; rep++) {
         cudaEventRecord(e0);
-        engine.execute(b.build_gemma4_forward_cached(engine, config, gemma, arch, "t", 1, S, {"_k",0,4096}));
+        engine.execute(b.gemma4().build_forward_cached(engine, config, gemma, arch, "t", 1, S, {"_k",0,4096}));
         cudaEventRecord(e1); cudaEventSynchronize(e1);
         float ms = 0.0f; cudaEventElapsedTime(&ms, e0, e1);
         if (ms < mejor) mejor = ms;
@@ -65,13 +65,13 @@ int main(int argc, char** argv) {
     if (gen_env) {
         int n_gen = atoi(gen_env);
         void* tk1 = engine.tensors().allocate_and_register("t1", {1,1}, helios::dtype::INT32());
-        b.allocate_gemma4_scratch(engine, config, gemma, arch, 1, 1);
+        b.gemma4().allocate_scratch(engine, config, gemma, arch, 1, 1);
         std::vector<int32_t> salida;
         int32_t tok = (int32_t)best;
         for (int i = 0; i < n_gen; i++) {
             salida.push_back(tok);
             cudaMemcpy(tk1, &tok, 4, cudaMemcpyHostToDevice);
-            engine.execute(b.build_gemma4_forward_cached(
+            engine.execute(b.gemma4().build_forward_cached(
                 engine, config, gemma, arch, "t1", 1, 1, {"_k", S + (uint32_t)i, 4096}));
             engine.sync();
             cudaMemcpy(h.data(), engine.tensors().at("_s.logits").ptr, (size_t)V*2, cudaMemcpyDeviceToHost);

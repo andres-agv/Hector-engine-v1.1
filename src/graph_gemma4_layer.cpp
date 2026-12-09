@@ -5,7 +5,7 @@
 // Una capa de Gemma 4, sin caché (validación) y con caché heterogénea o compartida,
 // con sus piezas: q/k/v, la rama MoE y la cola MLP + PLE.
 
-#include "graph_builder.hpp"
+#include "graph_gemma4.hpp"
 #include "graph_builder_internal.hpp"
 #include "gemma4_ple.hpp"
 #include "../kernels/kernels.hpp"
@@ -15,7 +15,7 @@
 
 namespace helios {
 
-CommandBuffer GraphBuilder::build_gemma4_single_layer(
+CommandBuffer Gemma4GraphBuilder::build_single_layer(
     Engine& engine,
     const ModelConfig& config,
     const Gemma4Config& gemma,
@@ -25,11 +25,11 @@ CommandBuffer GraphBuilder::build_gemma4_single_layer(
     uint32_t seq_len,
     uint32_t position_offset
 ) {
-    if (!scratch_allocated_) {
-        throw std::runtime_error("GraphBuilder: call allocate_gemma4_scratch() first");
+    if (!b_.scratch_allocated_) {
+        throw std::runtime_error("GraphBuilder: call gemma4().allocate_scratch() first");
     }
     if (layer_idx >= gemma.layers.size() || batch_size == 0 || seq_len == 0 ||
-        batch_size > alloc_batch_ || seq_len > alloc_seq_) {
+        batch_size > b_.alloc_batch_ || seq_len > b_.alloc_seq_) {
         throw std::invalid_argument("GraphBuilder: invalid Gemma 4 layer request");
     }
     if (gemma.num_kv_shared_layers > config.num_hidden_layers()) {
@@ -105,7 +105,7 @@ CommandBuffer GraphBuilder::build_gemma4_single_layer(
     return cb;
 }
 
-CommandBuffer GraphBuilder::build_gemma4_layer_cached(
+CommandBuffer Gemma4GraphBuilder::build_layer_cached(
     Engine& engine,
     const ModelConfig& config,
     const Gemma4Config& gemma,
@@ -116,14 +116,14 @@ CommandBuffer GraphBuilder::build_gemma4_layer_cached(
     const KVCacheParams& cache,
     Gemma4BidirectionalBlock bidirectional
 ) {
-    if (!scratch_allocated_) {
-        throw std::runtime_error("GraphBuilder: call allocate_gemma4_scratch() first");
+    if (!b_.scratch_allocated_) {
+        throw std::runtime_error("GraphBuilder: call gemma4().allocate_scratch() first");
     }
     if (!bidirectional.empty() && (seq_len == 1 || bidirectional.end > seq_len)) {
         throw std::invalid_argument("GraphBuilder: image block outside the prefill chunk");
     }
     if (layer_idx >= gemma.layers.size() || batch_size == 0 || seq_len == 0 ||
-        batch_size > alloc_batch_ || seq_len > alloc_seq_ ||
+        batch_size > b_.alloc_batch_ || seq_len > b_.alloc_seq_ ||
         cache.max_cache_len == 0 || cache.cache_position > cache.max_cache_len ||
         seq_len > cache.max_cache_len - cache.cache_position ||
         gemma.num_kv_shared_layers > gemma.layers.size()) {
@@ -268,7 +268,7 @@ CommandBuffer GraphBuilder::build_gemma4_layer_cached(
 
 // Deja en mlp_out la suma de las dos ramas, cada una con su norma propia. El
 // router y la rama de expertos leen hidden, que sigue siendo el residual.
-void GraphBuilder::append_gemma4_moe_branch(
+void Gemma4GraphBuilder::append_gemma4_moe_branch(
     CommandBuffer& cb,
     const ModelConfig& config,
     const Gemma4Config& gemma,
@@ -317,7 +317,7 @@ void GraphBuilder::append_gemma4_moe_branch(
     cb.add_add(S("mlp_out"), S("mlp_out"), S("g4.moe_out"));
 }
 
-GraphBuilder::Gemma4Qkv GraphBuilder::append_gemma4_qkv(
+Gemma4GraphBuilder::Gemma4Qkv Gemma4GraphBuilder::append_gemma4_qkv(
     CommandBuffer& cb,
     const ModelConfig& config,
     const Gemma4Config& gemma,
@@ -331,7 +331,7 @@ GraphBuilder::Gemma4Qkv GraphBuilder::append_gemma4_qkv(
     const Gemma4LayerConfig& layer = gemma.layers[layer_idx];
     auto set_seq = [&]() { cb.commands().back().set("seq_len", seq_len); };
     // El cargador no fusiona las capas con KV compartido, que solo proyectan q.
-    if (with_kv && layer_idx < g4_fused_qkv_.size() && g4_fused_qkv_[layer_idx]) {
+    if (with_kv && layer_idx < b_.g4_fused_qkv_.size() && b_.g4_fused_qkv_[layer_idx]) {
         cb.add_matmul(G4(layer_idx, "qkv"), S("normed"), W(arch, layer_idx, "attn.qkv_proj.weight"));
         set_seq();
         if (batch_size * seq_len == 1) {
@@ -357,7 +357,7 @@ GraphBuilder::Gemma4Qkv GraphBuilder::append_gemma4_qkv(
     return names;
 }
 
-void GraphBuilder::append_gemma4_mlp_ple_tail(
+void Gemma4GraphBuilder::append_gemma4_mlp_ple_tail(
     CommandBuffer& cb,
     const ModelConfig& config,
     const Gemma4Config& gemma,
@@ -379,7 +379,7 @@ void GraphBuilder::append_gemma4_mlp_ple_tail(
                        W(arch, layer_idx, "ln_mlp_in.weight"),
                        config.rms_norm_eps());
     }
-    if (layer_idx < g4_fused_gate_up_.size() && g4_fused_gate_up_[layer_idx]) {
+    if (layer_idx < b_.g4_fused_gate_up_.size() && b_.g4_fused_gate_up_[layer_idx]) {
         // gate|up en un GEMV. En decode el producto lee los dos trozos de su
         // salida; en prefill se copian antes a gate y up.
         cb.add_matmul(G4(layer_idx, "gate_up"), S("normed"), W(arch, layer_idx, "mlp.gate_up.weight"));
@@ -432,7 +432,7 @@ void GraphBuilder::append_gemma4_mlp_ple_tail(
         cb, config, gemma, layer_idx, ple_names);
 }
 
-CommandBuffer GraphBuilder::build_gemma4_mlp_ple_tail(
+CommandBuffer Gemma4GraphBuilder::build_mlp_ple_tail(
     Engine& engine,
     const ModelConfig& config,
     const Gemma4Config& gemma,
@@ -441,9 +441,9 @@ CommandBuffer GraphBuilder::build_gemma4_mlp_ple_tail(
     uint32_t batch_size,
     uint32_t seq_len
 ) {
-    if (!scratch_allocated_ || layer_idx >= gemma.layers.size() ||
-        batch_size == 0 || seq_len == 0 || batch_size > alloc_batch_ ||
-        seq_len > alloc_seq_) {
+    if (!b_.scratch_allocated_ || layer_idx >= gemma.layers.size() ||
+        batch_size == 0 || seq_len == 0 || batch_size > b_.alloc_batch_ ||
+        seq_len > b_.alloc_seq_) {
         throw std::invalid_argument("GraphBuilder: invalid Gemma 4 MLP/PLE request");
     }
     set_active_scratch_shape(engine, batch_size, seq_len);

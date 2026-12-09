@@ -97,7 +97,7 @@ protected:
 
     CommandBuffer build(uint32_t seq, uint32_t pos) override {
         const KVCacheParams params{prefix_, pos, max_seq_len_};
-        return m_.gb.build_gemma4_forward_cached(m_.engine, m_.model_config, m_.loader.gemma4_config(), m_.arch,
+        return m_.gb.gemma4().build_forward_cached(m_.engine, m_.model_config, m_.loader.gemma4_config(), m_.arch,
                                                  "input_tokens", 1, seq, params);
     }
 
@@ -106,13 +106,13 @@ protected:
         const KVCacheParams params{prefix_, pos, max_seq_len_};
         const Gemma4Config& gemma = m_.loader.gemma4_config();
         on_secondary([&](Engine& second) {
-            rest = m_.secondary_gb->build_gemma4_layers_cached(second, m_.model_config, gemma, m_.arch,
+            rest = m_.secondary_gb->gemma4().build_layers_cached(second, m_.model_config, gemma, m_.arch,
                                                                 m_.split_boundary, m_.arch.num_layers, 1, seq, params);
         });
-        first = m_.gb.build_gemma4_input(m_.engine, m_.model_config, gemma, m_.arch, "input_tokens", 1, seq);
-        first.append(m_.gb.build_gemma4_layers_cached(m_.engine, m_.model_config, gemma, m_.arch, 0,
+        first = m_.gb.gemma4().build_input(m_.engine, m_.model_config, gemma, m_.arch, "input_tokens", 1, seq);
+        first.append(m_.gb.gemma4().build_layers_cached(m_.engine, m_.model_config, gemma, m_.arch, 0,
                                                       m_.split_boundary, 1, seq, params));
-        head = m_.gb.build_gemma4_head(m_.model_config, gemma, m_.arch, seq);
+        head = m_.gb.gemma4().build_head(m_.model_config, gemma, m_.arch, seq);
     }
 
 private:

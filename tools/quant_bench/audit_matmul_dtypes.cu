@@ -25,12 +25,12 @@ int main(int argc, char** argv) {
     helios::CommandBuffer cb;
     if (config.arch() == "gemma4") {
         const auto& gemma = L.gemma4_config();
-        b.allocate_gemma4_scratch(engine, config, gemma, arch, 1, 1);
+        b.gemma4().allocate_scratch(engine, config, gemma, arch, 1, 1);
         helios::Gemma4KVCache kv;
         kv.allocate(gemma, config.num_key_value_heads(), 1, 512);
         kv.register_tensors(engine, "_k");
         engine.tensors().allocate_and_register("t", {1,1}, helios::dtype::INT32());
-        cb = b.build_gemma4_forward_cached(engine, config, gemma, arch, "t", 1, 1, {"_k",0,512});
+        cb = b.gemma4().build_forward_cached(engine, config, gemma, arch, "t", 1, 1, {"_k",0,512});
     } else {
         b.allocate_scratch(engine, config, arch, 1, 1);
         engine.tensors().allocate_and_register("t", {1,1}, helios::dtype::INT32());

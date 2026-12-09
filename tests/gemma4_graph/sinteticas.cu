@@ -166,7 +166,7 @@ void test_heterogeneous_graph_contract(helios::Engine& engine) {
             "Gemma 4 canonical post-attention norm detection");
     require(arch.activation == helios::ActivationType::GELU_NEW,
             "gelu_pytorch_tanh detection");
-    builder.allocate_gemma4_scratch(engine, config, gemma, arch, 2, 3);
+    builder.gemma4().allocate_scratch(engine, config, gemma, arch, 2, 3);
 
     require(engine.tensors().at("_s.g4.layer0.q").shape ==
             std::vector<uint32_t>({2, 3, 2048}), "local Q scratch shape");
@@ -182,7 +182,7 @@ void test_heterogeneous_graph_contract(helios::Engine& engine) {
         "graph.input_tokens", {2, 3}, helios::dtype::INT32());
     cuda_require(cudaMemcpy(token_ptr, tokens.data(), tokens.size() * sizeof(int32_t),
                             cudaMemcpyHostToDevice), "copy graph tokens");
-    const auto input_commands = builder.build_gemma4_input(
+    const auto input_commands = builder.gemma4().build_input(
         engine, config, gemma, arch, "graph.input_tokens", 2, 3);
     require(input_commands.size() == 9, "Gemma 4 input graph command count");
     require(input_commands[0].op == helios::op::EMBEDDING() &&
@@ -209,7 +209,7 @@ void test_heterogeneous_graph_contract(helios::Engine& engine) {
     const helios::Gemma4MultimodalInputNames mm_names{
         "graph.mm_tokens", "graph.mm_ple_tokens",
         "graph.mm_image", "graph.mm_positions"};
-    const auto mm_commands = builder.build_gemma4_multimodal_input(
+    const auto mm_commands = builder.gemma4().build_multimodal_input(
         engine, config, gemma, arch, mm_names, 1, 3);
     require(mm_commands.size() == 10 &&
             mm_commands[0].op == helios::op::EMBEDDING() &&
@@ -221,7 +221,7 @@ void test_heterogeneous_graph_contract(helios::Engine& engine) {
             mm_commands[5].inputs[0] == "_s.hidden",
             "Gemma 4 PLE identity/context must use separate sources");
 
-    const auto layer = builder.build_gemma4_single_layer(
+    const auto layer = builder.gemma4().build_single_layer(
         engine, config, gemma, arch, 0, 2, 3, 7);
     // 29 before the fusions: norm+add+norm, gelu+mul twice, norm+add, ple_slice and
     // norm+add+layer_scalar now take 8 commands fewer.
@@ -254,7 +254,7 @@ void test_heterogeneous_graph_contract(helios::Engine& engine) {
 
     bool rejected_shared = false;
     try {
-        (void)builder.build_gemma4_single_layer(
+        (void)builder.gemma4().build_single_layer(
             engine, config, gemma, arch, 15, 1, 1, 0);
     } catch (const std::invalid_argument&) {
         rejected_shared = true;
@@ -286,7 +286,7 @@ void test_fused_projection_contract(helios::Engine& engine) {
     const auto gemma = synthetic_gemma();
     helios::GraphBuilder builder;
     const auto arch = builder.detect_architecture(engine, "text", config);
-    builder.allocate_gemma4_scratch(engine, config, gemma, arch, 2, 3);
+    builder.gemma4().allocate_scratch(engine, config, gemma, arch, 2, 3);
 
     const uint32_t q = config.num_attention_heads() * 256;
     const uint32_t kv = config.num_key_value_heads() * 256;
@@ -298,7 +298,7 @@ void test_fused_projection_contract(helios::Engine& engine) {
     require(!engine.tensors().exists("_s.g4.layer1.q_dec"),
             "layers without fused weights get no fused views");
 
-    const auto prefill = builder.build_gemma4_single_layer(engine, config, gemma, arch, 0, 2, 3, 7);
+    const auto prefill = builder.gemma4().build_single_layer(engine, config, gemma, arch, 0, 2, 3, 7);
     const auto& qkv = command_with_op(prefill, helios::op::MATMUL());
     require(qkv.inputs[1] == "text.layer0.attn.qkv_proj.weight" && qkv.output == "_s.g4.layer0.qkv",
             "fused prefill must project q|k|v in one GEMV");
@@ -308,7 +308,7 @@ void test_fused_projection_contract(helios::Engine& engine) {
     require(command_with_op(prefill, helios::op::SPLIT_HALF()).get<uint32_t>("split_size", 0) == 6144,
             "fused prefill must copy gate|up");
 
-    const auto decode = builder.build_gemma4_single_layer(engine, config, gemma, arch, 0, 1, 1, 7);
+    const auto decode = builder.gemma4().build_single_layer(engine, config, gemma, arch, 0, 1, 1, 7);
     for (const auto& command : decode.commands()) {
         require(command.op != helios::op::SPLIT_QKV() && command.op != helios::op::SPLIT_HALF(),
                 "fused decode must not move view pointers");

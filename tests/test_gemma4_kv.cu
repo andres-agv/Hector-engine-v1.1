@@ -164,13 +164,13 @@ void test_cached_graph_contract() {
 
     helios::GraphBuilder builder;
     const auto arch = builder.detect_architecture(engine, "text", config);
-    builder.allocate_gemma4_scratch(engine, config, gemma, arch, 1, 2);
+    builder.gemma4().allocate_scratch(engine, config, gemma, arch, 1, 2);
     helios::Gemma4KVCache cache;
     require(cache.allocate(gemma, 1, 1, 8), "allocate graph KV cache");
     cache.register_tensors(engine, "_g4kv");
     const helios::KVCacheParams params{"_g4kv", 3, 8};
 
-    const auto source = builder.build_gemma4_layer_cached(
+    const auto source = builder.gemma4().build_layer_cached(
         engine, config, gemma, arch, 13, 1, 1, params);
     require(count_op(source, helios::op::KV_CACHE_UPDATE()) == 1,
             "source layer writes one KV slot");
@@ -183,7 +183,7 @@ void test_cached_graph_contract() {
             local_attention.get<float>("scale", 0.0f) == 1.0f,
             "local cached attention geometry, window and scale");
 
-    const auto shared_local = builder.build_gemma4_layer_cached(
+    const auto shared_local = builder.gemma4().build_layer_cached(
         engine, config, gemma, arch, 15, 1, 1, params);
     require(count_op(shared_local, helios::op::KV_CACHE_UPDATE()) == 0,
             "shared local layer does not overwrite source KV");
@@ -196,7 +196,7 @@ void test_cached_graph_contract() {
             engine.tensors().at(shared_attention.inputs[1]).ptr == cache.k_cache(13),
             "shared local command consumes the layer-13 alias");
 
-    const auto shared_global = builder.build_gemma4_layer_cached(
+    const auto shared_global = builder.gemma4().build_layer_cached(
         engine, config, gemma, arch, 19, 1, 2, params);
     const auto& global_attention = find_op(
         shared_global, helios::op::ATTENTION_PREFILL_CACHED());
@@ -210,7 +210,7 @@ void test_cached_graph_contract() {
 
     engine.tensors().allocate_and_register(
         "g4.tokens", {1, 1}, helios::dtype::INT32(), true);
-    const auto full = builder.build_gemma4_forward_cached(
+    const auto full = builder.gemma4().build_forward_cached(
         engine, config, gemma, arch, "g4.tokens", 1, 1, params);
     require(count_op(full, helios::op::KV_CACHE_UPDATE()) == 15,
             "complete forward updates only the 15 physical source layers");
@@ -251,14 +251,14 @@ void test_split_decode_selection() {
         const auto names = register_detection_contract(engine, dummy, 2);
         helios::GraphBuilder builder;
         const auto arch = builder.detect_architecture(engine, "text", config);
-        builder.allocate_gemma4_scratch(engine, config, gemma, arch, 1, 2);
+        builder.gemma4().allocate_scratch(engine, config, gemma, arch, 1, 2);
         helios::Gemma4KVCache cache;
         require(cache.allocate(gemma, 8, 1, 4096, 512), "split selection KV");
         cache.register_tensors(engine, "_split_test_kv");
         std::string workspace;
         for (uint32_t pos : {0u, 2046u, 2047u, 4095u}) {
             for (uint32_t layer : {0u, 1u}) {
-                const auto cb = builder.build_gemma4_layer_cached(
+                const auto cb = builder.gemma4().build_layer_cached(
                     engine, config, gemma, arch, layer, 1, 1,
                     {"_split_test_kv", pos, 4096});
                 const auto& attn = find_op(cb, helios::op::ATTENTION_CACHED());
@@ -273,7 +273,7 @@ void test_split_decode_selection() {
                 }
             }
         }
-        const auto prefill = builder.build_gemma4_layer_cached(
+        const auto prefill = builder.gemma4().build_layer_cached(
             engine, config, gemma, arch, 1, 1, 2, {"_split_test_kv", 2048, 4096});
         require(find_op(prefill, helios::op::ATTENTION_PREFILL_CACHED()).inputs.size() == 3,
                 "prefill keeps reference path");
@@ -438,7 +438,7 @@ void test_real_prefill_decode_consistency(const std::string& path) {
     const auto& gemma = loader.gemma4_config();
     helios::GraphBuilder builder;
     const auto arch = builder.detect_architecture(engine, "text", config);
-    builder.allocate_gemma4_scratch(engine, config, gemma, arch, 1, 3);
+    builder.gemma4().allocate_scratch(engine, config, gemma, arch, 1, 3);
 
     helios::Gemma4KVCache cache;
     require(cache.allocate(gemma, config.num_key_value_heads(), 1, 8),
@@ -451,7 +451,7 @@ void test_real_prefill_decode_consistency(const std::string& path) {
                             cudaMemcpyHostToDevice), "copy real prefill tokens");
 
     const helios::KVCacheParams prefill_cache{"_g4kv", 0, 8};
-    const auto prefill = builder.build_gemma4_forward_cached(
+    const auto prefill = builder.gemma4().build_forward_cached(
         engine, config, gemma, arch, "g4.real.tokens", 1, 3, prefill_cache);
     engine.execute(prefill);
     engine.sync();
@@ -463,7 +463,7 @@ void test_real_prefill_decode_consistency(const std::string& path) {
         cuda_require(cudaMemcpy(token_ptr, &tokens[position], sizeof(int32_t),
                                 cudaMemcpyHostToDevice), "copy real decode token");
         const helios::KVCacheParams decode_cache{"_g4kv", position, 8};
-        const auto decode = builder.build_gemma4_forward_cached(
+        const auto decode = builder.gemma4().build_forward_cached(
             engine, config, gemma, arch, "g4.real.tokens", 1, 1, decode_cache);
         engine.execute(decode);
         engine.sync();
@@ -495,7 +495,7 @@ void test_real_prefill_decode_consistency(const std::string& path) {
     // Capture with real weights, then change device-side position and input.
     // Re-running the same causal step eagerly must match every logit bit.
     const helios::KVCacheParams graph_cache{"_g4kv", 3, 8};
-    const auto graph = builder.build_gemma4_forward_cached(
+    const auto graph = builder.gemma4().build_forward_cached(
         engine, config, gemma, arch, "g4.real.tokens", 1, 1, graph_cache);
     for (uint32_t position = 3; position < 8; ++position) {
         int32_t token = 40 + position;

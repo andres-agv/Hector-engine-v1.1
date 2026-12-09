@@ -141,6 +141,7 @@ set(ENGINE_SOURCES
     src/graph_builder.cpp
     src/graph_detect.cpp
     src/graph_scratch.cpp
+    src/graph_gemma4_scratch.cpp
     src/graph_blocks.cpp
     src/graph_gemma4.cpp
     src/graph_gemma4_layer.cpp

@@ -140,7 +140,7 @@ DecodeDump dump_decode(helios::Engine& engine, helios::GraphBuilder& builder, co
     for (uint32_t token = 0; token < TOKENS; ++token) {
         set_residual(engine, std::vector<half>(residual.begin() + size_t(token) * H,
                                                residual.begin() + size_t(token + 1) * H));
-        const auto tail = builder.build_gemma4_mlp_ple_tail(engine, config, gemma, arch, 0, 1, 1);
+        const auto tail = builder.gemma4().build_mlp_ple_tail(engine, config, gemma, arch, 0, 1, 1);
         std::map<std::string, int> seen;
         int found = 0;
         for (const auto& command : tail.commands()) {
@@ -287,12 +287,12 @@ void test_payloads(helios::Engine& engine, helios::GraphBuilder& builder, const 
     for (uint32_t token = 0; token < TOKENS; ++token) {
         set_residual(engine, std::vector<half>(residual.begin() + size_t(token) * H,
                                                residual.begin() + size_t(token + 1) * H));
-        engine.execute(builder.build_gemma4_mlp_ple_tail(engine, config, padded, arch, 0, 1, 1));
+        engine.execute(builder.gemma4().build_mlp_ple_tail(engine, config, padded, arch, 0, 1, 1));
         const auto row = scratch_floats(engine, HIDDEN, H);
         one_by_one.insert(one_by_one.end(), row.begin(), row.end());
     }
     set_residual(engine, residual);
-    const auto batch = builder.build_gemma4_mlp_ple_tail(engine, config, padded, arch, 0, 1, TOKENS);
+    const auto batch = builder.gemma4().build_mlp_ple_tail(engine, config, padded, arch, 0, 1, TOKENS);
     engine.execute(batch);
     const auto batched = scratch_floats(engine, HIDDEN, size_t(TOKENS) * H);
     check_error("prefill HQ44 contra decode", batched, one_by_one, 2e-3);
@@ -306,9 +306,9 @@ void test_payloads(helios::Engine& engine, helios::GraphBuilder& builder, const 
         long_residual.insert(long_residual.end(), residual.begin(), residual.end());
         long_decode.insert(long_decode.end(), one_by_one.begin(), one_by_one.end());
     }
-    builder.allocate_gemma4_scratch(engine, config, padded, arch, 1, LONG);
+    builder.gemma4().allocate_scratch(engine, config, padded, arch, 1, LONG);
     set_residual(engine, long_residual);
-    const auto long_batch = builder.build_gemma4_mlp_ple_tail(engine, config, padded, arch, 0, 1, LONG);
+    const auto long_batch = builder.gemma4().build_mlp_ple_tail(engine, config, padded, arch, 0, 1, LONG);
     engine.execute(long_batch);
     check_error("prefill largo HQ44 contra decode", scratch_floats(engine, HIDDEN, size_t(LONG) * H),
                 long_decode, 2e-3);
@@ -330,9 +330,9 @@ void test_payloads(helios::Engine& engine, helios::GraphBuilder& builder, const 
     }
     std::cout << "  TIEMPO cola de prefill HQ44, " << LONG << " tokens: " << median_ms(long_prefill)
               << " ms por capa" << std::endl;
-    builder.allocate_gemma4_scratch(engine, config, padded, arch, 1, TOKENS);
+    builder.gemma4().allocate_scratch(engine, config, padded, arch, 1, TOKENS);
 
-    const auto short_batch = builder.build_gemma4_mlp_ple_tail(engine, config, padded, arch, 0, 1, TOKENS);
+    const auto short_batch = builder.gemma4().build_mlp_ple_tail(engine, config, padded, arch, 0, 1, TOKENS);
     std::vector<double> prefill;
     for (int run = 0; run < 24; ++run) {
         set_residual(engine, residual);
@@ -347,7 +347,7 @@ void test_payloads(helios::Engine& engine, helios::GraphBuilder& builder, const 
               << " expertos: " << median_ms(prefill) << " ms por capa" << std::endl;
 
     set_residual(engine, std::vector<half>(residual.begin(), residual.begin() + H));
-    const auto tail = builder.build_gemma4_mlp_ple_tail(engine, config, padded, arch, 0, 1, 1);
+    const auto tail = builder.gemma4().build_mlp_ple_tail(engine, config, padded, arch, 0, 1, 1);
     engine.invalidate_graph();
     std::vector<double> runs;
     for (int run = 0; run < 240; ++run) {

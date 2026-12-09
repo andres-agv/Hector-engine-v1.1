@@ -29,7 +29,7 @@ LayerDevice::LayerDevice(const std::string& path, uint32_t layer, bool input, co
     const uint32_t first = layer, end = input ? layer : layer + 1;
     loader.set_tensor_filter([=](const TensorEntry& tensor) { return gemma4_tensor_in_span(tensor, first, end, input); });
     if (!loader.load_block(BLOCK_TEXT_MODEL, engine)) throw std::runtime_error(loader.last_error());
-    builder.allocate_gemma4_scratch(engine, loader.config(), loader.gemma4_config(), arch, 1, PREFILL_CHUNK);
+    builder.gemma4().allocate_scratch(engine, loader.config(), loader.gemma4_config(), arch, 1, PREFILL_CHUNK);
     if (!input) {
         if (!cache.allocate(loader.gemma4_config(), loader.config().num_key_value_heads(), 1, MAX_SEQ, PREFILL_CHUNK,
                             nullptr, first, end)) {
@@ -48,7 +48,7 @@ std::vector<half> embed_calibration(const std::string& model_path, const ArchDes
     Engine& engine = device.engine;
     int32_t* tokens = static_cast<int32_t*>(engine.tensors().allocate_and_register("ids", {1, PREFILL_CHUNK}, dtype::INT32(), true));
     engine.tensors().at("ids").shape = {1, 1};
-    const CommandBuffer embed = device.builder.build_gemma4_input(engine, config, gemma, arch, "ids", 1, 1);
+    const CommandBuffer embed = device.builder.gemma4().build_input(engine, config, gemma, arch, "ids", 1, 1);
     std::vector<half> hidden(calibration.tokens * H);
     size_t row = 0;
     for (const auto& document : calibration.ids)
@@ -66,7 +66,7 @@ LayerPass::LayerPass(const std::string& model_path, uint32_t layer, const ArchDe
                      const ModelConfig& config, const Gemma4Config& gemma, const Calibration& calib,
                      uint32_t down_physical, bool capture_down)
     : device(model_path, layer, false, arch),
-      commands(device.builder.build_gemma4_layer_cached(device.engine, config, gemma, arch, layer, 1, 1, cache)),
+      commands(device.builder.gemma4().build_layer_cached(device.engine, config, gemma, arch, layer, 1, 1, cache)),
       calibration(calib), K(gemma.moe_top_k), H(config.hidden_size()), P(down_physical),
       T(calib.tokens) {
     Engine& engine = device.engine;

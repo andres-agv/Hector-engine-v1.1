@@ -164,7 +164,7 @@ public:
             }
             const Gemma4MultimodalInputNames names{kEmbeddingTokens, kPleTokens,
                                                    kEmbeddings, kPositions};
-            engine_.execute(graph_.build_gemma4_multimodal_forward_cached(
+            engine_.execute(graph_.gemma4().build_multimodal_forward_cached(
                 engine_, text_.config(), text_.gemma4_config(), arch_, names, 1,
                 sequence, cache, block));
             engine_.sync();

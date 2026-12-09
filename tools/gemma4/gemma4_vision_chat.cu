@@ -360,7 +360,7 @@ int main(int argc, char** argv) {
         const auto arch = builder.detect_architecture(engine, "text", model_config);
         const uint32_t scratch_sequence = std::max(
             sequence, static_cast<uint32_t>(followup_ids.size()));
-        builder.allocate_gemma4_scratch(
+        builder.gemma4().allocate_scratch(
             engine, model_config, gemma, arch, 1, scratch_sequence);
         const size_t vram_ready = used_vram();
 
@@ -368,7 +368,7 @@ int main(int argc, char** argv) {
             "g4.v6.embedding_tokens", "g4.v6.ple_tokens",
             "g4.v6.image", "g4.v6.positions"};
         const auto prefill_start = Clock::now();
-        engine.execute(builder.build_gemma4_multimodal_forward_cached(
+        engine.execute(builder.gemma4().build_multimodal_forward_cached(
             engine, model_config, gemma, arch, names, 1, sequence,
             {"_g4v6kv", 0, max_cache}));
         engine.sync();
@@ -407,7 +407,7 @@ int main(int argc, char** argv) {
                 engine.update_device_cache_pos(
                     static_cast<int32_t>(cache_position), 1);
                 if (!decode_built) {
-                    decode_commands = builder.build_gemma4_forward_cached(
+                    decode_commands = builder.gemma4().build_forward_cached(
                         engine, model_config, gemma, arch,
                         "g4.v6.decode_token", 1, 1,
                         {"_g4v6kv", cache_position, max_cache});
@@ -435,7 +435,7 @@ int main(int argc, char** argv) {
         std::string followup_output;
         if (!followup_ids.empty()) {
             const auto followup_prefill_start = Clock::now();
-            engine.execute(builder.build_gemma4_forward_cached(
+            engine.execute(builder.gemma4().build_forward_cached(
                 engine, model_config, gemma, arch, "g4.v6.followup", 1,
                 static_cast<uint32_t>(followup_ids.size()),
                 {"_g4v6kv", cache_position, max_cache}));

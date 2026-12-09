@@ -80,7 +80,7 @@ int main(int argc, char** argv) {
         const auto& gemma = loader.gemma4_config();
         helios::GraphBuilder builder;
         const auto arch = builder.detect_architecture(engine, "text", config);
-        builder.allocate_gemma4_scratch(
+        builder.gemma4().allocate_scratch(
             engine, config, gemma, arch, 1, static_cast<uint32_t>(prompt_ids.size()));
 
         const uint32_t max_cache_len = static_cast<uint32_t>(prompt_ids.size()) + max_tokens;
@@ -100,7 +100,7 @@ int main(int argc, char** argv) {
 
         const auto prefill_start = std::chrono::steady_clock::now();
         const helios::KVCacheParams prefill_cache{"_g4kv", 0, max_cache_len};
-        engine.execute(builder.build_gemma4_forward_cached(
+        engine.execute(builder.gemma4().build_forward_cached(
             engine, config, gemma, arch, "g4.generate.tokens", 1,
             static_cast<uint32_t>(prompt_ids.size()), prefill_cache));
         engine.sync();
@@ -136,7 +136,7 @@ int main(int argc, char** argv) {
                          "copy decode token");
             const helios::KVCacheParams decode_cache{
                 "_g4kv", static_cast<uint32_t>(prompt_ids.size()) + step, max_cache_len};
-            engine.execute(builder.build_gemma4_forward_cached(
+            engine.execute(builder.gemma4().build_forward_cached(
                 engine, config, gemma, arch, "g4.generate.tokens", 1, 1, decode_cache));
             engine.sync();
         }

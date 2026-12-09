@@ -387,12 +387,12 @@ std::shared_ptr<Model> Model::load(const Config& config, std::string* error) {
         s.engine->tensors().allocate_and_register(
             "input_tokens", {1, scratch_tokens}, dtype::INT32());
         if (s.is_gemma4) {
-            s.gb.allocate_gemma4_scratch(*s.engine, s.model_config,
+            s.gb.gemma4().allocate_scratch(*s.engine, s.model_config,
                                          s.loader.gemma4_config(), s.arch,
                                          1, scratch_tokens);
             if (s.split_active()) {
                 s.secondary_engine->activate();
-                s.secondary_gb.allocate_gemma4_scratch(*s.secondary_engine, s.model_config,
+                s.secondary_gb.gemma4().allocate_scratch(*s.secondary_engine, s.model_config,
                                                        s.loader.gemma4_config(), s.arch,
                                                        1, scratch_tokens);
                 s.engine->activate();
@@ -447,14 +447,14 @@ std::shared_ptr<Model> Model::load(const Config& config, std::string* error) {
                     const Gemma4Config& gemma = s.loader.gemma4_config();
                     s.split->update_device_cache_pos(int32_t(cache.cache_position), int32_t(seq));
                     s.secondary_engine->activate();
-                    CommandBuffer rest = s.secondary_gb.build_gemma4_layers_cached(
+                    CommandBuffer rest = s.secondary_gb.gemma4().build_layers_cached(
                         *s.secondary_engine, s.model_config, gemma, s.arch, s.split_boundary,
                         s.arch.num_layers, 1, seq, cache, block);
                     s.engine->activate();
-                    input.append(s.gb.build_gemma4_layers_cached(
+                    input.append(s.gb.gemma4().build_layers_cached(
                         *s.engine, s.model_config, gemma, s.arch, 0, s.split_boundary,
                         1, seq, cache, block));
-                    const CommandBuffer head = s.gb.build_gemma4_head(s.model_config, gemma, s.arch, seq);
+                    const CommandBuffer head = s.gb.gemma4().build_head(s.model_config, gemma, s.arch, seq);
                     s.split->run({input, rest, head});
                     s.engine->sync();
                 };

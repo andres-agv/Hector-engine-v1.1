@@ -6,14 +6,16 @@
 // tramos de capas y cabeza para repartirlo entre GPUs. Las capas están en
 // graph_gemma4_layer.cpp.
 
-#include "graph_builder.hpp"
+#include "graph_gemma4.hpp"
 #include "gemma4_ple.hpp"
 #include <stdexcept>
 #include <cmath>
 
 namespace helios {
 
-CommandBuffer GraphBuilder::build_gemma4_input(
+Gemma4GraphBuilder GraphBuilder::gemma4() { return Gemma4GraphBuilder(*this); }
+
+CommandBuffer Gemma4GraphBuilder::build_input(
     Engine& engine,
     const ModelConfig& config,
     const Gemma4Config& gemma,
@@ -22,11 +24,11 @@ CommandBuffer GraphBuilder::build_gemma4_input(
     uint32_t batch_size,
     uint32_t seq_len
 ) {
-    if (!scratch_allocated_) {
-        throw std::runtime_error("GraphBuilder: call allocate_gemma4_scratch() first");
+    if (!b_.scratch_allocated_) {
+        throw std::runtime_error("GraphBuilder: call gemma4().allocate_scratch() first");
     }
-    if (batch_size == 0 || seq_len == 0 || batch_size > alloc_batch_ ||
-        seq_len > alloc_seq_) {
+    if (batch_size == 0 || seq_len == 0 || batch_size > b_.alloc_batch_ ||
+        seq_len > b_.alloc_seq_) {
         throw std::invalid_argument("GraphBuilder: invalid Gemma 4 input shape");
     }
     const TensorInfo* tokens = engine.tensors().get(input_tokens);
@@ -54,7 +56,7 @@ CommandBuffer GraphBuilder::build_gemma4_input(
     return cb;
 }
 
-CommandBuffer GraphBuilder::build_gemma4_multimodal_input(
+CommandBuffer Gemma4GraphBuilder::build_multimodal_input(
     Engine& engine,
     const ModelConfig& config,
     const Gemma4Config& gemma,
@@ -63,10 +65,10 @@ CommandBuffer GraphBuilder::build_gemma4_multimodal_input(
     uint32_t batch_size,
     uint32_t seq_len
 ) {
-    if (!scratch_allocated_) {
-        throw std::runtime_error("GraphBuilder: call allocate_gemma4_scratch() first");
+    if (!b_.scratch_allocated_) {
+        throw std::runtime_error("GraphBuilder: call gemma4().allocate_scratch() first");
     }
-    if (batch_size != 1 || seq_len == 0 || seq_len > alloc_seq_) {
+    if (batch_size != 1 || seq_len == 0 || seq_len > b_.alloc_seq_) {
         throw std::invalid_argument(
             "GraphBuilder: Gemma 4 V5 supports one multimodal sequence");
     }
@@ -118,7 +120,7 @@ CommandBuffer GraphBuilder::build_gemma4_multimodal_input(
     return cb;
 }
 
-CommandBuffer GraphBuilder::build_gemma4_forward_cached(
+CommandBuffer Gemma4GraphBuilder::build_forward_cached(
     Engine& engine,
     const ModelConfig& config,
     const Gemma4Config& gemma,
@@ -133,16 +135,16 @@ CommandBuffer GraphBuilder::build_gemma4_forward_cached(
         throw std::invalid_argument("GraphBuilder: invalid complete Gemma 4 contract");
     }
 
-    CommandBuffer cb = build_gemma4_input(
+    CommandBuffer cb = build_input(
         engine, config, gemma, arch, input_tokens, batch_size, seq_len);
     cb.reserve(cb.size() + arch.num_layers * 30 + 4);
-    cb.append(build_gemma4_layers_cached(engine, config, gemma, arch, 0, arch.num_layers,
+    cb.append(build_layers_cached(engine, config, gemma, arch, 0, arch.num_layers,
                                          batch_size, seq_len, cache));
-    cb.append(build_gemma4_head(config, gemma, arch, seq_len));
+    cb.append(build_head(config, gemma, arch, seq_len));
     return cb;
 }
 
-CommandBuffer GraphBuilder::build_gemma4_layers_cached(
+CommandBuffer Gemma4GraphBuilder::build_layers_cached(
     Engine& engine,
     const ModelConfig& config,
     const Gemma4Config& gemma,
@@ -160,14 +162,14 @@ CommandBuffer GraphBuilder::build_gemma4_layers_cached(
     CommandBuffer cb;
     cb.reserve(size_t(end_layer - first_layer) * 30);
     for (uint32_t layer = first_layer; layer < end_layer; ++layer) {
-        cb.append(build_gemma4_layer_cached(
+        cb.append(build_layer_cached(
             engine, config, gemma, arch, layer, batch_size, seq_len, cache,
             bidirectional));
     }
     return cb;
 }
 
-CommandBuffer GraphBuilder::build_gemma4_head(
+CommandBuffer Gemma4GraphBuilder::build_head(
     const ModelConfig& config,
     const Gemma4Config& gemma,
     const ArchDescriptor& arch,
@@ -198,7 +200,7 @@ CommandBuffer GraphBuilder::build_gemma4_head(
     return cb;
 }
 
-CommandBuffer GraphBuilder::build_gemma4_multimodal_forward_cached(
+CommandBuffer Gemma4GraphBuilder::build_multimodal_forward_cached(
     Engine& engine,
     const ModelConfig& config,
     const Gemma4Config& gemma,
@@ -214,11 +216,11 @@ CommandBuffer GraphBuilder::build_gemma4_multimodal_forward_cached(
         throw std::invalid_argument("GraphBuilder: invalid complete Gemma 4 contract");
     }
 
-    CommandBuffer cb = build_gemma4_multimodal_input(
+    CommandBuffer cb = build_multimodal_input(
         engine, config, gemma, arch, names, batch_size, seq_len);
     cb.reserve(cb.size() + arch.num_layers * 30 + 4);
     for (uint32_t layer = 0; layer < arch.num_layers; ++layer) {
-        cb.append(build_gemma4_layer_cached(
+        cb.append(build_layer_cached(
             engine, config, gemma, arch, layer, batch_size, seq_len, cache,
             bidirectional));
     }

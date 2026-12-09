@@ -31,7 +31,7 @@ int main(int argc, char** argv) {
     const auto config = L.config(); const auto& gemma = L.gemma4_config();
     helios::GraphBuilder b;
     const auto arch = b.detect_architecture(engine, "text", config);
-    b.allocate_gemma4_scratch(engine, config, gemma, arch, 1, 1);
+    b.gemma4().allocate_scratch(engine, config, gemma, arch, 1, 1);
     helios::Gemma4KVCache kv;
     kv.allocate(gemma, config.num_key_value_heads(), 1, 4096);
     kv.register_tensors(engine, "_k");
@@ -54,7 +54,7 @@ int main(int argc, char** argv) {
         double suma = 0.0; uint32_t contados = 0;
         for (uint32_t p = 0; p + 1 < S; p++) {
             cudaMemcpy(tk, &toks[p], 4, cudaMemcpyHostToDevice);
-            engine.execute(b.build_gemma4_forward_cached(engine, config, gemma, arch, "t", 1, 1, {"_k", p, 4096}));
+            engine.execute(b.gemma4().build_forward_cached(engine, config, gemma, arch, "t", 1, 1, {"_k", p, 4096}));
             engine.sync();
             if (p + 1 < prefijo) continue;          // todavia dentro del prompt
             cudaMemcpy(h.data(), engine.tensors().at("_s.logits").ptr, (size_t)V * 2, cudaMemcpyDeviceToHost);

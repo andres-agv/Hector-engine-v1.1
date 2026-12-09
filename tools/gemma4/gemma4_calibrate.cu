@@ -130,7 +130,7 @@ int main(int argc, char** argv) {
 
         helios::GraphBuilder builder;
         const auto arch = builder.detect_architecture(engine, "text", config);
-        builder.allocate_gemma4_scratch(engine, config, gemma, arch, 1, 1);
+        builder.gemma4().allocate_scratch(engine, config, gemma, arch, 1, 1);
 
         helios::Gemma4KVCache cache;
         const uint32_t capacity = static_cast<uint32_t>(tokens.size());
@@ -163,7 +163,7 @@ int main(int argc, char** argv) {
                                     cudaMemcpyHostToDevice),
                          "copy input token");
             const helios::KVCacheParams params{"_g4cal", position, capacity};
-            engine.execute(builder.build_gemma4_forward_cached(
+            engine.execute(builder.gemma4().build_forward_cached(
                 engine, config, gemma, arch, "g4.calibrate.token", 1, 1, params));
             engine.sync();
 

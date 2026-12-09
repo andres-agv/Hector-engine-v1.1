@@ -158,7 +158,7 @@ struct Device {
                                     cudaMemcpyHostToDevice), name);
         }
         const auto config_model = make_config();
-        builder.allocate_gemma4_scratch(engine, config_model, gemma, arch, 1, PREFILL);
+        builder.gemma4().allocate_scratch(engine, config_model, gemma, arch, 1, PREFILL);
         require(cache.allocate(gemma, LOCAL_KV, 1, MAX_SEQ, PREFILL, nullptr, first, end), "KV cache");
         cache.register_tensors(engine, "_kv");
     }
@@ -208,11 +208,11 @@ std::vector<std::vector<float>> run_single(int device, bool flash) {
     const auto tokens = token_ids(PREFILL, 0);
     cuda_require(cudaMemcpy(prefill_ids, tokens.data(), PREFILL * 4, cudaMemcpyHostToDevice), "ids");
     engine.update_device_cache_pos(0, PREFILL);
-    engine.execute(model.builder.build_gemma4_forward_cached(
+    engine.execute(model.builder.gemma4().build_forward_cached(
         engine, config, gemma, arch, "ids.prefill", 1, PREFILL, {"_kv", 0, MAX_SEQ}));
     logits.push_back(read_logits(engine, model.builder));
 
-    const auto decode = model.builder.build_gemma4_forward_cached(
+    const auto decode = model.builder.gemma4().build_forward_cached(
         engine, config, gemma, arch, "ids.token", 1, 1, {"_kv", PREFILL, MAX_SEQ});
     for (uint32_t step = 0; step < DECODE; ++step) {
         const int32_t token = token_ids(1, step + 1)[0];
@@ -238,13 +238,13 @@ std::vector<std::vector<float>> run_split(int primary_id, int secondary_id, bool
     const auto parts = [&](const std::string& ids, uint32_t seq, uint32_t position, auto&& use) {
         const helios::KVCacheParams cache{"_kv", position, MAX_SEQ};
         secondary.engine.activate();
-        const auto rest = secondary.builder.build_gemma4_layers_cached(
+        const auto rest = secondary.builder.gemma4().build_layers_cached(
             secondary.engine, config, gemma, arch, BOUNDARY, LAYERS, 1, seq, cache);
         primary.engine.activate();
-        auto first = primary.builder.build_gemma4_input(primary.engine, config, gemma, arch, ids, 1, seq);
-        first.append(primary.builder.build_gemma4_layers_cached(
+        auto first = primary.builder.gemma4().build_input(primary.engine, config, gemma, arch, ids, 1, seq);
+        first.append(primary.builder.gemma4().build_layers_cached(
             primary.engine, config, gemma, arch, 0, BOUNDARY, 1, seq, cache));
-        const auto head = primary.builder.build_gemma4_head(config, gemma, arch, seq);
+        const auto head = primary.builder.gemma4().build_head(config, gemma, arch, seq);
         use(helios::Gemma4SplitForward::Parts{first, rest, head});
     };
 

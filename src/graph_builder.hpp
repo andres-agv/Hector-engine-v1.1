@@ -42,15 +42,17 @@ namespace helios {
 //   graph_builder.cpp       nombres, activaciones, build_forward(_reuse), build_layer,
 //                           salida y validación
 //   graph_detect.cpp        detect_architecture
-//   graph_scratch.cpp       allocate_scratch, allocate_gemma4_scratch, free_scratch,
+//   graph_scratch.cpp       allocate_scratch, free_scratch,
 //                           set_active_scratch_shape
 //   graph_blocks.cpp        bloques de atención, lineal (Qwen3.5) y MLP
-//   graph_gemma4.cpp        entradas y forward de Gemma 4, entero o por tramos
-//   graph_gemma4_layer.cpp  capas de Gemma 4 y sus piezas (qkv, MoE, MLP + PLE)
+//   Gemma 4 va en su clase, Gemma4GraphBuilder (graph_gemma4.hpp).
 //   graph_qwen4.cpp         hyper-connections y PLE de n-gramas del Qwen4
 //   graph_fuse.cpp          fuse_weights
 
+class Gemma4GraphBuilder;
+
 class GraphBuilder {
+    friend class Gemma4GraphBuilder;
 public:
     GraphBuilder() = default;
     
@@ -81,16 +83,6 @@ public:
         uint32_t max_seq = 1
     );
 
-    // Explicit Gemma 4 scratch. Per-layer aliases carry exact GM4X shapes
-    // while sharing max-sized backing allocations sequentially.
-    void allocate_gemma4_scratch(
-        Engine& engine,
-        const ModelConfig& config,
-        const Gemma4Config& gemma,
-        const ArchDescriptor& arch,
-        uint32_t max_batch = 1,
-        uint32_t max_seq = 1
-    );
     
     void free_scratch(Engine& engine);
     
@@ -142,117 +134,9 @@ public:
     
     // Invalidar cache de decode (llamar si cambia modelo, config, o prefill)
     void invalidate_decode_cache() { cached_decode_.invalidate(); }
-    
-    // Gemma 4 input path: scaled main embedding plus complete packed PLE.
-    CommandBuffer build_gemma4_input(
-        Engine& engine,
-        const ModelConfig& config,
-        const Gemma4Config& gemma,
-        const ArchDescriptor& arch,
-        const std::string& input_tokens,
-        uint32_t batch_size,
-        uint32_t seq_len
-    );
 
-    // Multimodal prefill input. The main embedding lookup uses PAD at image
-    // slots, scales normal text embeddings, then replaces only those rows with
-    // projected visual embeddings. PLE identity uses its own PAD-rewritten IDs
-    // while PLE context consumes the already-substituted main embeddings.
-    CommandBuffer build_gemma4_multimodal_input(
-        Engine& engine,
-        const ModelConfig& config,
-        const Gemma4Config& gemma,
-        const ArchDescriptor& arch,
-        const Gemma4MultimodalInputNames& names,
-        uint32_t batch_size,
-        uint32_t seq_len
-    );
-
-    // One exact non-shared Gemma 4 layer. Local attention is valid here only
-    // while the supplied sequence does not exceed its sliding window; the
-    // long-context mask and shared KV semantics belong to Phase 6.
-    CommandBuffer build_gemma4_single_layer(
-        Engine& engine,
-        const ModelConfig& config,
-        const Gemma4Config& gemma,
-        const ArchDescriptor& arch,
-        uint32_t layer_idx,
-        uint32_t batch_size,
-        uint32_t seq_len,
-        uint32_t position_offset = 0
-    );
-
-    // Exact cached Gemma 4 layer. Non-shared layers project and update their
-    // own K/V; shared layers only project Q and consume the cache alias
-    // registered for their local/global source layer.
-    CommandBuffer build_gemma4_layer_cached(
-        Engine& engine,
-        const ModelConfig& config,
-        const Gemma4Config& gemma,
-        const ArchDescriptor& arch,
-        uint32_t layer_idx,
-        uint32_t batch_size,
-        uint32_t seq_len,
-        const KVCacheParams& cache,
-        Gemma4BidirectionalBlock bidirectional = {}
-    );
-
-    // Complete cached text forward for Gemma 4: scaled embedding + PLE,
-    // heterogeneous/shared-KV layers, final norm, LM head and logit softcap.
-    CommandBuffer build_gemma4_forward_cached(
-        Engine& engine,
-        const ModelConfig& config,
-        const Gemma4Config& gemma,
-        const ArchDescriptor& arch,
-        const std::string& input_tokens,
-        uint32_t batch_size,
-        uint32_t seq_len,
-        const KVCacheParams& cache
-    );
-
-    // Las piezas de ese forward, para repartirlo entre GPUs.
-    CommandBuffer build_gemma4_layers_cached(
-        Engine& engine,
-        const ModelConfig& config,
-        const Gemma4Config& gemma,
-        const ArchDescriptor& arch,
-        uint32_t first_layer,
-        uint32_t end_layer,
-        uint32_t batch_size,
-        uint32_t seq_len,
-        const KVCacheParams& cache,
-        Gemma4BidirectionalBlock bidirectional = {}
-    );
-    CommandBuffer build_gemma4_head(
-        const ModelConfig& config,
-        const Gemma4Config& gemma,
-        const ArchDescriptor& arch,
-        uint32_t seq_len
-    );
-
-    CommandBuffer build_gemma4_multimodal_forward_cached(
-        Engine& engine,
-        const ModelConfig& config,
-        const Gemma4Config& gemma,
-        const ArchDescriptor& arch,
-        const Gemma4MultimodalInputNames& names,
-        uint32_t batch_size,
-        uint32_t seq_len,
-        const KVCacheParams& cache,
-        Gemma4BidirectionalBlock bidirectional = {}
-    );
-
-    // Attention-independent tail shared by normal and shared-KV layers. This
-    // permits validating double-wide MLP+PLE before Phase 6 supplies shared KV.
-    CommandBuffer build_gemma4_mlp_ple_tail(
-        Engine& engine,
-        const ModelConfig& config,
-        const Gemma4Config& gemma,
-        const ArchDescriptor& arch,
-        uint32_t layer_idx,
-        uint32_t batch_size,
-        uint32_t seq_len
-    );
+    // Gemma 4 tiene su propio constructor de grafos (graph_gemma4.hpp) sobre este GraphBuilder.
+    Gemma4GraphBuilder gemma4();
     
     // El forward por piezas, para quien necesite mirar entre capas (herramientas de volcado):
     // el embedding, una capa con su residual ya sumado en `hidden`, y la norma final con la
@@ -419,37 +303,6 @@ private:
                              ArchDescriptor& arch);
     void allocate_qwen4_scratch(Engine& engine, const ArchDescriptor& arch, uint32_t batch, uint32_t seq);
 
-    void append_gemma4_moe_branch(
-        CommandBuffer& cb,
-        const ModelConfig& config,
-        const Gemma4Config& gemma,
-        const ArchDescriptor& arch,
-        uint32_t layer_idx,
-        uint32_t batch_size,
-        uint32_t seq_len
-    );
-
-    // q/k/v of one Gemma 4 layer, from three GEMVs or from the fused
-    // attn.qkv_proj.weight. Returns the names the following commands read: in
-    // fused decode they are fixed slices of the GEMV output.
-    struct Gemma4Qkv { std::string q, k, v; };
-    Gemma4Qkv append_gemma4_qkv(CommandBuffer& cb, const ModelConfig& config,
-                                const Gemma4Config& gemma, const ArchDescriptor& arch,
-                                uint32_t layer_idx, uint32_t batch_size, uint32_t seq_len,
-                                bool with_kv);
-
-    // mlp_input_normed: the caller already left rmsnorm(hidden)*ln_mlp_in in
-    // _scratch.normed (fused into the attention residual).
-    void append_gemma4_mlp_ple_tail(
-        CommandBuffer& cb,
-        const ModelConfig& config,
-        const Gemma4Config& gemma,
-        const ArchDescriptor& arch,
-        uint32_t layer_idx,
-        uint32_t batch_size,
-        uint32_t seq_len,
-        bool mlp_input_normed = false
-    );
     
     // ========================================================================
     // ACTIVATION (polimórfico dispatch)
@@ -502,3 +355,5 @@ private:
 };
 
 } // namespace helios
+
+#include "graph_gemma4.hpp"

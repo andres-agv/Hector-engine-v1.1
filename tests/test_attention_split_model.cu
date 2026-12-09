@@ -29,7 +29,7 @@ int main(int argc,char** argv){
   for(const auto& layer:gemma.layers)if(layer.head_dim>512 || layer.head_dim%2)
    throw std::runtime_error("unsupported head dimension in real-weight regression");
   helios::GraphBuilder builder;const auto arch=builder.detect_architecture(engine,"text",config);
-  builder.allocate_gemma4_scratch(engine,config,gemma,arch,1,512);
+  builder.gemma4().allocate_scratch(engine,config,gemma,arch,1,512);
   helios::Gemma4KVCache kv;
   if(!kv.allocate(gemma,config.num_key_value_heads(),1,8192,512))throw std::runtime_error("KV allocation");
   kv.register_tensors(engine,"_verify_kv");
@@ -67,7 +67,7 @@ int main(int argc,char** argv){
    uint32_t n=std::min<size_t>(512,ids.size()-position);
    engine.tensors().at("verify.tokens").shape={1,n};
    ck(cudaMemcpy(input,ids.data()+position,n*4,cudaMemcpyHostToDevice));
-   engine.execute(builder.build_gemma4_forward_cached(engine,config,gemma,arch,"verify.tokens",1,n,{"_verify_kv",position,8192}));
+   engine.execute(builder.gemma4().build_forward_cached(engine,config,gemma,arch,"verify.tokens",1,n,{"_verify_kv",position,8192}));
    engine.sync();position+=n;
   }
   for(int step=0;step<128;++step){
@@ -76,7 +76,7 @@ int main(int argc,char** argv){
    int32_t token=0;for(size_t i=1;i<logits.size();++i)if(__half2float(logits[i])>__half2float(logits[token]))token=i;
    engine.tensors().at("verify.tokens").shape={1,1};ck(cudaMemcpy(input,&token,4,cudaMemcpyHostToDevice));
    engine.update_device_cache_pos(position,1);
-   engine.execute(builder.build_gemma4_forward_cached(engine,config,gemma,arch,"verify.tokens",1,1,{"_verify_kv",position,8192}));
+   engine.execute(builder.gemma4().build_forward_cached(engine,config,gemma,arch,"verify.tokens",1,1,{"_verify_kv",position,8192}));
    engine.sync();++position;
   }
   std::printf("PASS: %d real layer/step attention outputs bitwise identical, end position=%u\n",comparisons,position);

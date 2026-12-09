@@ -103,7 +103,7 @@ int main(int argc, char** argv) {
         arch.prefix = "text";
         arch.num_layers = config.num_hidden_layers();
         GraphBuilder builder;
-        builder.allocate_gemma4_scratch(engine, config, gemma, arch, 1, 1);
+        builder.gemma4().allocate_scratch(engine, config, gemma, arch, 1, 1);
 
         cudaDeviceProp properties{};
         int device = 0;
@@ -151,7 +151,7 @@ int main(int argc, char** argv) {
             check(cudaMemcpy(shared_original.data(), shared_down, SHARED_STRIDE, cudaMemcpyDeviceToHost), "leer down compartido");
             std::vector<float> unit_shared_input;
 
-            const auto tail = builder.build_gemma4_mlp_ple_tail(engine, config, gemma, arch, layer, 1, 1);
+            const auto tail = builder.gemma4().build_mlp_ple_tail(engine, config, gemma, arch, layer, 1, 1);
             for (const std::string& variant : variants) {
                 check(cudaMemcpy(down, original.data(), original.size(), cudaMemcpyHostToDevice), "restaurar down");
                 check(cudaMemcpy(shared_down, shared_original.data(), SHARED_STRIDE, cudaMemcpyHostToDevice), "restaurar down compartido");

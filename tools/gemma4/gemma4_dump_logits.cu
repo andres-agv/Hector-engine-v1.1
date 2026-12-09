@@ -57,7 +57,7 @@ int main(int argc, char** argv) {
         const auto& gemma = loader.gemma4_config();
         helios::GraphBuilder builder;
         const auto arch = builder.detect_architecture(engine, "text", config);
-        builder.allocate_gemma4_scratch(
+        builder.gemma4().allocate_scratch(
             engine, config, gemma, arch, 1, static_cast<uint32_t>(tokens.size()));
 
         helios::Gemma4KVCache cache;
@@ -73,7 +73,7 @@ int main(int argc, char** argv) {
 
         const helios::KVCacheParams params{
             "_g4kv", 0, static_cast<uint32_t>(tokens.size())};
-        engine.execute(builder.build_gemma4_forward_cached(
+        engine.execute(builder.gemma4().build_forward_cached(
             engine, config, gemma, arch, "g4.dump.tokens", 1,
             static_cast<uint32_t>(tokens.size()), params));
         engine.sync();

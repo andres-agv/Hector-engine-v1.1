@@ -207,7 +207,7 @@ int main(int argc, char** argv) {
         const auto& gemma = loader.gemma4_config();
         helios::GraphBuilder builder;
         const auto arch = builder.detect_architecture(engine, "text", config);
-        builder.allocate_gemma4_scratch(engine, config, gemma, arch, 1, sequence);
+        builder.gemma4().allocate_scratch(engine, config, gemma, arch, 1, sequence);
         helios::Gemma4KVCache cache;
         const uint32_t max_cache = sequence + greedy_steps;
         require(cache.allocate(gemma, config.num_key_value_heads(), 1, max_cache),
@@ -217,7 +217,7 @@ int main(int argc, char** argv) {
         const helios::Gemma4MultimodalInputNames names{
             "g4.mm.embedding_tokens", "g4.mm.ple_tokens",
             "g4.mm.image", "g4.mm.positions"};
-        engine.execute(builder.build_gemma4_multimodal_forward_cached(
+        engine.execute(builder.gemma4().build_multimodal_forward_cached(
             engine, config, gemma, arch, names, 1, sequence,
             {"_g4mmkv", 0, max_cache}));
         engine.sync();
@@ -233,7 +233,7 @@ int main(int argc, char** argv) {
             cuda_require(cudaMemcpy(engine.tensors().at("g4.mm.decode_token").ptr,
                                     &next, sizeof(next), cudaMemcpyHostToDevice),
                          "upload greedy token");
-            engine.execute(builder.build_gemma4_forward_cached(
+            engine.execute(builder.gemma4().build_forward_cached(
                 engine, config, gemma, arch, "g4.mm.decode_token", 1, 1,
                 {"_g4mmkv", sequence + step, max_cache}));
             engine.sync();

@@ -20,7 +20,7 @@ int main(int argc, char** argv) {
     const auto config = L.config(); const auto& gemma = L.gemma4_config();
     helios::GraphBuilder b;
     const auto arch = b.detect_architecture(engine, "text", config);
-    b.allocate_gemma4_scratch(engine, config, gemma, arch, 1, 1);
+    b.gemma4().allocate_scratch(engine, config, gemma, arch, 1, 1);
     helios::Gemma4KVCache kv;
     kv.allocate(gemma, config.num_key_value_heads(), 1, 4096);
     kv.register_tensors(engine, "_k");
@@ -30,7 +30,7 @@ int main(int argc, char** argv) {
     std::vector<half> h(V);
     for (uint32_t p = 0; p < S; p++) {
         cudaMemcpy(tk, &toks[p], 4, cudaMemcpyHostToDevice);
-        engine.execute(b.build_gemma4_forward_cached(engine, config, gemma, arch, "t", 1, 1, {"_k",p,4096}));
+        engine.execute(b.gemma4().build_forward_cached(engine, config, gemma, arch, "t", 1, 1, {"_k",p,4096}));
         engine.sync();
         cudaMemcpy(h.data(), engine.tensors().at("_s.logits").ptr, V*2, cudaMemcpyDeviceToHost);
         uint32_t best=0; float bv=-1e30f;

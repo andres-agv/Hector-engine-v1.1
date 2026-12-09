@@ -85,7 +85,7 @@ struct Device {
         });
         if (!loader.load_block(BLOCK_TEXT_MODEL, engine)) throw std::runtime_error(loader.last_error());
         const ModelConfig& config = loader.config();
-        builder.allocate_gemma4_scratch(engine, config, loader.gemma4_config(), arch, 1, PREFILL_CHUNK);
+        builder.gemma4().allocate_scratch(engine, config, loader.gemma4_config(), arch, 1, PREFILL_CHUNK);
         if (!cache.allocate(loader.gemma4_config(), config.num_key_value_heads(), 1, max_seq, PREFILL_CHUNK,
                             nullptr, first_layer, end_layer)) {
             throw std::runtime_error("no pude reservar la caché KV");
@@ -306,13 +306,13 @@ int main(int argc, char** argv) {
             primary.engine.tensors().at("ids").shape = {1, seq};
             const KVCacheParams cache{"_kv", position, max_seq};
             secondary.engine.activate();
-            const auto rest = secondary.builder.build_gemma4_layers_cached(
+            const auto rest = secondary.builder.gemma4().build_layers_cached(
                 secondary.engine, config, gemma, arch, boundary, layers, 1, seq, cache);
             primary.engine.activate();
-            auto first = primary.builder.build_gemma4_input(primary.engine, config, gemma, arch, "ids", 1, seq);
-            first.append(primary.builder.build_gemma4_layers_cached(
+            auto first = primary.builder.gemma4().build_input(primary.engine, config, gemma, arch, "ids", 1, seq);
+            first.append(primary.builder.gemma4().build_layers_cached(
                 primary.engine, config, gemma, arch, 0, boundary, 1, seq, cache));
-            const auto head = primary.builder.build_gemma4_head(config, gemma, arch, seq);
+            const auto head = primary.builder.gemma4().build_head(config, gemma, arch, seq);
             use(Gemma4SplitForward::Parts{first, rest, head});
         };
         std::vector<half> logits(config.vocab_size());
@@ -479,13 +479,13 @@ int main(int argc, char** argv) {
             secondary.engine.activate();
             std::vector<CommandBuffer> layer_commands(layers);
             for (uint32_t l = boundary; l < layers; ++l) {
-                layer_commands[l] = secondary.builder.build_gemma4_layer_cached(
+                layer_commands[l] = secondary.builder.gemma4().build_layer_cached(
                     secondary.engine, config, gemma, arch, l, 1, 1, cache);
             }
             primary.engine.activate();
-            const auto input = primary.builder.build_gemma4_input(primary.engine, config, gemma, arch, "ids", 1, 1);
+            const auto input = primary.builder.gemma4().build_input(primary.engine, config, gemma, arch, "ids", 1, 1);
             for (uint32_t l = 0; l < boundary; ++l) {
-                layer_commands[l] = primary.builder.build_gemma4_layer_cached(
+                layer_commands[l] = primary.builder.gemma4().build_layer_cached(
                     primary.engine, config, gemma, arch, l, 1, 1, cache);
             }
 

@@ -180,12 +180,12 @@ public:
                 block.end = static_cast<uint32_t>(plan.image_positions.back()) + 1;
             }
             if (text_forward_) {
-                CommandBuffer input = graph_.build_gemma4_multimodal_input(
+                CommandBuffer input = graph_.gemma4().build_multimodal_input(
                     engine_, loader_.config(), loader_.gemma4_config(), text_arch_,
                     names, 1, sequence);
                 text_forward_(input, sequence, cache, block);
             } else {
-                engine_.execute(graph_.build_gemma4_multimodal_forward_cached(
+                engine_.execute(graph_.gemma4().build_multimodal_forward_cached(
                     engine_, loader_.config(), loader_.gemma4_config(), text_arch_,
                     names, 1, sequence, cache, block));
                 engine_.sync();

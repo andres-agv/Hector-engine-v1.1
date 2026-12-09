@@ -113,8 +113,8 @@ void test_real_first_local_layer(helios::Engine& engine,
                             cudaMemcpyHostToDevice), "copy real compact token");
 
     helios::GraphBuilder builder;
-    builder.allocate_gemma4_scratch(engine, config, gemma, arch, 1, 1);
-    const auto input_commands = builder.build_gemma4_input(
+    builder.gemma4().allocate_scratch(engine, config, gemma, arch, 1, 1);
+    const auto input_commands = builder.gemma4().build_input(
         engine, config, gemma, arch, "real.input_tokens", 1, 1);
     engine.execute(input_commands);
     engine.sync();
@@ -142,7 +142,7 @@ void test_real_first_local_layer(helios::Engine& engine,
         return result;
     };
 
-    const auto layer_commands = builder.build_gemma4_single_layer(
+    const auto layer_commands = builder.gemma4().build_single_layer(
         engine, config, gemma, arch, 0, 1, 1, 0);
     for (size_t i = 0; i < layer_commands.size(); ++i) {
         try {
@@ -189,7 +189,7 @@ void test_real_first_local_layer(helios::Engine& engine,
               << " (mean=" << mean << ", max_abs=" << maximum
               << ", max_cpu_error=" << maximum_error << ")" << std::endl;
 
-    const auto layer1_commands = builder.build_gemma4_single_layer(
+    const auto layer1_commands = builder.gemma4().build_single_layer(
         engine, config, gemma, arch, 1, 1, 1, 0);
     engine.execute(layer1_commands);
     engine.sync();
@@ -218,7 +218,7 @@ void test_real_first_local_layer(helios::Engine& engine,
 
     std::vector<float> cpu_chain = cpu_output1;
     for (uint32_t layer_index = 2; layer_index <= global_layer; ++layer_index) {
-        const auto commands = builder.build_gemma4_single_layer(
+        const auto commands = builder.gemma4().build_single_layer(
             engine, config, gemma, arch, layer_index, 1, 1, 0);
         const auto& attention = command_with_op(commands, helios::op::ATTENTION());
         const uint32_t expected_head_dim = gemma.layers[layer_index].head_dim;
@@ -259,7 +259,7 @@ void test_real_first_local_layer(helios::Engine& engine,
     const std::string wide_gate = "_s.g4.layer" + std::to_string(wide_layer) + ".gate";
     require(engine.tensors().at(wide_gate).shape.back() == wide_intermediate,
             "real layer " + std::to_string(wide_layer) + " must expose double-wide MLP scratch");
-    const auto wide_tail = builder.build_gemma4_mlp_ple_tail(
+    const auto wide_tail = builder.gemma4().build_mlp_ple_tail(
         engine, config, gemma, arch, wide_layer, 1, 1);
     execute_checked_fp16(engine, wide_tail, "real double-wide MLP/PLE tail");
     std::vector<half> wide_gpu(hidden);
