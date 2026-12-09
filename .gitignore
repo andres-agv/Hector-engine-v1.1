@@ -20,4 +20,4 @@ __pycache__/
 .vs/
 
 # Informes, planes y mediciones internas: no se publican.
-informes/
+/informes

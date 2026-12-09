@@ -135,9 +135,15 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
   `quant_bench/`. En la raíz de `tools/` solo queda lo que sirve modelos.
 - `tests/`: todas las pruebas. `tests/sesiones_test.cpp` (aislamiento entre
   sesiones) está en CTest como `SessionIsolationTest`, con el Gemma 4 pequeño.
-- `informes/`: planes, notas de diseño y mediciones internas. **No se publica**:
-  está en `.gitignore` y solo existe en el disco del autor. No la añadas a Git ni
-  enlaces a ella desde ficheros publicados. Su índice es `informes/ESTADO_ACTUAL.md`.
+- `informes/`: planes, notas de diseño, mediciones internas y comparativas. **No se publica**: es un
+  enlace (en `.gitignore`) a `../Docs_helios_project/hector/informes`, el repositorio privado de
+  documentación (`andres-agv/Docs_helios_project`, con `hector/`, `convertidor/` y `hex-core/`). No lo
+  añadas a Git ni enlaces a él desde ficheros publicados. Su índice es `informes/ESTADO_ACTUAL.md`.
+- **Las comparativas con otros motores y formatos** no van en los
+  repositorios públicos (motor, conversor, Hex-core: los tres son públicos), ni en README, CLAUDE.md,
+  docs ni mensajes de commit: van al repositorio privado (decidido el 2026-12-09, para comparar sin
+  malentendidos con la comunidad). En lo público, solo lo propio: recetas, propiedades y mediciones
+  frente al original.
 - `heredado/`: el asistente de terminal antiguo (`helios_chat`, `ck_policy`,
   `ck_dump`, `hexos_bridge`, `calibrate.py`, `hq31_ab.py`) y `helios_formatted`. Se compilan, pero
   llevan su propia ruta de generación y no reciben lo nuevo. No partas de ellos;
