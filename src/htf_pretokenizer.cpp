@@ -2,7 +2,7 @@
 // Ver htf_pretokenizer.hpp.
 
 #include "htf_pretokenizer.hpp"
-#include "unicode_tables.hpp"
+#include "unicode_categories.hpp"
 #include <algorithm>
 #include <cstdint>
 #include <iterator>
@@ -49,6 +49,15 @@ bool in_ranges(const unicode_tables::CodepointRange (&table)[N], uint32_t cp) {
 bool is_letter(uint32_t cp) { return in_ranges(unicode_tables::kLetters, cp); }
 bool is_number(uint32_t cp) { return in_ranges(unicode_tables::kNumbers, cp); }
 bool is_newline(uint32_t cp) { return cp == '\r' || cp == '\n'; }
+// Las dos clases de letra de la regex o200k: [\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}] y [\p{Ll}\p{Lm}\p{Lo}\p{M}].
+bool is_upperish(uint32_t cp) {
+    return in_ranges(unicode_tables::kUpperTitle, cp) || in_ranges(unicode_tables::kModifierOther, cp) ||
+           in_ranges(unicode_tables::kMarks, cp);
+}
+bool is_lowerish(uint32_t cp) {
+    return in_ranges(unicode_tables::kLower, cp) || in_ranges(unicode_tables::kModifierOther, cp) ||
+           in_ranges(unicode_tables::kMarks, cp);
+}
 bool is_space(uint32_t cp) {  // Unicode White_Space
     return (cp >= 0x09 && cp <= 0x0D) || cp == 0x20 || cp == 0x85 || cp == 0xA0 || cp == 0x1680 ||
            (cp >= 0x2000 && cp <= 0x200A) || cp == 0x2028 || cp == 0x2029 || cp == 0x202F ||
@@ -155,6 +164,77 @@ std::vector<std::string> pretokenize_byte_level(const std::string& text) {
             else if (run == n) end = run;
             else if (run - i >= 2) end = run - 1;
             else end = run;  // \s+
+        }
+        if (end == i) end = i + 1;
+        pieces.emplace_back(text.substr(cps[i].begin, cps[end - 1].end - cps[i].begin));
+        i = end;
+    }
+    return pieces;
+}
+
+// Regex de tipo o200k, alternativas en orden como la original:
+//   [^\r\n\p{L}\p{N}]?[U]*[l]+C? | [^\r\n\p{L}\p{N}]?[U]+[l]*C? | \p{N}{1,3}
+//   | ?[^\s\p{L}\p{N}]+[\r\n/]* | \s*[\r\n]+ | \s+(?!\S) | \s+
+// con U = [\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}], l = [\p{Ll}\p{Lm}\p{Lo}\p{M}] y C = (?i:'s|'t|'re|'ve|'m|'ll|'d).
+std::vector<std::string> pretokenize_o200k(const std::string& text) {
+    const std::vector<Codepoint> cps = decode_utf8(text);
+    const size_t n = cps.size();
+    auto cp = [&](size_t i) { return cps[i].value; };
+    auto lower = [](uint32_t c) { return c >= 'A' && c <= 'Z' ? c + 32 : c; };
+    auto run = [&](size_t j, bool (*in)(uint32_t)) { while (j < n && in(cp(j))) ++j; return j; };
+    // El sufijo opcional de las contracciones tras una palabra que acaba en `end`.
+    auto contraction = [&](size_t end) {
+        if (end + 1 >= n || cp(end) != '\'') return end;
+        const uint32_t a = lower(cp(end + 1)), b = end + 2 < n ? lower(cp(end + 2)) : 0;
+        if (a == 's' || a == 't' || a == 'm' || a == 'd') return end + 2;
+        if ((a == 'r' && b == 'e') || (a == 'v' && b == 'e') || (a == 'l' && b == 'l')) return end + 3;
+        return end;
+    };
+    // [U]*[l]+ desde j, con la vuelta atrás de la regex: el último sitio desde el que [l]+ casa.
+    auto upper_then_lower = [&](size_t j) -> size_t {
+        const size_t upper_end = run(j, is_upperish);
+        for (size_t k = upper_end + 1; k-- > j;) {
+            const size_t lower_end = run(k, is_lowerish);
+            if (lower_end > k) return lower_end;
+        }
+        return j;
+    };
+    auto prefixable = [&](size_t i) { return !is_newline(cp(i)) && !is_letter(cp(i)) && !is_number(cp(i)); };
+    std::vector<std::string> pieces;
+    size_t i = 0;
+    while (i < n) {
+        size_t end = i;
+        // Las dos alternativas de palabra, primero con el carácter de delante y luego sin él.
+        for (int alternative = 0; alternative < 2 && end == i; ++alternative) {
+            for (size_t j : {i + 1, i}) {
+                if (j == i + 1 && (j >= n || !prefixable(i))) continue;
+                const size_t word = alternative == 0 ? upper_then_lower(j)
+                                  : (run(j, is_upperish) > j ? run(run(j, is_upperish), is_lowerish) : j);
+                if (word > j) { end = contraction(word); break; }
+            }
+        }
+        // \p{N}{1,3}
+        if (end == i && is_number(cp(i))) { end = i + 1; while (end < n && end < i + 3 && is_number(cp(end))) ++end; }
+        // ` ?[^\s\p{L}\p{N}]+[\r\n/]*`
+        if (end == i) {
+            auto other = [&](size_t k) { return !is_space(cp(k)) && !is_letter(cp(k)) && !is_number(cp(k)); };
+            size_t j = i;
+            if (cp(j) == ' ' && j + 1 < n && other(j + 1)) ++j;
+            if (other(j)) {
+                while (j < n && other(j)) ++j;
+                while (j < n && (is_newline(cp(j)) || cp(j) == '/')) ++j;
+                end = j;
+            }
+        }
+        if (end == i && is_space(cp(i))) {
+            size_t space_end = i;
+            while (space_end < n && is_space(cp(space_end))) ++space_end;
+            size_t last_nl = space_end;
+            for (size_t k = space_end; k > i; --k) if (is_newline(cp(k - 1))) { last_nl = k; break; }
+            if (last_nl != space_end || (space_end > i && is_newline(cp(space_end - 1)))) end = last_nl;
+            else if (space_end == n) end = space_end;
+            else if (space_end - i >= 2) end = space_end - 1;
+            else end = space_end;
         }
         if (end == i) end = i + 1;
         pieces.emplace_back(text.substr(cps[i].begin, cps[end - 1].end - cps[i].begin));

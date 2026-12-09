@@ -18,6 +18,7 @@
 #pragma once
 
 #include "command.hpp"
+#include "graph_builder.hpp"
 #include "engine.hpp"
 #include "hnf_loader.hpp"
 
@@ -56,6 +57,11 @@ public:
                                     std::vector<int32_t>* effective = nullptr);
     void run(Engine& engine, const std::vector<CommandBuffer>& commands);
 
+    // Caché de expertos (expert_cache.hpp): con `slots` > 0, los comandos de expertos leen también sus
+    // huecos de VRAM y su mapa. Antes de step(). La arquitectura que pide ExpertCache, en expert_arch().
+    void use_expert_cache(uint32_t slots) { cache_slots_ = slots; }
+    ArchDescriptor expert_arch() const;
+
     const Shape& shape() const { return shape_; }
     static constexpr const char* kLogits = "_ink.logits";
     static constexpr const char* kHidden = "_ink.h";
@@ -72,7 +78,7 @@ private:
     void alloc(Engine& engine, const std::string& name, std::vector<uint32_t> shape, DTypeID type, bool per_row = true);
 
     Shape shape_;
-    uint32_t max_rows_ = 0, max_context_ = 0;
+    uint32_t max_rows_ = 0, max_context_ = 0, cache_slots_ = 0;
     std::vector<std::string> owned_;     // búferes propios (con @ si son de filas)
     std::vector<std::string> per_row_;   // nombres que se ven con las filas del paso
 };

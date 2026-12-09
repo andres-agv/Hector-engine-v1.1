@@ -71,6 +71,17 @@ Inkling2Model::Shape Inkling2Model::read_shape(const Engine& engine, const Model
     return s;
 }
 
+ArchDescriptor Inkling2Model::expert_arch() const {
+    ArchDescriptor arch;
+    arch.prefix = "text";
+    arch.num_layers = shape_.layers;
+    arch.moe_experts = shape_.experts;
+    arch.moe_top_k = shape_.top_k;
+    arch.moe_intermediate = shape_.inner;
+    arch.moe_cache_slots = cache_slots_;
+    return arch;
+}
+
 uint32_t Inkling2Model::layer_of(uint32_t e) const {
     const Shape& s = shape_;
     const uint32_t span = s.loop_end - s.loop_start;
@@ -318,6 +329,14 @@ CommandBuffer Inkling2Model::layer(uint32_t e, uint32_t rows, uint32_t position,
                            L(l, "moe.experts.down.weight"));
     }
     cb.commands().back().set("silu", 2u).set("gate_cap", s.gate_cap).set("up_cap", s.up_cap);
+    if (cache_slots_) {
+        // Los tensores de expertos son la copia en RAM; se añaden los huecos de VRAM con su mapa y,
+        // en decode, el registro de lo elegido. Las pasadas del bucle comparten caché y registro.
+        const ArchDescriptor arch = expert_arch();
+        auto& inputs = cb.commands().back().inputs;
+        for (const char* part : {"gate_up", "down", "map"}) inputs.push_back(GraphBuilder::expert_cache_name(arch, l, part));
+        if (rows == 1) inputs.push_back(GraphBuilder::expert_cache_name(arch, l, "record"));
+    }
     cb.add_op(ink_op("ink_conv"), S("m")).in({S("moe_out"), L(l, "mlp_conv.weight"), KV(e, "cm")}).set("rows", rows)
         .set("kernel", s.conv).set("heads", 1u);
     cb.add_op(ink_op("ink_add"), kHidden).in({residual, S("m")}).set("rows", rows);

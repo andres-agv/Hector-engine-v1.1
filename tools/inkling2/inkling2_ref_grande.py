@@ -1,0 +1,187 @@
+#!/usr/bin/env python3
+"""Referencia del Inkling-2-Mini real con transformers, en la CPU y en FP32, para inkling2_dump.
+
+    inkling2_ref_grande.py <carpeta del checkpoint> <carpeta de volcados> [--prompt TEXTO] [--pasos N]
+
+Los 26B descuantizados no caben en la RAM (52 GB en BF16). Lo denso (1,9B) va en FP32 y los
+expertos se leen del checkpoint cuando un token los elige: cada uno se descuantiza de NVFP4 o
+MXFP8 (como Inkling2LoopDequantizeExperts de transformers) y se suelta tras usarlo. Los nombres
+originales (`model.llm.*`) se pasan a los del modelo de transformers aquí mismo, como hace su
+conversion_mapping.py.
+
+Vuelca lo mismo que inkling2_ref.py: `input_ids`, `embebido`, `capa{j}` (las 48 capas efectivas;
+la última ya con `final_input` y la norma), `logits`, `generados` y `logits_paso{i}`.
+"""
+import argparse
+import json
+import sys
+import time
+from pathlib import Path
+
+import numpy as np
+import torch
+import torch.nn.functional as F
+from safetensors import safe_open
+
+sys.path.insert(0, str(Path(__file__).parent))
+from inkling2_ref import PROMPT, guardar  # noqa: E402
+from inkling2_sintetico import configuracion_hf  # noqa: E402
+from transformers import AutoTokenizer  # noqa: E402
+from transformers.models.inkling2_loop.modeling_inkling2_loop import (  # noqa: E402
+    Inkling2LoopExperts, Inkling2LoopForCausalLM)
+
+E2M1 = torch.tensor([0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0, -0.0, -0.5, -1.0, -1.5, -2.0, -3.0, -4.0, -6.0])
+
+
+def nombre_original(hf):
+    """El tensor del checkpoint de un parámetro de transformers (sin los expertos)."""
+    fijos = {'model.embed_tokens.weight': 'model.llm.embed.weight',
+             'model.embed_tokens.embed_norm.weight': 'model.llm.embed_norm.weight',
+             'model.norm.weight': 'model.llm.norm.weight', 'lm_head.weight': 'model.llm.unembed.weight',
+             'model.final_input.query': 'model.llm.attn_res.output_query'}
+    if hf in fijos:
+        return fijos[hf]
+    resto = hf.removeprefix('model.layers.')
+    capa, parte = resto.split('.', 1)
+    if parte == 'attention_input.query':
+        return f'model.llm.attn_res.attn_queries.{int(capa) - 1}'
+    if parte == 'mlp_input.query':
+        return f'model.llm.attn_res.mlp_queries.{capa}'
+    for hf_parte, original in [
+            ('self_attn.q_proj.linear.weight', 'attn.wq_du.weight'), ('self_attn.k_proj.linear.weight', 'attn.wk_dv.weight'),
+            ('self_attn.v_proj.linear.weight', 'attn.wv_dv.weight'), ('self_attn.o_proj.linear.weight', 'attn.wo_ud.weight'),
+            ('self_attn.o_proj.gate_proj.weight', 'attn.gate_attn.weight'),
+            ('self_attn.sink_proj.weight', 'attn.attn_sink_proj.weight'),
+            ('self_attn.q_proj.norm.scale', 'attn.q_l2_clip.scale'),
+            ('self_attn.relative_position_bias.linear.weight', 'attn.wr_du.weight'),
+            ('self_attn.relative_position_bias.norm.scale', 'attn.rel_l2_clip.scale'),
+            ('self_attn.relative_position_bias.proj', 'attn.rel_logits_proj.proj'),
+            ('self_attn.k_proj.sconv.conv1d.weight', 'attn.k_sconv.weight'),
+            ('self_attn.v_proj.sconv.conv1d.weight', 'attn.v_sconv.weight'),
+            ('self_attn.k_proj.sconv.static_weight', 'attn.k_sconv.static_w'),
+            ('self_attn.v_proj.sconv.static_weight', 'attn.v_sconv.static_w'),
+            ('self_attn.k_proj.sconv.weight_proj.weight', 'attn.k_sconv.weight_proj'),
+            ('self_attn.v_proj.sconv.weight_proj.weight', 'attn.v_sconv.weight_proj'),
+            ('post_attention_convolution.conv1d.weight', 'attn_sconv.weight'),
+            ('post_mlp_convolution.conv1d.weight', 'mlp_sconv.weight'),
+            ('input_layernorm.weight', 'attn_norm.weight'), ('q_input_layernorm.weight', 'q_input_norm.weight'),
+            ('k_input_layernorm.weight', 'k_input_norm.weight'), ('v_input_layernorm.weight', 'v_input_norm.weight'),
+            ('post_attention_layernorm.weight', 'mlp_norm.weight'), ('mlp.gate.weight', 'mlp.gate.weight'),
+            ('mlp.gate.e_score_correction_bias', 'mlp.gate.bias')]:
+        if parte == hf_parte:
+            return f'model.llm.layers.{capa}.{original}'
+    for hf_q, original in [('q', 'attn'), ('k', 'k'), ('v', 'v'), ('mlp', 'mlp')]:
+        for hf_p, original_p in [('down_proj', 'down'), ('forget_gate_proj', 'forget'), ('message_gate_proj', 'gain')]:
+            if parte == f'{hf_q}_message_gate.{hf_p}.weight':
+                return f'model.llm.layers.{capa}.controllers.{original}.{original_p}_weight'
+    raise KeyError(hf)
+
+
+class Expertos:
+    """Los expertos de una capa, descuantizados uno a uno al pedirlos."""
+
+    def __init__(self, fichero, capa):
+        self.f, self.base = fichero, f'model.llm.layers.{capa}.mlp.experts.'
+        claves = set(fichero.keys())
+        self.nvfp4 = self.base + 'w13_weight_amax' in claves
+        if self.nvfp4:
+            self.factor = {w: (fichero.get_tensor(self.base + f'{w}_weight_amax').float()
+                               / fichero.get_tensor(self.base + f'{w}_weight_outer_scale_denominator').float())
+                           for w in ('w13', 'w2')}
+
+    def uno(self, w, e):
+        """[filas, columnas] en FP32 del experto e de `w13` (gate y up intercalados) o `w2`."""
+        peso = self.f.get_slice(self.base + f'{w}_weight')[e]
+        escala = self.f.get_slice(self.base + f'{w}_weight_scale')[e].float()
+        if self.nvfp4:
+            codigos = peso.to(torch.uint8).long()
+            valores = torch.stack((E2M1[codigos & 0xF], E2M1[codigos >> 4]), dim=-1).reshape(codigos.shape[0], -1)
+            valores = valores.view(*escala.shape, 16) * escala[..., None] * self.factor[w][e]
+        else:
+            valores = peso.float().view(*escala.shape, 32) * torch.exp2(escala - 127)[..., None]
+        return valores.reshape(peso.shape[0], -1)
+
+
+def expertos_bajo_demanda(modulo, fuente):
+    """Sustituye el forward de Inkling2LoopExperts: lee de `fuente` solo los expertos elegidos."""
+    def forward(hidden_states, top_k_index, top_k_weights):
+        salida = torch.zeros_like(hidden_states, dtype=torch.float32)
+        for e in top_k_index.unique().tolist():
+            if e >= modulo.num_experts:
+                continue
+            fila, puesto = torch.where(top_k_index == e)
+            w13 = fuente.uno('w13', e)
+            gate_up = w13.view(-1, 2, w13.shape[1]).transpose(0, 1).reshape(w13.shape)   # gate, luego up
+            x = modulo._apply_gate(F.linear(hidden_states[fila].float(), gate_up))
+            y = F.linear(x, fuente.uno('w2', e)) * top_k_weights[fila, puesto, None]
+            salida.index_add_(0, fila, y.float())
+        return salida.to(hidden_states.dtype)
+    modulo.forward = forward
+
+
+@torch.no_grad()
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
+    ap.add_argument('modelo', type=Path)
+    ap.add_argument('volcados', type=Path)
+    ap.add_argument('--prompt', default=PROMPT)
+    ap.add_argument('--pasos', type=int, default=8)
+    args = ap.parse_args()
+    args.volcados.mkdir(parents=True, exist_ok=True)
+
+    original = json.loads((args.modelo / 'config.json').read_text())
+    texto = original['text_config']
+    config = configuracion_hf(texto)
+    config._attn_implementation = 'eager'
+    with torch.device('meta'):
+        modelo = Inkling2LoopForCausalLM(config).eval()
+    fichero = safe_open(str(args.modelo / 'model-00001-of-00001.safetensors'), 'pt')
+    unpadded = texto['unpadded_vocab_size']
+    for nombre, p in list(modelo.named_parameters()) + list(modelo.named_buffers()):
+        if '.mlp.experts.' in nombre:
+            continue
+        if nombre == 'model.message_input.query':
+            q = fichero.get_tensor('model.llm.middle_cycle_cross_pass_queries').float().unflatten(0, (-1, 2))
+            kv = fichero.get_tensor('model.llm.middle_cycle_cross_pass_kv_queries').float().unflatten(0, (-1, 2))
+            valor = torch.cat([q[:, :1], kv, q[:, 1:]], dim=1)
+        else:
+            valor = fichero.get_tensor(nombre_original(nombre)).float()
+            if nombre == 'lm_head.weight':
+                valor = valor[:unpadded]
+        if tuple(valor.shape) != tuple(p.shape):
+            raise ValueError(f'{nombre}: {tuple(valor.shape)} en el checkpoint y {tuple(p.shape)} en el modelo')
+        modulo, hoja = modelo, nombre
+        while '.' in hoja:
+            cabeza, hoja = hoja.split('.', 1)
+            modulo = getattr(modulo, cabeza)
+        if hoja in modulo._parameters:
+            modulo._parameters[hoja] = torch.nn.Parameter(valor, requires_grad=False)
+        else:
+            modulo._buffers[hoja] = valor
+    for i, capa in enumerate(modelo.model.layers):
+        expertos_bajo_demanda(capa.mlp.experts, Expertos(fichero, i))
+    print('denso cargado en FP32')
+
+    tokenizer = AutoTokenizer.from_pretrained(args.modelo)
+    ids = torch.tensor([tokenizer.encode(args.prompt, add_special_tokens=False)])
+    guardar(args.volcados, 'input_ids', ids[0])
+    print(f'{ids.shape[1]} tokens')
+    inicio = time.time()
+    salida = modelo(input_ids=ids, output_hidden_states=True, use_cache=False)
+    guardar(args.volcados, 'embebido', salida.hidden_states[0][0])
+    for j in range(1, len(salida.hidden_states)):
+        guardar(args.volcados, f'capa{j - 1}', salida.hidden_states[j][0])
+    guardar(args.volcados, 'logits', salida.logits[0, -1])
+    print(f'prefill en {time.time() - inicio:.0f} s; argmax {salida.logits[0, -1].argmax().item()}')
+
+    generado = modelo.generate(input_ids=ids, max_new_tokens=args.pasos, do_sample=False, output_logits=True,
+                               return_dict_in_generate=True)
+    nuevos = generado.sequences[0, ids.shape[1]:]
+    guardar(args.volcados, 'generados', nuevos)
+    for i, l in enumerate(generado.logits):
+        guardar(args.volcados, f'logits_paso{i}', l[0])
+    print('generados:', nuevos.tolist(), repr(tokenizer.decode(nuevos)))
+
+
+if __name__ == '__main__':
+    main()

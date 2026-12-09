@@ -1,5 +1,5 @@
 // htf_pretokenizer.hpp
-// Normalización NFC y troceo previo del BPE a nivel de byte (regex de Qwen2/Qwen3).
+// Normalización NFC y troceo previo del BPE a nivel de byte (regex de Qwen2/Qwen3 o de tipo o200k).
 // Va aparte del tokenizer porque solo depende de las tablas Unicode.
 
 #pragma once
@@ -14,5 +14,9 @@ std::string nfc(const std::string& text);
 
 // Trozos de la regex de división de Qwen2/Qwen3; el BPE solo fusiona dentro de cada uno.
 std::vector<std::string> pretokenize_byte_level(const std::string& text);
+
+// Trozos de la regex de tipo o200k (GPT-4o, Inkling 2): palabras con mayúsculas y minúsculas por
+// separado y las marcas dentro de la palabra, números de 1 a 3 cifras.
+std::vector<std::string> pretokenize_o200k(const std::string& text);
 
 } // namespace helios::htf_text

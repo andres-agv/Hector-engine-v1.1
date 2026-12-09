@@ -2,10 +2,16 @@
 //
 //     inkling2_dump <modelo.hnf> <carpeta de volcados>
 //
+// Con INK_TOKENS=<fichero> compara además el tokenizer del HNF con el de transformers: una línea por
+// caso, el texto en base64, un tabulador y sus ids (inkling2_tokens.py los escribe).
+//
+// Con INK_HUECOS=N los expertos van en RAM y N por capa en la VRAM (la caché de expertos), para el
+// modelo real en una tarjeta de 12 GB.
 // Prefill del prompt de la referencia (`input_ids`): el error relativo de la salida de cada capa
 // efectiva (`capa{j}`) y de los logits del último token; luego decode token a token con los
 // `generados` de la referencia, comparando sus logits (`logits_paso{i}`) y el argmax.
 #include "engine.hpp"
+#include "expert_cache.hpp"
 #include "hnf_loader.hpp"
 #include "inkling2_model.hpp"
 #include "kernels.hpp"
@@ -14,11 +20,14 @@
 #include <cuda_runtime.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <memory>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -83,6 +92,24 @@ double rel(const std::vector<float>& a, const std::vector<float>& b) {
     return std::sqrt(num / std::max(den, 1e-30));
 }
 
+std::string base64(const std::string& in) {
+    static const std::string table = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    std::string out;
+    uint32_t bits = 0;
+    int count = 0;
+    for (char c : in) {
+        const size_t v = table.find(c);
+        if (v == std::string::npos) continue;
+        bits = (bits << 6) | uint32_t(v);
+        count += 6;
+        if (count >= 8) {
+            count -= 8;
+            out.push_back(char((bits >> count) & 0xFF));
+        }
+    }
+    return out;
+}
+
 size_t argmax(const std::vector<float>& v) { return size_t(std::max_element(v.begin(), v.end()) - v.begin()); }
 
 void put_tokens(Engine& engine, const std::vector<int32_t>& ids) {
@@ -106,8 +133,33 @@ int main(int argc, char** argv) {
         kernels::register_all_kernels(engine);
         HnfLoader loader;
         if (!loader.open(argv[1])) throw std::runtime_error(loader.last_error());
+        const uint32_t slots = std::getenv("INK_HUECOS") ? uint32_t(std::atoi(std::getenv("INK_HUECOS"))) : 0;
+        if (slots) loader.set_expert_cache_slots(slots);
         if (!loader.load_block(BLOCK_TEXT_MODEL, engine)) throw std::runtime_error(loader.last_error());
 
+        if (const char* cases = std::getenv("INK_TOKENS")) {
+            std::ifstream in(cases);
+            std::string line;
+            size_t total = 0, same = 0;
+            const auto tokenizer = loader.tokenizer("text");
+            while (std::getline(in, line)) {
+                const size_t tab = line.find('\t');
+                const std::string text = base64(line.substr(0, tab));
+                std::vector<int32_t> want;
+                std::istringstream ids_in(line.substr(tab + 1));
+                for (int32_t id; ids_in >> id;) want.push_back(id);
+                const std::vector<int32_t> got = tokenizer->encode(text);
+                ++total;
+                if (got == want) { ++same; continue; }
+                std::printf("tokenizer distinto en %s\n  motor:", text.substr(0, 60).c_str());
+                for (size_t i = 0; i < std::min<size_t>(got.size(), 16); ++i) std::printf(" %d", got[i]);
+                std::printf("\n  ref:  ");
+                for (size_t i = 0; i < std::min<size_t>(want.size(), 16); ++i) std::printf(" %d", want[i]);
+                std::printf("\n");
+            }
+            std::printf("tokenizer: %zu de %zu casos iguales\n", same, total);
+            return same == total ? 0 : 1;
+        }
         const std::vector<float> ids_f = npy(ref + "input_ids.npy");
         std::vector<int32_t> ids(ids_f.begin(), ids_f.end());
         const std::vector<float> generated = npy(ref + "generados.npy");
@@ -115,10 +167,16 @@ int main(int argc, char** argv) {
         Inkling2Model model;
         model.prepare(engine, loader.config(), L, L + uint32_t(generated.size()) + 1);
         const auto& s = model.shape();
+        std::unique_ptr<ExpertCache> cache;
+        if (slots) {
+            model.use_expert_cache(slots);
+            cache = std::make_unique<ExpertCache>(engine, model.expert_arch(), slots, &loader);
+        }
         std::printf("%u capas (%u efectivas), %u tokens\n", s.layers, s.effective_layers(), L);
 
         put_tokens(engine, ids);
         std::vector<int32_t> effective;
+        const auto prefill_start = std::chrono::steady_clock::now();
         const std::vector<CommandBuffer> commands = model.step(engine, "_ink.tokens", L, 0, &effective);
         // INK_PIEZAS=N: la capa efectiva N orden a orden, contra las piezas de la referencia (--piezas N).
         const int pieces = std::getenv("INK_PIEZAS") ? std::atoi(std::getenv("INK_PIEZAS")) : -1;
@@ -181,17 +239,26 @@ int main(int argc, char** argv) {
                         model.pass_of(e), rel(got, want), first_bad, before);
         }
         std::vector<float> logits = fetch(engine, Inkling2Model::kLogits, s.vocab);
+        std::printf("prefill: %.2f s (con las comparaciones)\n",
+                    std::chrono::duration<double>(std::chrono::steady_clock::now() - prefill_start).count());
         const std::vector<float> want = npy(ref + "logits.npy");
         std::printf("logits: %.5f, argmax %zu (referencia %zu)\n", rel(logits, want), argmax(logits), argmax(want));
 
         // Decode con los tokens de la referencia.
+        double decode_seconds = 0;
         for (size_t i = 0; i + 1 < generated.size(); ++i) {
+            const auto start = std::chrono::steady_clock::now();
             put_tokens(engine, {int32_t(generated[i])});
             model.run(engine, model.step(engine, "_ink.tokens", 1, L + uint32_t(i)));
+            if (cache) cache->after_token();
             logits = fetch(engine, Inkling2Model::kLogits, s.vocab);
+            decode_seconds += std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
             const std::vector<float> step_want = npy(ref + "logits_paso" + std::to_string(i + 1) + ".npy");
             std::printf("paso %zu: logits %.5f, argmax %zu (referencia %zu, generado %d)\n", i + 1, rel(logits, step_want),
                         argmax(logits), argmax(step_want), int(generated[i + 1]));
+        }
+        if (generated.size() > 1) {
+            std::printf("decode: %.1f tok/s (%zu pasos)\n", double(generated.size() - 1) / decode_seconds, generated.size() - 1);
         }
         return 0;
     } catch (const std::exception& e) {

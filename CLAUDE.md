@@ -20,7 +20,8 @@ Motor de inferencia local C++/CUDA para modelos HNF. Responde siempre en españo
 - Di qué has comprobado y qué no. No des por hecho que algo funciona sin ejecutarlo.
 - Ningún fichero propio de `src/`, `kernels/`, `tools/` o `tests/` pasa de 700
   líneas: lo comprueba `FileSizeTest` (`cmake/check_file_sizes.cmake`; fuera
-  quedan `third_party/`, `heredado/` y `src/unicode_tables.hpp`, que se genera).
+  quedan `third_party/`, `heredado/`, `src/unicode_tables.hpp` y `src/unicode_categories.hpp`, que se generan;
+  la segunda con `tools/tokenizer/unicode_categories.py`).
   Cuando uno crece, se parte por responsabilidades en ese momento: los ficheros
   de miles de líneas hacían que cada optimización se enredara con todo lo demás.
 
@@ -554,7 +555,10 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
   y el resto crece como la propia referencia con un 0,1 % de ruido (el sintético es caótico). Con
   top-4 los empates del enrutador cambian algún experto: para comparar sin eso, `--top-k 16`. Falta el
   real (caché de expertos en 12 GB, referencia por capas), atención flash, caché local en anillo,
-  sesiones, runtime, visión y MTP. Plan en `informes/PLAN_INKLING2_MINI_2026-12-09.md` (no se publica).
+  sesiones, runtime, visión y MTP. Su tokenizer trocea con la regex de tipo o200k (números de 1 a 3
+  cifras, marcas dentro de la palabra, sin NFC): `pretokenize_o200k`, elegido por `pre_tokenizer_type` 2
+  del HTF, que el conversor pone al ver esa regex. `INK_TOKENS` de `inkling2_dump` lo compara con
+  transformers (`tools/inkling2/inkling2_tokens.py`): 21 de 21. Plan en `informes/PLAN_INKLING2_MINI_2026-12-09.md` (no se publica).
 
 ## Limpieza pendiente, por orden
 

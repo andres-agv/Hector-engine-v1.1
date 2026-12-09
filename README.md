@@ -436,7 +436,10 @@ rutas mantienen cada operación fusionada.
   - `tools/qwen4/`: el Qwen4 sintético y su referencia, con transformers.
   - `tools/inkling2/`: el Inkling 2 sintético (con los expertos en NVFP4/MXFP8 como el real), su
     referencia con transformers (`--piezas N` vuelca las piezas de una capa) e `inkling2_dump`, que
-    compara el motor con ella capa a capa y en decode.
+    compara el motor con ella capa a capa y en decode. `inkling2_ref_grande.py` es la referencia del
+    modelo real (lo denso en FP32 y cada experto leído del checkpoint al elegirlo) e
+    `inkling2_tokens.py` escribe casos para comparar el tokenizer.
+  - `tools/tokenizer/`: `unicode_categories.py` genera las tablas Unicode del troceo de tipo o200k.
   - `tools/flux2/`: referencia de FLUX.2 [klein] con diffusers y sus volcados,
     `flux2_dump`, que compara el motor con ella, y `flux2_generate`, que genera.
   - `tools/qimage/`: lo mismo para Qwen-Image-2.1 (`qimage21_ref.py`, `qimage21_dump`,

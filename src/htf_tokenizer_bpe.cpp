@@ -21,6 +21,7 @@ inline uint64_t pair_hash(int32_t a, int32_t b) {
 
 using htf_text::nfc;
 using htf_text::pretokenize_byte_level;
+using htf_text::pretokenize_o200k;
 
 } // namespace
 
@@ -255,7 +256,11 @@ std::vector<int32_t> HTFTokenizer::encode_bpe_segment_uncached(const std::string
     if (byte_level_) {
         // Byte-level BPE (Qwen2/Qwen3, GPT style) only merges inside the pieces
         // of its split regex, after NFC. Merging across pieces gave other ids.
-        for (const std::string& piece : pretokenize_byte_level(nfc(processed)))
+        // pre_tokenizer_type 2: la regex de tipo o200k (Inkling 2) en vez de la de Qwen.
+        // Esa no lleva normalizador (tiktoken no compone): sin NFC.
+        const std::string normalized = pre_tokenizer_type_ == 2 ? processed : nfc(processed);
+        for (const std::string& piece : pre_tokenizer_type_ == 2 ? pretokenize_o200k(normalized)
+                                                                  : pretokenize_byte_level(normalized))
             merge_piece(bytes_to_unicode(piece), ids);
         return ids;
     }

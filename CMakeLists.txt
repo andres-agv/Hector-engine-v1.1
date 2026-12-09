@@ -496,7 +496,7 @@ enable_testing()
 # Unicode, que se generan.
 add_test(NAME FileSizeTest COMMAND ${CMAKE_COMMAND}
     -DROOT=${CMAKE_SOURCE_DIR} -DMAX_LINES=700 "-DDIRS=src;kernels;tools;tests"
-    "-DEXCLUDE=unicode_tables\\.hpp$"
+    "-DEXCLUDE=unicode_(tables|categories)\\.hpp$"
     -P ${CMAKE_SOURCE_DIR}/cmake/check_file_sizes.cmake)
 
 add_test(NAME TensorRegistryTest COMMAND test_tensor)
