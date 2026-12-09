@@ -267,6 +267,10 @@ public:
     // VRAM, acumulado de todas las sesiones del modelo. 0 si el modelo no lleva caché.
     uint64_t expert_ram_reads() const;
     void reset();
+    // Para medir: vacía el KV, lee `ids` de uno en uno y devuelve el argmax tras cada
+    // token (el de i predice el i+1). Va por el mismo camino que el decode, con la
+    // colocación y la caché de expertos de la carga.
+    std::vector<int32_t> argmax_each(const std::vector<int32_t>& ids);
 
     // Añade `messages` al KV y genera. Devuelve false y llena `error_code` /
     // `error` si el turno no pudo ejecutarse.

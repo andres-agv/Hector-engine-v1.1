@@ -426,11 +426,8 @@ add_executable(hnf_refine tools/hnf/hnf_refine.cu
     tools/hnf/refine/json.cpp tools/hnf/refine/ficheros.cpp tools/hnf/refine/capa.cu
     tools/hnf/refine/importancia.cu tools/hnf/refine/gptq_capa.cu)
 target_link_libraries(hnf_refine PRIVATE helios-gptq)
-# qwen35_refine usa pread/fsync de POSIX y aún no está portado a Windows.
-if(NOT WIN32)
-    add_executable(qwen35_refine tools/hnf/qwen35_refine.cu)
-    target_link_libraries(qwen35_refine PRIVATE helios-gptq)
-endif()
+add_executable(qwen35_refine tools/hnf/qwen35_refine.cu)
+target_link_libraries(qwen35_refine PRIVATE helios-gptq)
 
 add_executable(test_gemma4_split tests/test_gemma4_split.cu)
 target_link_libraries(test_gemma4_split PRIVATE helios-engine)
@@ -815,6 +812,7 @@ foreach(bench
         tools/bench/gemv_batched_prototype.cu
         tools/quant_bench/argmax_all_positions.cu
         tools/quant_bench/argmax_all_positions_gemma4.cu
+        tools/quant_bench/argmax_sesion.cpp
         tools/quant_bench/audit_matmul_dtypes.cu
         tools/quant_bench/dump_hidden_gemma4.cu
         tools/quant_bench/logprob_secuencias.cu

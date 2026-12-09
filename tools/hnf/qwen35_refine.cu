@@ -1,4 +1,6 @@
-// Refina con GPTQ las matrices HQ44 de la MLP de un HNF de la familia Qwen3.5.
+// Refina con GPTQ las matrices HQ44 de la MLP de un HNF de la familia Qwen3.5, o del Qwen4 MoE
+// (hyper-connections y PLE: entre capas pasan las corrientes `hc` y la capa de la PLE recibe los
+// ids del documento).
 //
 // uso: qwen35_refine entrada.hnf salida.hnf --model checkpoint/ --calibration textos/
 //                    [--tokens 8192] [--damp 1] [--layers N]
@@ -22,7 +24,8 @@
 //   mlp.down           con las activaciones silu(gate)·up de su propio gate/up refinado.
 //   moe.experts.*      cada experto con los tokens que el enrutador le manda.
 //
-// Lo que no esté en HQ44 se deja como está, y la atención y la capa lineal no se tocan.
+// Lo que no esté en HQ44 se deja como está, y la atención y la capa lineal no se tocan. Si
+// el down de los expertos de una capa va en otro formato (HQ52), se refina solo su gate_up.
 // Después vuelve a pasar los textos con los pesos nuevos para dar la entrada a la capa
 // siguiente.
 //
@@ -59,8 +62,19 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
-#include <unistd.h>
 #include <vector>
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <io.h>
+#else
+#include <unistd.h>
+#endif
 
 using namespace helios;
 namespace fs = std::filesystem;
@@ -86,10 +100,38 @@ std::string read_text(const fs::path& path) {
     out << f.rdbuf();
     return out.str();
 }
+// Lectura y escritura en un offset (pread/pwrite). En Windows, ReadFile/WriteFile con
+// OVERLAPPED, como en refine/ficheros.cpp: no mueven el puntero del fichero.
+#ifdef _WIN32
+long long positional_io(int fd, void* buffer, size_t bytes, uint64_t offset, bool writing) {
+    const HANDLE handle = reinterpret_cast<HANDLE>(_get_osfhandle(fd));
+    if (handle == INVALID_HANDLE_VALUE) return -1;
+    OVERLAPPED at{};
+    at.Offset = DWORD(offset & 0xFFFFFFFFu);
+    at.OffsetHigh = DWORD(offset >> 32);
+    const DWORD chunk = DWORD(bytes < (size_t(1) << 30) ? bytes : (size_t(1) << 30));
+    DWORD done = 0;
+    const BOOL ok = writing ? WriteFile(handle, buffer, chunk, &done, &at) : ReadFile(handle, buffer, chunk, &done, &at);
+    return ok ? static_cast<long long>(done) : -1;
+}
+long long fd_pread(int fd, void* out, size_t bytes, uint64_t offset) { return positional_io(fd, out, bytes, offset, false); }
+long long fd_pwrite(int fd, const void* data, size_t bytes, uint64_t offset) {
+    return positional_io(fd, const_cast<void*>(data), bytes, offset, true);
+}
+int fd_open(const fs::path& path, bool writable) { return ::_wopen(path.c_str(), (writable ? _O_RDWR : _O_RDONLY) | _O_BINARY); }
+void fd_close(int fd) { ::_close(fd); }
+int fd_sync(int fd) { return ::_commit(fd); }
+#else
+long long fd_pread(int fd, void* out, size_t bytes, uint64_t offset) { return ::pread(fd, out, bytes, off_t(offset)); }
+long long fd_pwrite(int fd, const void* data, size_t bytes, uint64_t offset) { return ::pwrite(fd, data, bytes, off_t(offset)); }
+int fd_open(const fs::path& path, bool writable) { return ::open(path.c_str(), writable ? O_RDWR : O_RDONLY); }
+void fd_close(int fd) { ::close(fd); }
+int fd_sync(int fd) { return ::fsync(fd); }
+#endif
 void pread_all(int fd, void* out, size_t bytes, uint64_t offset) {
     char* at = static_cast<char*>(out);
     while (bytes) {
-        const ssize_t n = ::pread(fd, at, bytes, off_t(offset));
+        const long long n = fd_pread(fd, at, bytes, offset);
         if (n <= 0) throw std::runtime_error("lectura corta");
         at += n; bytes -= size_t(n); offset += uint64_t(n);
     }
@@ -97,7 +139,7 @@ void pread_all(int fd, void* out, size_t bytes, uint64_t offset) {
 void pwrite_all(int fd, const void* data, size_t bytes, uint64_t offset) {
     const char* at = static_cast<const char*>(data);
     while (bytes) {
-        const ssize_t n = ::pwrite(fd, at, bytes, off_t(offset));
+        const long long n = fd_pwrite(fd, at, bytes, offset);
         if (n <= 0) throw std::runtime_error("escritura corta");
         at += n; bytes -= size_t(n); offset += uint64_t(n);
     }
@@ -140,10 +182,10 @@ public:
             const size_t width = dtype == "F32" ? 4 : 2;
             if (dtype != "F32" && dtype != "F16" && dtype != "BF16") throw std::runtime_error(name + ": dtype " + dtype);
             std::vector<uint8_t> raw(count * width);
-            const int fd = ::open(shard.path.c_str(), O_RDONLY);
+            const int fd = fd_open(shard.path, false);
             if (fd < 0) throw std::runtime_error("no abro " + shard.path.string());
             pread_all(fd, raw.data(), raw.size(), shard.base + begin + first * width);
-            ::close(fd);
+            fd_close(fd);
             std::vector<double> out(count);
             for (size_t i = 0; i < count; ++i) {
                 if (dtype == "F32") { float v; std::memcpy(&v, raw.data() + 4 * i, 4); out[i] = v; }
@@ -194,11 +236,13 @@ ArchDescriptor probe_architecture(const std::string& path, std::string& layer_ty
     layer_types = loader.config().get<std::string>("layer_types", "");
     if (layer_types.find('l') == std::string::npos) throw std::runtime_error("no es un HNF de la familia Qwen3.5");
     const int attention = int(layer_types.find('a'));
+    // El Qwen4 mira además la capa de la PLE (la forma de su tabla, que va mapeada del fichero).
+    const int ple = int(loader.config().get<int64_t>("ple_layer", -1));
     loader.set_tensor_filter([=](const TensorEntry& tensor) {
         if (tensor.block != "text_model") return false;
         const int layer = layer_of(tensor.name);
         if (layer < 0) return tensor.shape.size() < 2;
-        return layer == 0 || layer == attention || tensor.shape.size() < 2;
+        return layer == 0 || layer == attention || layer == ple || tensor.shape.size() < 2;
     });
     if (!loader.load_block(BLOCK_TEXT_MODEL, engine)) throw std::runtime_error(loader.last_error());
     ArchDescriptor arch = GraphBuilder().detect_architecture(engine, "text", loader.config());
@@ -226,8 +270,10 @@ struct LayerDevice {
         if (!loader.load_block(BLOCK_TEXT_MODEL, engine)) throw std::runtime_error(loader.last_error());
         const ModelConfig& config = loader.config();
         builder.allocate_scratch(engine, config, arch, 1, MAX_DOC);
-        engine.tensors().allocate_and_register("ids", {1, 1}, dtype::INT32());
+        // El embedding va token a token; la PLE del Qwen4 lee los ids del documento entero.
+        engine.tensors().allocate_and_register("ids", {1, input ? 1u : MAX_DOC}, dtype::INT32());
         if (input) return;
+        builder.build_embedding_only(arch, "ids");      // solo para que la PLE sepa dónde están los ids
         const auto zeroed = [&](const std::string& name, std::vector<uint32_t> shape, DTypeID type) {
             engine.tensors().allocate_and_register(name, shape, type);
             state.push_back(engine.tensors().get(name));
@@ -236,6 +282,11 @@ struct LayerDevice {
             zeroed(GraphBuilder::linear_state_name(STATE_PREFIX, layer),
                    {arch.lin_value_heads, arch.lin_key_dim, arch.lin_value_dim}, dtype::FP32());
             zeroed(GraphBuilder::linear_conv_name(STATE_PREFIX, layer), {arch.lin_channels(), arch.lin_kernel - 1}, dtype::FP32());
+            if (arch.has_ple() && int32_t(layer) == arch.ple_layer) {
+                // Como linear_state.hpp: a cero al empezar cada documento, igual que en una sesión.
+                zeroed(GraphBuilder::ple_conv_name(STATE_PREFIX, layer), {arch.hc_count * arch.hc_width, arch.ple_conv_len()}, dtype::FP32());
+                zeroed(GraphBuilder::ple_history_name(STATE_PREFIX, layer), {arch.ple_ngram - 1}, dtype::FP32());
+            }
         } else {
             const std::string base = std::string(STATE_PREFIX) + ".layer" + std::to_string(layer);
             zeroed(base + ".k", {1, MAX_DOC, config.num_key_value_heads(), config.head_dim()}, dtype::FP16());
@@ -422,7 +473,7 @@ int main(int argc, char** argv) try {
             }
     }
 
-    const int fd = usage_only ? -1 : ::open(output_path.c_str(), O_RDWR);
+    const int fd = usage_only ? -1 : fd_open(output_path, true);
     if (!usage_only && fd < 0) throw std::runtime_error("no abro " + output_path.string());
     std::ofstream log(usage_only ? fs::path("/dev/null") : work_dir / "refine.log", std::ios::app);
     // Uso de expertos: elecciones de cada experto por capa.
@@ -436,25 +487,34 @@ int main(int argc, char** argv) try {
         LayerDevice device(input_path.string(), layer, false, arch);
         Engine& engine = device.engine;
         const KVCacheParams cache{STATE_PREFIX, 0, MAX_DOC};
+        // Lo que pasa de una capa a la siguiente. Con hyper-connections son las hc_count
+        // corrientes (`hc`); la capa 0 las crea a partir del embedding, que entra en `hidden`.
+        const bool streams = arch.has_hc();
+        const size_t in_width = streams && layer > 0 ? size_t(arch.hc_count) * H : H;
+        const size_t out_width = streams ? size_t(arch.hc_count) * H : H;
+        const char* const in_name = streams && layer > 0 ? "_s.hc" : "_s.hidden";
+        const char* const out_name = streams ? "_s.hc" : "_s.hidden";
 
         // Pasa los documentos por la capa. Con `capture`, guarda la entrada de la MLP y, en
         // un MoE, a qué expertos manda el enrutador cada token.
         std::vector<half> mlp_input;
         std::vector<int32_t> routes;
         const auto run_layer = [&](bool capture, std::vector<half>& out) {
-            out.resize(T * H);
+            out.resize(T * out_width);
             if (capture) { mlp_input.resize(T * H); if (E) routes.resize(T * K); }
             size_t row = 0;
             for (const auto& document : calibration.documents) {
                 const uint32_t n = uint32_t(document.size());
                 for (TensorInfo* t : device.state) check(cudaMemset(t->ptr, 0, t->size_bytes), "estado a cero");
                 device.set_rows(n);
-                check(cudaMemcpy(engine.tensors().at("_s.hidden").ptr, hidden.data() + row * H, size_t(n) * H * 2, cudaMemcpyHostToDevice), "subir estados");
+                check(cudaMemcpy(engine.tensors().at(in_name).ptr, hidden.data() + row * in_width, size_t(n) * in_width * 2, cudaMemcpyHostToDevice), "subir estados");
+                if (arch.has_ple())
+                    check(cudaMemcpy(engine.tensors().at("ids").ptr, document.data(), size_t(n) * 4, cudaMemcpyHostToDevice), "subir ids");
                 engine.update_device_cache_pos(0, n);
                 CommandBuffer commands = device.builder.build_layer_only(config, arch, layer, 1, n, cache);
                 engine.execute(commands);
                 engine.sync();
-                check(cudaMemcpy(out.data() + row * H, engine.tensors().at("_s.hidden").ptr, size_t(n) * H * 2, cudaMemcpyDeviceToHost), "bajar estados");
+                check(cudaMemcpy(out.data() + row * out_width, engine.tensors().at(out_name).ptr, size_t(n) * out_width * 2, cudaMemcpyDeviceToHost), "bajar estados");
                 if (capture) {
                     check(cudaMemcpy(mlp_input.data() + row * H, engine.tensors().at("_s.normed").ptr, size_t(n) * H * 2, cudaMemcpyDeviceToHost), "bajar entrada de la MLP");
                     if (E) check(cudaMemcpy(routes.data() + row * K, engine.tensors().at("_s.moe_indices").ptr, size_t(n) * K * 4, cudaMemcpyDeviceToHost), "bajar enrutado");
@@ -598,7 +658,8 @@ int main(int argc, char** argv) try {
         }
         // Los expertos, cada uno con sus tokens.
         uint32_t idle = 0;
-        if (expert_gate_up.rows && expert_down.rows) {
+        // Con el down en otro formato (HQ52 en algunas capas) se refina solo gate_up.
+        if (expert_gate_up.rows) {
             std::vector<std::vector<uint32_t>> rows_of(E);
             for (size_t t = 0; t < T; ++t)
                 for (uint32_t k = 0; k < K; ++k) {
@@ -606,7 +667,8 @@ int main(int argc, char** argv) try {
                     if (e < 0 || uint32_t(e) >= E) throw std::runtime_error("enrutado fuera de rango");
                     rows_of[size_t(e)].push_back(uint32_t(t));
                 }
-            std::vector<uint8_t> gate_up_bytes = load_bytes(expert_gate_up), down_bytes = load_bytes(expert_down);
+            std::vector<uint8_t> gate_up_bytes = load_bytes(expert_gate_up);
+            std::vector<uint8_t> down_bytes = expert_down.rows ? load_bytes(expert_down) : std::vector<uint8_t>();
             for (uint32_t e = 0; e < E; ++e) {
                 const size_t n = rows_of[e].size();
                 if (n == 0) { ++idle; continue; }
@@ -615,7 +677,9 @@ int main(int argc, char** argv) try {
                 upload_rows(xe);
                 hessian(blas, d_x, n, int(H), d_h);
                 std::vector<double> wq;
-                refine(expert_gate_up, e, gate_up_bytes.data() + e * expert_gate_up.stride(), &wq);
+                refine(expert_gate_up, e, gate_up_bytes.data() + e * expert_gate_up.stride(), expert_down.rows ? &wq : nullptr);
+                ++refined_here;
+                if (!expert_down.rows) continue;
                 const std::vector<double> g = project(wq, n, 2 * EI, H);
                 std::vector<double> act(n * EI);
                 for (size_t r = 0; r < n; ++r)
@@ -623,14 +687,14 @@ int main(int argc, char** argv) try {
                 check(cudaMemcpy(d_act, act.data(), act.size() * 8, cudaMemcpyHostToDevice), "subir activaciones");
                 hessian(blas, d_act, n, int(EI), d_h);
                 refine(expert_down, e, down_bytes.data() + e * expert_down.stride(), nullptr);
-                refined_here += 2;
+                ++refined_here;
             }
             store_bytes(expert_gate_up, gate_up_bytes);
-            store_bytes(expert_down, down_bytes);
+            if (expert_down.rows) store_bytes(expert_down, down_bytes);
         }
         cudaFree(d_x); cudaFree(d_act); cudaFree(d_h); cudaFree(d_w); cudaFree(d_wq);
         cudaFree(d_a); cudaFree(d_m); cudaFree(d_codes);
-        if (::fsync(fd) != 0) throw std::runtime_error("fsync falló");
+        if (fd_sync(fd) != 0) throw std::runtime_error("fsync falló");
 
         // La capa vuelve a pasar con los pesos nuevos: es la entrada de la siguiente.
         if (refined_here) run_layer(false, next);
@@ -664,7 +728,7 @@ int main(int argc, char** argv) try {
         }
         return 0;
     }
-    ::close(fd);
+    fd_close(fd);
     {
         char print[17];
         std::snprintf(print, sizeof(print), "%016llx", static_cast<unsigned long long>(fingerprint(calibration)));

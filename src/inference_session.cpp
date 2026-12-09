@@ -44,6 +44,22 @@ void InferenceSession::reset() {
     impl_->sampler.clear_context();
 }
 
+std::vector<int32_t> InferenceSession::argmax_each(const std::vector<int32_t>& ids) {
+    std::lock_guard<std::timed_mutex> lock(impl_->M.en_uso);
+    auto& s = *impl_;
+    s.invalidate_graphs();
+    s.decode_cb_built = false;
+    s.graph_unavailable = false;
+    s.clear();
+    s.sampler.clear_context();
+    s.sample_config = SamplingConfig::greedy();
+    std::vector<int32_t> out;
+    out.reserve(ids.size());
+    for (int32_t t : ids) out.push_back(s.forward_one(t, s.M.engine_config.stream));
+    s.sync_all();
+    return out;
+}
+
 bool InferenceSession::borrows_rings() const {
     return impl_->is_gemma4 && impl_->gemma_kv_cache.borrows_rings();
 }
