@@ -76,6 +76,12 @@ bool moe_fetch_registered(const int32_t* slot_map);
 bool moe_fetch_any();
 // Llama al enganche del mapa, si lo hay; false si no hay.
 bool moe_fetch(const int32_t* slot_map, const int32_t* host_indices, size_t count);
+// Subidas en segundo plano (expert_cache.hpp, set_async_uploads): antes de calcular los expertos de
+// una capa en decode, quien lleva la caché pone en la cola de `stream` lo que falte para que el mapa
+// esté al día (esperar a las subidas de esa capa y copiar su mapa nuevo). No para el stream, pero
+// tampoco se puede capturar en un CUDA Graph.
+using MoeReadyHook = void (*)(void* owner, const int32_t* slot_map, cudaStream_t stream);
+void set_moe_ready_hook(const int32_t* slot_map, MoeReadyHook hook, void* owner);   // hook nullptr: lo quita
 // Un solo token sin pasar por la CPU, capturable en un CUDA Graph: lee `indices` y
 // `weights` al ejecutarse, así que pueden cambiar entre repeticiones del grafo.
 void launch_moe_experts_decode(const half* input, const int32_t* indices, const float* weights,

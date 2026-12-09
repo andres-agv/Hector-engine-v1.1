@@ -47,7 +47,10 @@ ctest --test-dir build --output-on-failure -j 1
   (2026-12-06), antes de esas dos y de `FileSizeTest`. En Linux el 2026-12-08 (rama
   `formato-hq31-g16`, con `QImage2512PipelineTest` y `HQ31G16Test`): 65 pruebas; con solo
   Qwen-Image-2512 configurado, 48 pasan y 17 se saltan, y con hex-image y FLUX.2 pasan también
-  `QImage21PipelineTest`, `Flux2PipelineTest` y `RuntimeImageTest`.
+  `QImage21PipelineTest`, `Flux2PipelineTest` y `RuntimeImageTest`. En Linux el 2026-12-09 (rama `inkling2`, con
+  `Inkling2CacheTest` sobre el sintético): 66 pruebas, 51 pasan, 9 se saltan y 6 fallan, las seis por el
+  modelo y no por el código: cinco cargan el Gemma E2B de este equipo, convertido el 2026-12-06 sin las
+  marcas `chat_*` que Gemma exige desde el 2026-12-07, y `Gemma4TokenizerModelTest` espera el E4B.
 - `FlashDecodeDefaultTest` vigila que el decode use flash desde el primer token
   (`flash_decode_min_seq` ≤ 64). El kernel se elige al empezar cada turno: con el
   umbral antiguo (1024) las conversaciones cortas se quedaban con la referencia y
@@ -548,17 +551,72 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
 - **Inkling 2 Mini, en curso** (empezado el 2026-12-09, rama `inkling2`): el checkpoint está en
   `Nuevo vol/Inkling-2-Mini` (nombres originales `model.llm.*`; expertos en NVFP4 y MXFP8). Los modelos
   tienen que funcionar en todas las series RTX, así que los expertos se descuantizan y van a HQ44 (el
-  NVFP4 nativo solo lo calcula Blackwell). Conversor: `src/inkling2.rs`. Motor: clase propia
-  `Inkling2Model` (`src/inkling2_model.*`, `kernels/inkling2.cu`, ops `ink_*`), con el residuo en FP32;
-  el MoE usa los kernels de siempre con `MoeActivation::inkling` (SwiGLU con softcaps). Comprobado con el
-  sintético de `tools/inkling2/` (`inkling2_dump`): la primera pasada del bucle va al 0,1-0,7 % por capa
-  y el resto crece como la propia referencia con un 0,1 % de ruido (el sintético es caótico). Con
-  top-4 los empates del enrutador cambian algún experto: para comparar sin eso, `--top-k 16`. Falta el
-  real (caché de expertos en 12 GB, referencia por capas), atención flash, caché local en anillo,
-  sesiones, runtime, visión y MTP. Su tokenizer trocea con la regex de tipo o200k (números de 1 a 3
-  cifras, marcas dentro de la palabra, sin NFC): `pretokenize_o200k`, elegido por `pre_tokenizer_type` 2
-  del HTF, que el conversor pone al ver esa regex. `INK_TOKENS` de `inkling2_dump` lo compara con
-  transformers (`tools/inkling2/inkling2_tokens.py`): 21 de 21. Plan en `informes/PLAN_INKLING2_MINI_2026-12-09.md` (no se publica).
+  NVFP4 nativo solo lo calcula Blackwell).
+  - Conversor: `src/inkling2.rs`. Motor: clase propia `Inkling2Model` (`src/inkling2_model.*`,
+    `kernels/inkling2.cu`, ops `ink_*`), con el residuo en FP32; el MoE usa los kernels de siempre con
+    `MoeActivation::inkling` (SwiGLU con softcaps).
+  - Sintético (`tools/inkling2/`, `inkling2_dump`): la primera pasada del bucle va al 0,1-0,7 % por capa y
+    el resto crece como la propia referencia con un 0,1 % de ruido (el sintético es caótico). Con top-4
+    los empates del enrutador cambian algún experto: para comparar sin eso, `--top-k 16`.
+  - Real (`Nuevo vol/hnf/inkling-2-mini-hq8-e44.v10.hnf`, `todo=hq8,experts=hq44`, 16,8 GB) contra
+    `inkling2_ref_grande.py` (CPU, 18 GB de RAM): 4-12 % por capa, 6,7 % en los logits y los 8 tokens
+    iguales.
+  - Fidelidad (2026-12-09) con el texto forzado: `inkling2_ref_grande.py --todos` da los logits de cada
+    puesto e `INK_TODOS=1` de `inkling2_dump` los compara (KL de la referencia al motor, el más probable,
+    los cinco primeros). 735 tokens de prosa en inglés, en español y código, puestos 16-734:
+
+    | Qué se compara | KL media | El más probable igual | De los 5 primeros |
+    |---|---|---|---|
+    | Motor (HQ8 + expertos HQ44) frente a la referencia | 0,0067 | 96,7 % | 4,67 |
+    | Motor con lo denso en FP16 frente a la referencia | 0,0076 | 96,2 % | 4,67 |
+    | Referencia con los expertos del HNF en HQ44 (`--expertos-hnf`) frente a la normal | 0,0078 | 95,8 % | 4,66 |
+    | Motor frente a esa referencia en HQ44 (solo las cuentas del motor) | 0,0033 | 97,1 % | 4,81 |
+
+    - Casi todo el error viene de recuantizar a HQ44 los expertos, que ya venían en NVFP4: cada experto
+      se aparta un 5,9 % de su original (todas las capas, gate_up y down). Lo denso en HQ8 no se nota.
+    - Las cuentas del motor (activaciones en FP16, amplificadas por las tres pasadas) ponen menos.
+    - El decode coincide con la pasada forzada del motor (0,1-0,9 % en los logits) y la referencia con
+      caché con la suya (0,0000): los pasos del decode que se apartaban un 27 % y un 52 % lo hacen igual
+      en la pasada forzada, con KL de 0,035 y 0,0004. El error relativo de los logits engaña aquí (lo
+      pone la cola de 200.000 tokens): para la fidelidad, la KL y los primeros.
+    - Mejora posible: guardar los expertos tal cual en NVFP4 (códigos E2M1, escala E4M3 por 16 y factor
+      por experto, también 4,5 bits) y descomprimirlos en el kernel, sin los tensor cores FP4: valdría en
+      todas las series RTX y quitaría ese 5,9 %.
+  - Tokenizer: trocea con la regex de tipo o200k (números de 1 a 3 cifras, marcas dentro de la palabra,
+    sin NFC), `pretokenize_o200k`, elegido por `pre_tokenizer_type` 2 del HTF, que el conversor pone al
+    ver esa regex. `INK_TOKENS` de `inkling2_dump` lo compara con transformers
+    (`tools/inkling2/inkling2_tokens.py`): 21 de 21.
+  - Velocidad (2026-12-09, 4070 Ti, `INK_DECODE=128` tras el prompt de la referencia). Ojo: ese texto
+    entra en bucle, lo que favorece a la caché; falta medir con texto real.
+
+    | Paso | 64 huecos | 80 huecos |
+    |---|---|---|
+    | Antes (los 12 tok/s eran la caché fría de 7 tokens) | 26,2 | — |
+    | Registro por pasada | 28,5 | 38,8 |
+    | `route` con el warp entero, `block_res` en una reducción | 29,7 | — |
+    | Subidas en segundo plano | 34,6 | 46,7 |
+
+    - Las tres pasadas del bucle compartían el registro de la caché de expertos: cada una pisaba lo de
+      la anterior y los fallos de las dos primeras no se subían nunca. Ahora `ExpertCache` tiene
+      `visits` (un registro por pasada, `record_name`).
+    - `set_async_uploads` (`src/expert_cache_async.cpp`): con la copia completa, las subidas salen por
+      otro stream durante el token siguiente y el mapa de cada capa se pone al día en la cola de la GPU
+      antes de calcularla (`kernels::set_moe_ready_hook`). No se puede capturar en un CUDA Graph.
+    - Todo da los mismos logits bit a bit; lo vigila `Inkling2CacheTest` (`HELIOS_TEST_INKLING2_HNF`,
+      vale el sintético): síncrono, en segundo plano y sin caché.
+    - Quedan, con 80 huecos (20 ms por token): expertos 7,5 ms (la mitad, los que fallan y se leen por un
+      PCIe x8 de 13 GB/s), densos en HQ8 4,4 ms (cerca del ancho de banda) y el host. Lanzar los 2.149
+      comandos de un token cuesta 10,8 ms de CPU (5 µs cada uno) y la tarjeta espera en los tramos de
+      kernels pequeños: hace falta el decode en CUDA Graph, que pide la posición en la tarjeta y una
+      espera capturable a las subidas.
+    - `block_res` con 1.024 hilos ganaba 0,7 tok/s y cambiaba el orden de las sumas: descartado.
+    - Darles más huecos a las capas del bucle tampoco compensa: sus fallos son 0,8-2,3 por token frente
+      a 0,3-1,4 en las demás.
+  - Falta: decode en CUDA Graph, caché local en anillo (las 40 capas efectivas locales guardan todo el
+    contexto: más VRAM para huecos con contextos largos), elegir los huecos según la VRAM, atención
+    flash, sesiones, runtime, visión y MTP.
+
+  Plan en `informes/PLAN_INKLING2_MINI_2026-12-09.md` (no se publica).
 
 ## Limpieza pendiente, por orden
 

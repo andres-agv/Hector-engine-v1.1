@@ -12,8 +12,9 @@
 
 namespace helios {
 
-ExpertCache::ExpertCache(Engine& engine, const ArchDescriptor& arch, uint32_t slots, const HnfLoader* loader)
-    : engine_(engine), loader_(loader) {
+ExpertCache::ExpertCache(Engine& engine, const ArchDescriptor& arch, uint32_t slots, const HnfLoader* loader,
+                         uint32_t visits)
+    : engine_(engine), loader_(loader), visits_(std::max(visits, 1u)) {
     const uint32_t E = arch.moe_experts;
     K_ = arch.moe_top_k;
     E_ = E;
@@ -171,12 +172,15 @@ void ExpertCache::build_layers(const ArchDescriptor& arch, const std::vector<uin
     if (layers_.empty()) return;
     // Mapas y registros de todas las capas, seguidos: se leen y escriben de una vez.
     check(cudaMalloc(&maps_, layers_.size() * E * sizeof(int32_t)), "reservar los mapas de la caché");
-    check(cudaMalloc(&records_, layers_.size() * K_ * sizeof(int32_t)), "reservar los registros de la caché");
-    check(cudaMemset(records_, 0xFF, layers_.size() * K_ * sizeof(int32_t)), "limpiar los registros");
-    host_records_.resize(layers_.size() * K_);
+    // Un registro por pasada; una pasada que no corre deja el suyo a -1 (nada que apuntar).
+    const size_t record_count = layers_.size() * visits_ * K_;
+    check(cudaMalloc(&records_, record_count * sizeof(int32_t)), "reservar los registros de la caché");
+    check(cudaMemset(records_, 0xFF, record_count * sizeof(int32_t)), "limpiar los registros");
+    host_records_.resize(record_count);
     for (size_t i = 0; i < layers_.size(); ++i) {
         view(GraphBuilder::expert_cache_name(arch, layers_[i].index, "map"), maps_ + i * E, E);
-        view(GraphBuilder::expert_cache_name(arch, layers_[i].index, "record"), records_ + i * K_, K_);
+        for (uint32_t v = 0; v < visits_; ++v)
+            view(GraphBuilder::expert_cache_name(arch, layers_[i].index, record_name(v)), records_ + (i * visits_ + v) * K_, K_);
         push_map(i);
         if (mapeo_ || reserve_before_) kernels::set_moe_fetch_hook(maps_ + i * E, &ExpertCache::fetch_hook, this);
     }
@@ -184,6 +188,7 @@ void ExpertCache::build_layers(const ArchDescriptor& arch, const std::vector<uin
 
 void ExpertCache::release() {
     engine_.activate();
+    stop_async();
     if (maps_) {
         for (size_t i = 0; i < layers_.size(); ++i) kernels::set_moe_fetch_hook(maps_ + i * E_, nullptr, nullptr);
     }

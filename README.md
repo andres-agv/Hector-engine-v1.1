@@ -35,8 +35,10 @@ safetensors; los convierte [Hector-convert-v10](https://github.com/andres-agv/He
   suma un sesgo por distancia y un sumidero por token, q/k/v pasan por convoluciones cortas con estado,
   el residuo es una atención sobre estados de bloque y las capas 6-17 se recorren tres veces con
   mensajes entre pasadas. Va por su propia clase (`src/inkling2_model.*`, `kernels/inkling2.cu`), no
-  por el GraphBuilder. Comprobado con un modelo sintético pequeño contra transformers en prefill y
-  decode (`tools/inkling2/`); el modelo real aún no.
+  por el GraphBuilder. Comprobado contra transformers con un modelo sintético pequeño y con el real
+  (expertos en HQ44, 16,8 GB): los mismos tokens a temperatura 0. En una 4070 Ti, con 80 de sus 128
+  expertos por capa en VRAM y el resto en RAM, el decode va a unos 47 tok/s (`inkling2_dump`). Aún no
+  está en las sesiones ni en `helios_runtime`.
 - **Qwen4 MoE, en curso.** Están las hyper-connections, la PLE de n-gramas y la
   puerta sigmoide de la DeltaNet (`src/graph_qwen4.cpp`, `kernels/hyper_conn.cu`),
   comprobadas capa a capa contra transformers en un modelo sintético pequeño y en
@@ -213,6 +215,7 @@ está, CTest las lista como no ejecutadas en vez de darlas por buenas:
 | `HELIOS_TEST_FLUX2_HNF` | FLUX.2 [klein] (HQ8 o HQ44) | `Flux2PipelineTest` |
 | `HELIOS_TEST_QIMAGE21_HNF` | Qwen-Image-2.1 en HQ44 (en HQ8, la edición a 1024² no cabe en 12 GB) | `QImage21PipelineTest`, `RuntimeImageTest` (este con Python 3) |
 | `HELIOS_TEST_QIMAGE2512_HNF` | Qwen-Image-2512 con Lightning (`hq31_g16`) | `QImage2512PipelineTest` |
+| `HELIOS_TEST_INKLING2_HNF` | Inkling 2 (vale el sintético de `tools/inkling2/`) | `Inkling2CacheTest` |
 | `HELIOS_26B_VISION_HNF`, `HELIOS_26B_VISION_ORACLE` | 26B con visión y su oráculo FP32 | `Gemma4VisionRunner26BTest` |
 
 ```bash
@@ -339,6 +342,13 @@ Python; su lanzador está en `hexos-core/runtime/run-helios-native`.
   fuerza un modo (y sigue negándose si no cabe). La copia completa nunca llega a
   existir en modo reserva, así que no hay un momento en que se junten las dos.
 
+  Con la copia completa, un modelo que no va en CUDA Graph puede pedir que los
+  expertos que faltaron suban en segundo plano mientras se calcula el token
+  siguiente (`ExpertCache::set_async_uploads`): el mapa de cada capa se pone al
+  día justo antes de que esa capa calcule. Hoy lo usa Inkling 2, que además
+  recorre varias capas tres veces por token y apunta lo elegido en un registro por
+  pasada. Con 64 de 128 expertos en VRAM pasa de 30 a 35 tok/s.
+
   Medido el 2026-12-04 en Linux con una RTX 4070 Ti de 12 GB y 30 GB de RAM (dos
   turnos de 256 tokens, el texto generado es idéntico en los tres modos):
 
@@ -436,8 +446,13 @@ rutas mantienen cada operación fusionada.
   - `tools/qwen4/`: el Qwen4 sintético y su referencia, con transformers.
   - `tools/inkling2/`: el Inkling 2 sintético (con los expertos en NVFP4/MXFP8 como el real), su
     referencia con transformers (`--piezas N` vuelca las piezas de una capa) e `inkling2_dump`, que
-    compara el motor con ella capa a capa y en decode. `inkling2_ref_grande.py` es la referencia del
-    modelo real (lo denso en FP32 y cada experto leído del checkpoint al elegirlo) e
+    compara el motor con ella capa a capa y en decode (`INK_HUECOS=N`, caché de expertos con N huecos;
+    `INK_DECODE=N`, N tokens más para medir la velocidad; `INK_SUBIDAS=sync`, subidas síncronas;
+    `INK_TODOS=1`, fidelidad con el texto forzado: KL, el más probable y los cinco primeros en cada puesto
+    contra `logits_todos` de la referencia).
+    `inkling2_ref_grande.py` es la referencia del
+    modelo real (lo denso en FP32 y cada experto leído del checkpoint al elegirlo; `--todos` vuelca los
+    logits de cada puesto y `--expertos-hnf` toma los expertos de un HNF para medir su cuantización) e
     `inkling2_tokens.py` escribe casos para comparar el tokenizer.
   - `tools/tokenizer/`: `unicode_categories.py` genera las tablas Unicode del troceo de tipo o200k.
   - `tools/flux2/`: referencia de FLUX.2 [klein] con diffusers y sus volcados,

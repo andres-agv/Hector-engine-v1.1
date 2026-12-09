@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Referencia del Inkling-2-Mini real con transformers, en la CPU y en FP32, para inkling2_dump.
 
-    inkling2_ref_grande.py <carpeta del checkpoint> <carpeta de volcados> [--prompt TEXTO] [--pasos N]
+    inkling2_ref_grande.py <carpeta del checkpoint> <carpeta de volcados> [--prompt TEXTO | --prompt-fichero F]
+                           [--pasos N] [--todos]
 
 Los 26B descuantizados no caben en la RAM (52 GB en BF16). Lo denso (1,9B) va en FP32 y los
 expertos se leen del checkpoint cuando un token los elige: cada uno se descuantiza de NVFP4 o
@@ -11,6 +12,14 @@ conversion_mapping.py.
 
 Vuelca lo mismo que inkling2_ref.py: `input_ids`, `embebido`, `capa{j}` (las 48 capas efectivas;
 la última ya con `final_input` y la norma), `logits`, `generados` y `logits_paso{i}`.
+
+Con --expertos-hnf, los expertos salen de un HNF (por ejemplo, en HQ44) en vez del checkpoint: la
+diferencia con la referencia normal es lo que pone su cuantización, sin las cuentas del motor.
+
+Con --todos, además `logits_todos` [puestos, vocabulario]: los logits de cada puesto de una sola pasada
+sin caché sobre el prompt y los generados menos el último (texto forzado). Su fila L-1+i es lo que el
+decode da en el paso i, así que separa el decode con caché de la pasada entera. Con --pasos 0 son los
+del prompt: para medir la fidelidad con un texto largo (inkling2_dump con INK_TODOS=1).
 """
 import argparse
 import json
@@ -102,6 +111,20 @@ class Expertos:
         return valores.reshape(peso.shape[0], -1)
 
 
+class ExpertosHnf:
+    """Los expertos de una capa tal como los tiene un HNF (HQ44…), para separar el error de su
+    cuantización del de las cuentas del motor (--expertos-hnf)."""
+
+    def __init__(self, hnf, capa):
+        self.hnf, self.base = hnf, f'text.layer{capa}.moe.experts.'
+
+    def uno(self, w, e):
+        valor = torch.from_numpy(self.hnf.tensor(self.base + ('gate_up' if w == 'w13' else 'down') + '.weight', expert=e))
+        if w == 'w13':   # el HNF guarda gate y luego up; aquí se esperan intercalados como en el checkpoint
+            valor = valor.view(2, -1, valor.shape[1]).transpose(0, 1).reshape(valor.shape)
+        return valor
+
+
 def expertos_bajo_demanda(modulo, fuente):
     """Sustituye el forward de Inkling2LoopExperts: lee de `fuente` solo los expertos elegidos."""
     def forward(hidden_states, top_k_index, top_k_weights):
@@ -125,8 +148,13 @@ def main():
     ap.add_argument('modelo', type=Path)
     ap.add_argument('volcados', type=Path)
     ap.add_argument('--prompt', default=PROMPT)
+    ap.add_argument('--prompt-fichero', type=Path, help='el prompt, de un fichero de texto')
     ap.add_argument('--pasos', type=int, default=8)
+    ap.add_argument('--todos', action='store_true', help='logits de todos los puestos con el texto forzado')
+    ap.add_argument('--expertos-hnf', type=Path, help='los expertos de este HNF en vez de los del checkpoint')
     args = ap.parse_args()
+    if args.prompt_fichero:
+        args.prompt = args.prompt_fichero.read_text()
     args.volcados.mkdir(parents=True, exist_ok=True)
 
     original = json.loads((args.modelo / 'config.json').read_text())
@@ -158,8 +186,13 @@ def main():
             modulo._parameters[hoja] = torch.nn.Parameter(valor, requires_grad=False)
         else:
             modulo._buffers[hoja] = valor
+    hnf = None
+    if args.expertos_hnf:
+        sys.path.insert(0, str(Path(__file__).parent.parent / 'gemma4'))
+        from hnf10 import Hnf10
+        hnf = Hnf10(str(args.expertos_hnf))
     for i, capa in enumerate(modelo.model.layers):
-        expertos_bajo_demanda(capa.mlp.experts, Expertos(fichero, i))
+        expertos_bajo_demanda(capa.mlp.experts, ExpertosHnf(hnf, i) if hnf else Expertos(fichero, i))
     print('denso cargado en FP32')
 
     tokenizer = AutoTokenizer.from_pretrained(args.modelo)
@@ -173,6 +206,11 @@ def main():
         guardar(args.volcados, f'capa{j - 1}', salida.hidden_states[j][0])
     guardar(args.volcados, 'logits', salida.logits[0, -1])
     print(f'prefill en {time.time() - inicio:.0f} s; argmax {salida.logits[0, -1].argmax().item()}')
+    if args.pasos == 0:
+        if args.todos:
+            guardar(args.volcados, 'generados', torch.zeros(0, dtype=torch.long))
+            guardar(args.volcados, 'logits_todos', salida.logits[0])
+        return
 
     generado = modelo.generate(input_ids=ids, max_new_tokens=args.pasos, do_sample=False, output_logits=True,
                                return_dict_in_generate=True)
@@ -181,6 +219,11 @@ def main():
     for i, l in enumerate(generado.logits):
         guardar(args.volcados, f'logits_paso{i}', l[0])
     print('generados:', nuevos.tolist(), repr(tokenizer.decode(nuevos)))
+    if args.todos:
+        inicio = time.time()
+        forzado = torch.cat([ids[0], nuevos[:-1]])[None]
+        guardar(args.volcados, 'logits_todos', modelo(input_ids=forzado, use_cache=False).logits[0])
+        print(f'texto forzado ({forzado.shape[1]} puestos) en {time.time() - inicio:.0f} s')
 
 
 if __name__ == '__main__':

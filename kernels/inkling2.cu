@@ -69,20 +69,54 @@ __global__ void rmsnorm_kernel(const In* __restrict__ x, const half* __restrict_
 }
 
 // Una fila por bloque: atención de una consulta sobre [estados..., actual], todos con RMSNorm sin
-// peso; la salida es la mezcla de los normalizados.
+// peso; la salida es la mezcla de los normalizados. Las sumas de cuadrados y los productos con la
+// consulta de todos los estados se reducen a la vez (el mismo árbol que block_sum, valor a valor).
 __global__ void block_res_kernel(InklingStates states, const float* __restrict__ current, const float* __restrict__ query,
                                  float* __restrict__ out, int width, float eps) {
-    __shared__ float shared[32];
-    __shared__ float inv[kInklingMaxStates + 1], logit[kInklingMaxStates + 1];
+    constexpr int kMax = kInklingMaxStates + 1;
+    __shared__ float partial[kThreads / 32][2 * kMax];
+    __shared__ float inv[kMax], logit[kMax];
     const size_t at = size_t(blockIdx.x) * width;
     const int n = states.count + 1;
-    for (int s = 0; s < n; ++s) {
-        const float* x = (s < states.count ? states.ptr[s] : current) + at;
-        float sq = 0.0f, dot = 0.0f;
-        for (int c = threadIdx.x; c < width; c += blockDim.x) { const float v = x[c]; sq += v * v; dot += v * query[c]; }
-        const float r = rsqrtf(block_sum(sq, shared) / width + eps);
-        const float d = block_sum(dot, shared);
-        if (threadIdx.x == 0) { inv[s] = r; logit[s] = d * r * rsqrtf(float(width)); }
+    const int warp = threadIdx.x / 32, lane = threadIdx.x % 32;
+    float sq[kMax], dot[kMax];
+#pragma unroll
+    for (int s = 0; s < kMax; ++s) { sq[s] = 0.0f; dot[s] = 0.0f; }
+    for (int c = threadIdx.x; c < width; c += blockDim.x) {
+        const float qc = query[c];
+#pragma unroll
+        for (int s = 0; s < kMax; ++s) {
+            if (s >= n) break;
+            const float v = (s < states.count ? states.ptr[s] : current)[at + c];
+            sq[s] += v * v;
+            dot[s] += v * qc;
+        }
+    }
+#pragma unroll
+    for (int s = 0; s < kMax; ++s) {
+        if (s >= n) break;
+        for (int o = 16; o > 0; o >>= 1) {
+            sq[s] += __shfl_xor_sync(0xffffffff, sq[s], o);
+            dot[s] += __shfl_xor_sync(0xffffffff, dot[s], o);
+        }
+        if (lane == 0) { partial[warp][2 * s] = sq[s]; partial[warp][2 * s + 1] = dot[s]; }
+    }
+    __syncthreads();
+    if (warp == 0) {
+        const int warps = (blockDim.x + 31) / 32;
+        for (int s = 0; s < n; ++s) {
+            float a = lane < warps ? partial[lane][2 * s] : 0.0f;
+            float d = lane < warps ? partial[lane][2 * s + 1] : 0.0f;
+            for (int o = 16; o > 0; o >>= 1) {
+                a += __shfl_xor_sync(0xffffffff, a, o);
+                d += __shfl_xor_sync(0xffffffff, d, o);
+            }
+            if (lane == 0) {
+                const float r = rsqrtf(a / width + eps);
+                inv[s] = r;
+                logit[s] = d * r * rsqrtf(float(width));
+            }
+        }
     }
     __syncthreads();
     float m = -INFINITY;
@@ -224,27 +258,45 @@ __global__ void gate_mix_kernel(const float* __restrict__ h, const float* __rest
 }
 
 // Enrutador: σ(logit) + sesgo elige los k; los pesos son las σ elegidas, normalizadas y por `scale`.
+// Un warp por fila: cada hilo calcula una vez las σ de sus expertos (e = hilo + 32·j) y cada una de
+// las k vueltas es un máximo del warp. Los empates van al índice más bajo.
 __global__ void route_kernel(const float* __restrict__ logits, const float* __restrict__ bias, int32_t* __restrict__ indices,
                              float* __restrict__ weights, int experts, int top_k, float scale) {
+    constexpr int kPerLane = 8;          // hasta 256 expertos
     const float* row = logits + size_t(blockIdx.x) * experts;
-    if (threadIdx.x != 0) return;
-    uint32_t taken[8] = {0};
+    const int lane = threadIdx.x;
+    float sig[kPerLane], score[kPerLane];
+#pragma unroll
+    for (int j = 0; j < kPerLane; ++j) {
+        const int e = lane + 32 * j;
+        sig[j] = e < experts ? 1.0f / (1.0f + expf(-row[e])) : 0.0f;
+        score[j] = e < experts ? sig[j] + bias[e] : -INFINITY;
+    }
     float sum = 0.0f;
     for (int k = 0; k < top_k; ++k) {
-        int best = -1;
         float best_score = -INFINITY;
-        for (int e = 0; e < experts; ++e) {
-            if (taken[e / 32] & (1u << (e % 32))) continue;
-            const float s = 1.0f / (1.0f + expf(-row[e])) + bias[e];
-            if (s > best_score) { best_score = s; best = e; }
+        int best = 0x7fffffff;
+#pragma unroll
+        for (int j = 0; j < kPerLane; ++j) {
+            if (score[j] > best_score) { best_score = score[j]; best = lane + 32 * j; }
         }
-        taken[best / 32] |= 1u << (best % 32);
-        const float w = 1.0f / (1.0f + expf(-row[best]));
-        indices[size_t(blockIdx.x) * top_k + k] = best;
-        weights[size_t(blockIdx.x) * top_k + k] = w;
+        for (int o = 16; o > 0; o >>= 1) {
+            const float other_score = __shfl_xor_sync(0xffffffff, best_score, o);
+            const int other = __shfl_xor_sync(0xffffffff, best, o);
+            if (other_score > best_score || (other_score == best_score && other < best)) { best_score = other_score; best = other; }
+        }
+        float w = 0.0f;
+#pragma unroll
+        for (int j = 0; j < kPerLane; ++j) {
+            if (lane + 32 * j == best) { w = sig[j]; score[j] = -INFINITY; }
+        }
+        w = __shfl_sync(0xffffffff, w, best % 32);
+        if (lane == 0) indices[size_t(blockIdx.x) * top_k + k] = best;
+        if (lane == k % 32) weights[size_t(blockIdx.x) * top_k + k] = w;
         sum += w;
     }
-    for (int k = 0; k < top_k; ++k) weights[size_t(blockIdx.x) * top_k + k] *= scale / (sum + 1e-20f);
+    __syncwarp();
+    for (int k = lane; k < top_k; k += 32) weights[size_t(blockIdx.x) * top_k + k] *= scale / (sum + 1e-20f);
 }
 
 template <typename B>

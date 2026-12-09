@@ -57,8 +57,8 @@
 // Hay una por motor: con el modelo repartido, cada tarjeta lleva la caché de sus capas.
 //
 // Implementación: expert_cache.cpp (montaje y registro), expert_cache_policy.cpp (qué
-// experto ocupa cada hueco: after_token, fetch) y expert_cache_io.cpp (lecturas del
-// fichero y consejos al sistema).
+// experto ocupa cada hueco: after_token, fetch), expert_cache_async.cpp (subidas en
+// segundo plano) y expert_cache_io.cpp (lecturas del fichero y consejos al sistema).
 #pragma once
 
 #include "engine.hpp"
@@ -83,7 +83,12 @@ public:
     // reserva. Con el motor activo. `loader` es el que cargó estos tensores: con él la
     // reserva se lee del fichero directamente, que por USB va cuatro veces más rápido que a
     // través del mapa.
-    ExpertCache(Engine& engine, const ArchDescriptor& arch, uint32_t slots, const HnfLoader* loader = nullptr);
+    //
+    // `visits`: cuántas veces pasa un token por cada capa. Inkling 2 recorre las capas de su bucle
+    // varias veces por token, cada pasada con sus propios expertos; cada una apunta lo que eligió
+    // en su registro (`record`, `record1`, `record2`…, record_name) y after_token los mira todos.
+    ExpertCache(Engine& engine, const ArchDescriptor& arch, uint32_t slots, const HnfLoader* loader = nullptr,
+                uint32_t visits = 1);
     ~ExpertCache();
 
     ExpertCache(const ExpertCache&) = delete;
@@ -94,6 +99,17 @@ public:
     uint64_t tokens() const { return tokens_; }
     // Bytes de RAM anclada de la reserva; 0 si se trabaja con la copia completa.
     size_t reserve_bytes() const { return reserve_bytes_; }
+
+    // El nombre del registro de la pasada `visit` por una capa (ver el constructor).
+    static std::string record_name(uint32_t visit) { return visit ? "record" + std::to_string(visit) : "record"; }
+
+    // Subidas en segundo plano (solo con la copia completa en RAM y fuera de CUDA Graph; ver
+    // expert_cache_async.cpp): after_token deja subiendo lo que faltó por un stream aparte mientras la
+    // tarjeta calcula el token siguiente, y el mapa de cada capa se pone al día en la cola de la GPU
+    // justo antes de que esa capa calcule (kernels::set_moe_ready_hook). Mientras tanto, el mapa de la
+    // tarjeta dice que el que sale y el que entra están en la RAM: es verdad y se puede leer. Devuelve
+    // false si el modo no lo permite (reserva o mapeo), y entonces todo sigue como antes.
+    bool set_async_uploads(bool on);
 
     // Tras un token de decode ya terminado, con el motor activo: apunta qué se usó y sube
     // lo que hubo que leer de la RAM.
@@ -132,7 +148,7 @@ private:
     uint32_t oldest(const Layer& layer) const;
 
     // Sin reserva: el que falta se copia encima del más antiguo, que sigue en la copia completa.
-    void replace(Layer& layer, int32_t expert);
+    void replace(Layer& layer, int32_t expert, bool copy = true);   // sin `copy`, solo cambia el estado
 
     // Con reserva: el que falta sube al hueco libre, el más antiguo baja al sitio de la
     // reserva que el otro deja, y su hueco pasa a ser el libre. En ningún momento hay un
@@ -181,11 +197,16 @@ private:
     void upload(const Part& p, const uint8_t* from, uint32_t slot);
     void download(const Part& p, uint32_t slot, uint32_t place);
     void push_map(size_t i);
+    // Subidas en segundo plano (expert_cache_async.cpp).
+    static void ready_hook(void* owner, const int32_t* slot_map, cudaStream_t stream);
+    void settle_uploads();
+    void start_uploads(size_t i, const std::vector<int32_t>& incoming);
+    void stop_async();
 
     Engine& engine_;
     const HnfLoader* loader_ = nullptr;
     int fd_ = -1;                    // el fichero del modelo, solo mientras se llena la reserva
-    uint32_t E_ = 0, K_ = 0, slots_ = 0;
+    uint32_t E_ = 0, K_ = 0, slots_ = 0, visits_ = 1;
     uint32_t used_ = 0;              // huecos ocupados: slots_, o slots_ - 1 con reserva
     bool reserve_ = false;
     size_t reserve_bytes_ = 0;
@@ -207,6 +228,11 @@ private:
     std::vector<std::string> names_;
     int32_t* maps_ = nullptr;
     int32_t* records_ = nullptr;
+    bool async_ = false;
+    cudaStream_t upload_stream_ = nullptr;
+    std::vector<cudaEvent_t> upload_done_;   // por capa: la última tanda de subidas
+    std::vector<uint8_t> pending_;           // por capa: subidas cuyo mapa aún no está en la tarjeta
+    int32_t* staged_maps_ = nullptr;         // [capas, E] en RAM anclada: el mapa al acabar de subir
     std::vector<int32_t> host_records_;
     uint64_t clock_ = 0, tokens_ = 0, misses_ = 0, uploads_ = 0;
 };

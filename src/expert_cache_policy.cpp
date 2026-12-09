@@ -15,29 +15,35 @@ void ExpertCache::after_token() {
     if (layers_.empty()) return;
     check(cudaMemcpy(host_records_.data(), records_, host_records_.size() * sizeof(int32_t),
                      cudaMemcpyDeviceToHost), "leer los registros de la caché");
+    if (async_) settle_uploads();
     ++clock_;
     ++tokens_;
     for (size_t i = 0; i < layers_.size(); ++i) {
         Layer& layer = layers_[i];
-        const int32_t* record = host_records_.data() + i * K_;
+        // Las K elecciones de cada pasada por la capa, seguidas.
+        const int32_t* record = host_records_.data() + i * visits_ * K_;
+        const uint32_t choices = visits_ * K_;
         // Primero lo que sí estaba: que no se desaloje en este mismo token.
-        for (uint32_t k = 0; k < K_; ++k) {
+        for (uint32_t k = 0; k < choices; ++k) {
             if (record[k] < 0 || (record[k] & kernels::MOE_CACHE_MISS)) continue;
             const int32_t slot = layer.slot_of[size_t(record[k])];
             if (slot >= 0) layer.last_used[size_t(slot)] = clock_;
         }
         bool changed = false;
-        for (uint32_t k = 0; k < K_; ++k) {
+        std::vector<int32_t> incoming;       // en segundo plano: los que suben en esta capa
+        for (uint32_t k = 0; k < choices; ++k) {
             if (record[k] < 0 || !(record[k] & kernels::MOE_CACHE_MISS)) continue;
             const int32_t expert = record[k] & ~kernels::MOE_CACHE_MISS;
             ++misses_;
             if (uint32_t(expert) >= E_ || layer.slot_of[size_t(expert)] >= 0) continue;
             if (reserve_) swap_in(layer, expert, clock_);
-            else replace(layer, expert);
+            else replace(layer, expert, !async_);
+            if (async_) incoming.push_back(expert);
             ++uploads_;
             changed = true;
         }
-        if (changed) push_map(i);
+        if (changed && async_) start_uploads(i, incoming);
+        else if (changed) push_map(i);
     }
 }
 
@@ -50,13 +56,14 @@ uint32_t ExpertCache::oldest(const Layer& layer) const {
     return victim;
 }
 
-void ExpertCache::replace(Layer& layer, int32_t expert) {
+void ExpertCache::replace(Layer& layer, int32_t expert, bool copy) {
     const uint32_t victim = oldest(layer);
     const int32_t out = layer.expert_in[victim];
     layer.slot_of[size_t(out)] = -1 - out;
     layer.slot_of[size_t(expert)] = int32_t(victim);
     layer.expert_in[victim] = expert;
     layer.last_used[victim] = clock_;
+    if (!copy) return;
     upload(layer.gate_up, layer.gate_up.all + size_t(expert) * layer.gate_up.stride, victim);
     upload(layer.down, layer.down.all + size_t(expert) * layer.down.stride, victim);
 }

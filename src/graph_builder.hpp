@@ -473,7 +473,7 @@ public:
     // Qwen3.5: cómo se llaman, en el registro de tensores, el estado recurrente y el de la
     // convolución de una capa lineal. Los reserva quien sea dueño de la sesión, como la caché.
     // Los tensores de la caché de expertos de una capa: gate_up, down, map y record.
-    static std::string expert_cache_name(const ArchDescriptor& arch, uint32_t layer, const char* part) {
+    static std::string expert_cache_name(const ArchDescriptor& arch, uint32_t layer, const std::string& part) {
         return arch.prefix + ".layer" + std::to_string(layer) + ".moe.cache." + part;
     }
     static std::string linear_state_name(const std::string& kv_prefix, uint32_t layer);

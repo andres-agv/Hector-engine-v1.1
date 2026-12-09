@@ -169,6 +169,7 @@ set(ENGINE_SOURCES
     src/tool_format.cpp
     src/expert_cache.cpp
     src/expert_cache_policy.cpp
+    src/expert_cache_async.cpp
     src/expert_cache_io.cpp
     src/inference_session.cpp
     src/inference_model.cpp
@@ -733,6 +734,9 @@ target_link_libraries(test_qimage21_pipeline PRIVATE helios-engine)
 set(HELIOS_TEST_QIMAGE2512_HNF "" CACHE FILEPATH "HNF de Qwen-Image-2512 con Lightning para QImage2512PipelineTest")
 add_executable(test_qimage2512_pipeline tests/test_qimage2512_pipeline.cpp)
 target_link_libraries(test_qimage2512_pipeline PRIVATE helios-engine)
+set(HELIOS_TEST_INKLING2_HNF "" CACHE FILEPATH "HNF de Inkling 2 (vale el sintético) para Inkling2CacheTest")
+add_executable(test_inkling2_cache tests/test_inkling2_cache.cpp)
+target_link_libraries(test_inkling2_cache PRIVATE helios-engine)
 add_executable(test_flux2_pipeline tests/test_flux2_pipeline.cpp)
 target_link_libraries(test_flux2_pipeline PRIVATE helios-engine)
 function(helios_model_test name target model)
@@ -755,6 +759,7 @@ helios_model_test(HostRamModelTest test_host_ram "${HELIOS_TEST_GEMMA4_HNF}")
 helios_model_test(Flux2PipelineTest test_flux2_pipeline "${HELIOS_TEST_FLUX2_HNF}")
 helios_model_test(QImage21PipelineTest test_qimage21_pipeline "${HELIOS_TEST_QIMAGE21_HNF}")
 helios_model_test(QImage2512PipelineTest test_qimage2512_pipeline "${HELIOS_TEST_QIMAGE2512_HNF}")
+helios_model_test(Inkling2CacheTest test_inkling2_cache "${HELIOS_TEST_INKLING2_HNF}")
 # helios_runtime en modo imagen (alfa, adjuntos RGBA), con Python sin paquetes de fuera.
 find_package(Python3 COMPONENTS Interpreter QUIET)
 if(Python3_Interpreter_FOUND)

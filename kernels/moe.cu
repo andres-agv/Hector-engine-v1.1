@@ -344,7 +344,39 @@ std::unordered_map<const int32_t*, FetchHook>& fetch_hooks() {
     return hooks;
 }
 
+struct ReadyHook {
+    MoeReadyHook hook = nullptr;
+    void* owner = nullptr;
+};
+std::unordered_map<const int32_t*, ReadyHook>& ready_hooks() {
+    static std::unordered_map<const int32_t*, ReadyHook> hooks;
+    return hooks;
+}
+
+// Llama al enganche de subidas del mapa, si lo hay.
+void moe_ready(const int32_t* slot_map, cudaStream_t stream) {
+    ReadyHook found;
+    {
+        std::lock_guard<std::mutex> lock(fetch_mutex());
+        auto it = ready_hooks().find(slot_map);
+        if (it == ready_hooks().end()) return;
+        found = it->second;
+    }
+    cudaStreamCaptureStatus capturing = cudaStreamCaptureStatusNone;
+    check(cudaStreamIsCapturing(stream, &capturing), "mirar si se captura");
+    if (capturing != cudaStreamCaptureStatusNone) {
+        throw std::runtime_error("MoE decode: las subidas en segundo plano no se pueden capturar en un CUDA Graph");
+    }
+    found.hook(found.owner, slot_map, stream);
+}
+
 }  // namespace
+
+void set_moe_ready_hook(const int32_t* slot_map, MoeReadyHook hook, void* owner) {
+    std::lock_guard<std::mutex> lock(fetch_mutex());
+    if (hook) ready_hooks()[slot_map] = {hook, owner};
+    else ready_hooks().erase(slot_map);
+}
 
 void set_moe_fetch_hook(const int32_t* slot_map, MoeFetchHook hook, void* owner) {
     std::lock_guard<std::mutex> lock(fetch_mutex());
@@ -404,6 +436,7 @@ void launch_moe_experts_decode(const half* input, const int32_t* indices, const 
     if (K <= 0 || H <= 0 || I <= 0 || P < I) throw std::invalid_argument("MoE decode: dimensiones inválidas");
     if (cache) {
         if (K > 256) throw std::invalid_argument("MoE decode: demasiados expertos por token para la caché");
+        moe_ready(cache->slot_map, stream);
         if (moe_fetch_registered(cache->slot_map)) {
             // Mapeo (o reserva): los que faltan se traen antes de calcular.
             cudaStreamCaptureStatus capturing = cudaStreamCaptureStatusNone;

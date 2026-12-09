@@ -117,6 +117,113 @@ void put_tokens(Engine& engine, const std::vector<int32_t>& ids) {
     cudaMemcpy(t->ptr, ids.data(), ids.size() * 4, cudaMemcpyHostToDevice);
 }
 
+// Las filas [first, first + rows) de los logits del motor, en FP32.
+std::vector<float> logit_rows(Engine& engine, size_t first, size_t rows, size_t vocab) {
+    engine.sync();
+    std::vector<__half> h(rows * vocab);
+    const auto* base = static_cast<const __half*>(engine.tensors().get(Inkling2Model::kLogits)->ptr);
+    cudaMemcpy(h.data(), base + first * vocab, h.size() * 2, cudaMemcpyDeviceToHost);
+    std::vector<float> out(h.size());
+    for (size_t i = 0; i < h.size(); ++i) out[i] = __half2float(h[i]);
+    return out;
+}
+
+// Cuánto se parecen dos filas de logits: error relativo, el más probable, los cinco primeros y la
+// divergencia KL(ref ‖ motor) de sus softmax.
+struct Agreement {
+    double rel = 0, kl = 0;
+    bool top1 = false;
+    int top5 = 0;
+};
+
+Agreement agree(const float* got, const float* want, size_t vocab) {
+    Agreement a;
+    a.rel = rel(std::vector<float>(got, got + vocab), std::vector<float>(want, want + vocab));
+    const auto top = [&](const float* v) {
+        std::vector<size_t> idx(vocab);
+        for (size_t i = 0; i < vocab; ++i) idx[i] = i;
+        std::partial_sort(idx.begin(), idx.begin() + 5, idx.end(), [&](size_t x, size_t y) { return v[x] > v[y]; });
+        idx.resize(5);
+        return idx;
+    };
+    const std::vector<size_t> tg = top(got), tw = top(want);
+    a.top1 = tg[0] == tw[0];
+    for (size_t g : tg) a.top5 += std::find(tw.begin(), tw.end(), g) != tw.end();
+    const auto log_softmax = [&](const float* v) {
+        const double m = *std::max_element(v, v + vocab);
+        double sum = 0;
+        for (size_t i = 0; i < vocab; ++i) sum += std::exp(double(v[i]) - m);
+        std::vector<double> out(vocab);
+        for (size_t i = 0; i < vocab; ++i) out[i] = double(v[i]) - m - std::log(sum);
+        return out;
+    };
+    const std::vector<double> lg = log_softmax(got), lw = log_softmax(want);
+    for (size_t i = 0; i < vocab; ++i) a.kl += std::exp(lw[i]) * (lw[i] - lg[i]);
+    return a;
+}
+
+// INK_TODOS=1: fidelidad con el texto forzado. Una pasada del motor por `seq` (el prompt y los
+// generados menos el último) contra `logits_todos` de inkling2_ref_grande.py --todos, puesto a puesto.
+// Si hay generados, el decode del motor contra su propia pasada forzada: separa el decode del resto.
+int forced(Engine& engine, Inkling2Model& model, ExpertCache* cache, const std::string& ref, const std::vector<int32_t>& seq,
+           uint32_t prompt, size_t steps) {
+    const size_t vocab = model.shape().vocab, T = seq.size();
+    put_tokens(engine, seq);
+    model.run(engine, model.step(engine, "_ink.tokens", uint32_t(T), 0));
+    const std::vector<float> all = logit_rows(engine, 0, T, vocab);
+    bool found = false;
+    const std::vector<float> want = npy(ref + "logits_todos.npy", &found);
+    if (found) {
+        if (want.size() != all.size()) throw std::runtime_error("logits_todos no tiene " + std::to_string(T) + " puestos");
+        // Los primeros puestos casi no tienen contexto: el resumen va de los 16 en adelante.
+        const size_t from = std::min<size_t>(16, T - 1);
+        double rel_sum = 0, kl_sum = 0, kl_max = 0;
+        size_t top1 = 0, top5 = 0, worst = 0;
+        for (size_t t = from; t < T; ++t) {
+            const Agreement a = agree(all.data() + t * vocab, want.data() + t * vocab, vocab);
+            rel_sum += a.rel; kl_sum += a.kl; top1 += a.top1; top5 += size_t(a.top5);
+            if (a.kl > kl_max) { kl_max = a.kl; worst = t; }
+        }
+        const double n = double(T - from);
+        std::printf("texto forzado, puestos %zu-%zu: error relativo medio %.4f, KL media %.4f (máxima %.3f en el %zu), "
+                    "el más probable igual en %.1f %%, de los cinco primeros %.2f en común\n", from, T - 1, rel_sum / n,
+                    kl_sum / n, kl_max, worst, 100.0 * double(top1) / n, double(top5) / n);
+        if (steps)
+            for (size_t j = 0; j < steps; ++j) {
+                const size_t t = prompt - 1 + j;
+                const Agreement a = agree(all.data() + t * vocab, want.data() + t * vocab, vocab);
+                std::printf("  puesto %zu (paso %zu): error %.4f, KL %.4f, top-1 %s, top-5 %d/5\n", t, j, a.rel, a.kl,
+                            a.top1 ? "igual" : "DISTINTO", a.top5);
+            }
+    }
+    if (steps == 0) return 0;
+    // El decode: prompt en prefill y los generados de uno en uno, contra la pasada forzada del motor
+    // y contra el paso con caché de la referencia.
+    model.reset(engine);
+    put_tokens(engine, std::vector<int32_t>(seq.begin(), seq.begin() + prompt));
+    model.run(engine, model.step(engine, "_ink.tokens", prompt, 0));
+    for (size_t j = 0; j < steps; ++j) {
+        if (j > 0) {
+            put_tokens(engine, {seq[prompt - 1 + j]});
+            model.run(engine, model.step(engine, "_ink.tokens", 1, uint32_t(prompt - 1 + j)));
+            if (cache) cache->after_token();
+        }
+        const std::vector<float> got = logit_rows(engine, j == 0 ? prompt - 1 : 0, 1, vocab);
+        const size_t t = prompt - 1 + j;
+        const Agreement self = agree(got.data(), all.data() + t * vocab, vocab);
+        const std::vector<float> step_ref = npy(ref + "logits_paso" + std::to_string(j) + ".npy");
+        const Agreement vs_ref = agree(got.data(), step_ref.data(), vocab);
+        std::printf("decode paso %zu: frente a la pasada forzada del motor %.5f (KL %.5f); frente al paso de la "
+                    "referencia %.4f (KL %.4f)", j, self.rel, self.kl, vs_ref.rel, vs_ref.kl);
+        if (found) {
+            const Agreement ref_self = agree(step_ref.data(), want.data() + t * vocab, vocab);
+            std::printf("; la referencia, paso con caché frente a su pasada forzada %.4f (KL %.4f)", ref_self.rel, ref_self.kl);
+        }
+        std::printf("\n");
+    }
+    return 0;
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -165,14 +272,28 @@ int main(int argc, char** argv) {
         const std::vector<float> generated = npy(ref + "generados.npy");
         const uint32_t L = uint32_t(ids.size());
         Inkling2Model model;
-        model.prepare(engine, loader.config(), L, L + uint32_t(generated.size()) + 1);
+        // INK_DECODE=N: N tokens más a temperatura 0 tras los de la referencia, para medir la
+        // velocidad con la caché de expertos ya caliente.
+        const uint32_t extra = std::getenv("INK_DECODE") ? uint32_t(std::atoi(std::getenv("INK_DECODE"))) : 0;
+        // INK_TODOS=1: los logits de todos los puestos del texto forzado (ver forced()).
+        const bool all_rows = std::getenv("INK_TODOS") != nullptr;
+        std::vector<int32_t> seq = ids;
+        if (all_rows && generated.size() > 1) seq.insert(seq.end(), generated.begin(), generated.end() - 1);
+        const uint32_t max_rows = uint32_t(seq.size());
+        model.prepare(engine, loader.config(), max_rows, std::max<uint32_t>(max_rows, L + uint32_t(generated.size()) + extra) + 1,
+                      all_rows ? max_rows : 1);
         const auto& s = model.shape();
         std::unique_ptr<ExpertCache> cache;
         if (slots) {
             model.use_expert_cache(slots);
-            cache = std::make_unique<ExpertCache>(engine, model.expert_arch(), slots, &loader);
+            cache = std::make_unique<ExpertCache>(engine, model.expert_arch(), slots, &loader, s.passes);   // un registro por pasada
+            // Subidas en segundo plano salvo con INK_SUBIDAS=sync, para comparar.
+            const char* uploads = std::getenv("INK_SUBIDAS");
+            const bool async = !(uploads && std::string(uploads) == "sync") && cache->set_async_uploads(true);
+            std::printf("caché de expertos: %u huecos, subidas %s\n", slots, async ? "en segundo plano" : "síncronas");
         }
         std::printf("%u capas (%u efectivas), %u tokens\n", s.layers, s.effective_layers(), L);
+        if (all_rows) return forced(engine, model, cache.get(), ref, seq, L, generated.size());
 
         put_tokens(engine, ids);
         std::vector<int32_t> effective;
@@ -259,6 +380,29 @@ int main(int argc, char** argv) {
         }
         if (generated.size() > 1) {
             std::printf("decode: %.1f tok/s (%zu pasos)\n", double(generated.size() - 1) / decode_seconds, generated.size() - 1);
+        }
+        if (extra) {
+            const uint64_t misses_before = cache ? cache->misses() : 0;
+            uint32_t position = L + uint32_t(generated.size()) - 1;
+            int32_t token = int32_t(argmax(logits));
+            std::vector<int32_t> tokens;
+            const auto start = std::chrono::steady_clock::now();
+            for (uint32_t i = 0; i < extra; ++i) {
+                put_tokens(engine, {token});
+                model.run(engine, model.step(engine, "_ink.tokens", 1, position++));
+                if (cache) cache->after_token();
+                logits = fetch(engine, Inkling2Model::kLogits, s.vocab);
+                token = int32_t(argmax(logits));
+                tokens.push_back(token);
+            }
+            const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+            std::printf("decode largo: %.1f tok/s (%u tokens", double(extra) / seconds, extra);
+            if (cache) std::printf(", %.1f fallos de la caché por token", double(cache->misses() - misses_before) / extra);
+            std::printf(")\ntokens:");
+            for (int32_t t : tokens) std::printf(" %d", t);
+            size_t free_bytes = 0, total_bytes = 0;
+            cudaMemGetInfo(&free_bytes, &total_bytes);
+            std::printf("\nVRAM libre: %zu MiB de %zu\n", free_bytes >> 20, total_bytes >> 20);
         }
         return 0;
     } catch (const std::exception& e) {

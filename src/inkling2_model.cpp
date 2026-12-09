@@ -2,10 +2,12 @@
 // El grafo de Inkling 2 sobre las ops de kernels/inkling2.cu. Ver inkling2_model.hpp.
 
 #include "inkling2_model.hpp"
+#include "expert_cache.hpp"
 #include "optype.hpp"
 
 #include <cuda_runtime.h>
 
+#include <algorithm>
 #include <stdexcept>
 #include <string>
 
@@ -105,10 +107,12 @@ void Inkling2Model::alloc(Engine& engine, const std::string& name, std::vector<u
     if (per_row) per_row_.push_back(name);
 }
 
-void Inkling2Model::prepare(Engine& engine, const ModelConfig& config, uint32_t max_rows, uint32_t max_context) {
+void Inkling2Model::prepare(Engine& engine, const ModelConfig& config, uint32_t max_rows, uint32_t max_context,
+                            uint32_t logit_rows) {
     release(engine);
     shape_ = read_shape(engine, config);
     max_rows_ = max_rows;
+    logit_rows_ = std::max(1u, std::min(logit_rows, max_rows));
     max_context_ = max_context;
     const Shape& s = shape_;
     const uint32_t R = max_rows, H = s.hidden, Q = s.heads * s.head_dim, KVD = s.kv_heads * s.head_dim;
@@ -136,10 +140,10 @@ void Inkling2Model::prepare(Engine& engine, const ModelConfig& config, uint32_t 
     alloc(engine, S("moe_gate_up"), {s.top_k, 2 * s.inner}, f16, false);
     alloc(engine, S("moe_hidden"), {s.top_k, physical}, f16, false);
     alloc(engine, S("moe_rows"), {s.top_k, H}, f16, false);
-    // Cabeza: el último token.
-    alloc(engine, S("final"), {1, H}, f32, false);
-    alloc(engine, S("final_n"), {1, H}, f16, false);
-    alloc(engine, kLogits, {1, s.vocab}, f16, false);
+    // Cabeza: los últimos `logit_rows` tokens.
+    alloc(engine, S("final"), {logit_rows_, H}, f32, false);
+    alloc(engine, S("final_n"), {logit_rows_, H}, f16, false);
+    alloc(engine, kLogits, {logit_rows_, s.vocab}, f16, false);
     // Estados de bloque: la entrada de cada capa frontera de cada capa efectiva.
     for (uint32_t e = 0; e < s.effective_layers(); ++e) {
         if (layer_of(e) % s.block == 0) alloc(engine, S("blk" + std::to_string(e)), {R, H}, f32);
@@ -331,11 +335,12 @@ CommandBuffer Inkling2Model::layer(uint32_t e, uint32_t rows, uint32_t position,
     cb.commands().back().set("silu", 2u).set("gate_cap", s.gate_cap).set("up_cap", s.up_cap);
     if (cache_slots_) {
         // Los tensores de expertos son la copia en RAM; se añaden los huecos de VRAM con su mapa y,
-        // en decode, el registro de lo elegido. Las pasadas del bucle comparten caché y registro.
+        // en decode, el registro de lo elegido. Las pasadas del bucle comparten caché.
         const ArchDescriptor arch = expert_arch();
         auto& inputs = cb.commands().back().inputs;
         for (const char* part : {"gate_up", "down", "map"}) inputs.push_back(GraphBuilder::expert_cache_name(arch, l, part));
-        if (rows == 1) inputs.push_back(GraphBuilder::expert_cache_name(arch, l, "record"));
+        // Cada pasada del bucle apunta en su propio registro.
+        if (rows == 1) inputs.push_back(GraphBuilder::expert_cache_name(arch, l, ExpertCache::record_name(pass_of(e))));
     }
     cb.add_op(ink_op("ink_conv"), S("m")).in({S("moe_out"), L(l, "mlp_conv.weight"), KV(e, "cm")}).set("rows", rows)
         .set("kernel", s.conv).set("heads", 1u);
@@ -381,15 +386,16 @@ std::vector<CommandBuffer> Inkling2Model::step(Engine& engine, const std::string
         if (effective) effective->push_back(int32_t(e));
     }
 
-    // Cabeza, solo el último token.
+    // Cabeza, los últimos tokens (normalmente uno).
+    const uint32_t heads = std::min(logit_rows_, rows);
     CommandBuffer head;
     auto& final_res = head.add_op(ink_op("ink_block_res"), S("final"));
     final_res.in({W("res.final_query"), kHidden});
     for (const std::string& st : blocks) final_res.inputs.push_back(st);
-    final_res.set("rows", 1u).set("first_row", rows - 1).set("eps", 1e-6f);
-    head.add_op(ink_op("ink_rmsnorm"), S("final_n")).in({S("final"), W("final_norm.weight")}).set("rows", 1u).set("eps", s.eps);
+    final_res.set("rows", heads).set("first_row", rows - heads).set("eps", 1e-6f);
+    head.add_op(ink_op("ink_rmsnorm"), S("final_n")).in({S("final"), W("final_norm.weight")}).set("rows", heads).set("eps", s.eps);
     head.add_matmul(kLogits, S("final_n"), W("lm_head.weight"));
-    head.commands().back().set("seq_len", 1u);
+    head.commands().back().set("seq_len", heads);
     if (s.logit_cap > 0) head.add_softcap(kLogits, kLogits, s.logit_cap);
     out.push_back(std::move(head));
     if (effective) effective->push_back(-1);

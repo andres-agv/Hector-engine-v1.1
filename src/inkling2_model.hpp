@@ -43,15 +43,19 @@ public:
     };
     static Shape read_shape(const Engine& engine, const ModelConfig& config);
 
-    // Búferes para pasos de hasta `max_rows` tokens y una caché de `max_context` posiciones.
-    void prepare(Engine& engine, const ModelConfig& config, uint32_t max_rows, uint32_t max_context);
+    // Búferes para pasos de hasta `max_rows` tokens y una caché de `max_context` posiciones. La cabeza
+    // calcula los logits de los últimos `logit_rows` tokens de cada paso (para medir la fidelidad con
+    // el texto forzado); por defecto, solo el último.
+    void prepare(Engine& engine, const ModelConfig& config, uint32_t max_rows, uint32_t max_context,
+                 uint32_t logit_rows = 1);
     void release(Engine& engine);
     // Vacía los estados de las convoluciones (una conversación nueva desde la posición 0).
     void reset(Engine& engine);
 
     // Los comandos de un paso de `rows` tokens (INT32 en `tokens`) desde la posición `position`:
     // [entrada, capas efectivas (con una copia de estados antes de cada pasada del bucle), cabeza].
-    // Deja los logits del último token en kLogits, y el estado tras cada capa en kHidden mientras se
+    // Deja en kLogits los logits de los últimos min(logit_rows, rows) tokens, en orden (con uno, el
+    // último), y el estado tras cada capa en kHidden mientras se
     // ejecutan; en `effective`, la capa efectiva de cada comando (-1 si no es una capa).
     std::vector<CommandBuffer> step(Engine& engine, const std::string& tokens, uint32_t rows, uint32_t position,
                                     std::vector<int32_t>* effective = nullptr);
@@ -78,7 +82,7 @@ private:
     void alloc(Engine& engine, const std::string& name, std::vector<uint32_t> shape, DTypeID type, bool per_row = true);
 
     Shape shape_;
-    uint32_t max_rows_ = 0, max_context_ = 0, cache_slots_ = 0;
+    uint32_t max_rows_ = 0, max_context_ = 0, cache_slots_ = 0, logit_rows_ = 1;
     std::vector<std::string> owned_;     // búferes propios (con @ si son de filas)
     std::vector<std::string> per_row_;   // nombres que se ven con las filas del paso
 };
