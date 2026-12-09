@@ -2,6 +2,7 @@
 // Registro de las ops del transformer de difusión de FLUX.2.
 
 #include "register_common.hpp"
+#include "quant_formats.hpp"
 #include "optype.hpp"
 #include <stdexcept>
 #include <cmath>
@@ -31,14 +32,10 @@ void register_flux2_kernels(Engine& engine) {
             weight = as_fp16_const(w);
         } else {
             half* scratch = dit_weight_scratch(size_t(N) * K);
-            const uint8_t* q = as_u8_const(w);
-            if (w->dtype == dtype::HQ31G16()) launch_dequant_hq31_g16(q, scratch, K, N, ctx.stream);
-            else if (w->dtype == dtype::HQ31()) launch_dequant_hq31(q, scratch, K, N, ctx.stream);
-            else if (w->dtype == dtype::HQ44()) launch_dequant_hq44(q, scratch, K, N, ctx.stream);
-            else if (w->dtype == dtype::HQ52()) launch_dequant_hq52(q, scratch, K, N, ctx.stream);
-            else if (w->dtype == dtype::HQ8()) launch_dequant_hq8(q, scratch, K, N, ctx.stream);
-            else if (const auto* format = dtype::hqs_v3(w->dtype)) launch_dequant_hqs_v3(q, scratch, K, N, format->bits, format->group, ctx.stream);
-            else throw std::runtime_error(std::string("FLUX2_MATMUL_F32: formato sin descuantizar: ") + dtype_name(w->dtype));
+            const QuantFormat* format = quant_format(w->dtype);
+            if (!format || !format->dequant)
+                throw std::runtime_error(std::string("FLUX2_MATMUL_F32: formato sin descuantizar: ") + dtype_name(w->dtype));
+            format->dequant(*format, w->ptr, scratch, K, N, ctx.stream);
             weight = scratch;
         }
         launch_dit_matmul_f32(as_fp16_const(x), weight, f32(out), M, K, N, ctx.stream);

@@ -6,6 +6,7 @@
 //
 
 #include "register_common.hpp"
+#include "quant_formats.hpp"
 #include "optype.hpp"
 #include <stdexcept>
 #include <cmath>
@@ -423,54 +424,13 @@ void register_linear_kernels(Engine& engine) {
         uint32_t row_offset = cmd.get<uint32_t>("row_offset", 0);
         if (row_offset > 0) in_ptr += (size_t)row_offset * K;
 
-        // Select kernel based on weight dtype
-        if (weight->dtype == dtype::HQ31()) {
-            launch_matmul_hq31(
-                in_ptr, as_u8_const(weight), as_fp16(output),
-                M, K, N,
-                ctx.stream
-            );
-        } else if (weight->dtype == dtype::HQ31G16()) {
-            launch_matmul_hq31_g16(in_ptr, as_u8_const(weight), as_fp16(output), M, K, N, ctx.stream);
-        } else if (weight->dtype == dtype::HQ41()) {
-            launch_matmul_hq41(
-                in_ptr, as_u8_const(weight), as_fp16(output),
-                M, K, N,
-                ctx.stream
-            );
-        } else if (weight->dtype == dtype::HQ51()) {
-            launch_matmul_hq51(
-                in_ptr, as_u8_const(weight), as_fp16(output),
-                M, K, N,
-                ctx.stream
-            );
-        } else if (weight->dtype == dtype::HQ42()) {
-            launch_matmul_hq42(
-                in_ptr, as_u8_const(weight), as_fp16(output),
-                M, K, N, ctx.stream
-            );
-        } else if (weight->dtype == dtype::HQ52()) {
-            launch_matmul_hq52(
-                in_ptr, as_u8_const(weight), as_fp16(output),
-                M, K, N, ctx.stream
-            );
-        } else if (weight->dtype == dtype::HQ44()) {
-            launch_matmul_hq44(in_ptr, as_u8_const(weight), as_fp16(output), M, K, N, ctx.stream);
-        } else if (weight->dtype == dtype::HQ8()) {
-            launch_matmul_hq8(in_ptr, as_u8_const(weight), as_fp16(output), M, K, N, ctx.stream);
-        } else if (const auto* format = dtype::hqs_v3(weight->dtype)) {
-            launch_matmul_hqs_v3(in_ptr, as_u8_const(weight), as_fp16(output),
-                                M, K, N, format->bits, format->group, ctx.stream);
-        } else if (weight->dtype == dtype::FP16()) {
-            launch_matmul_fp16(
-                in_ptr, as_fp16_const(weight), as_fp16(output),
-                M, K, N,
-                ctx.stream
-            );
-        } else {
+        // El kernel lo da el formato del peso (quant_formats.cpp).
+        const QuantFormat* format = quant_format(weight->dtype);
+        if (!format || !format->matmul) {
             throw std::runtime_error("MATMUL: unsupported weight dtype " +
                                      std::string(dtype_name(weight->dtype)));
         }
+        format->matmul(*format, in_ptr, weight->ptr, as_fp16(output), M, K, N, ctx.stream);
     });
 }
 

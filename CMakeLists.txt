@@ -221,6 +221,7 @@ set(KERNEL_SOURCES
     kernels/inkling2_vision.cu
     kernels/register_kernels.cpp
     kernels/register_memory_kernels.cpp
+    kernels/quant_formats.cpp
     kernels/register_attention_kernels.cpp
     kernels/register_qwen_kernels.cpp
     kernels/register_flux2_kernels.cpp

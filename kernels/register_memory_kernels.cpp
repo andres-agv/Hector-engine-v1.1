@@ -2,6 +2,7 @@
 // Registro de las ops de memoria (embedding, scatter, split) y del MoE.
 
 #include "register_common.hpp"
+#include "quant_formats.hpp"
 #include "optype.hpp"
 #include <stdexcept>
 #include <cmath>
@@ -16,16 +17,12 @@ namespace kernels {
 // ============================================================================
 
 static bool moe_expert_dtype(const TensorInfo& tensor) {
-    return tensor.dtype == dtype::FP16() || tensor.dtype == dtype::HQ44() || tensor.dtype == dtype::HQ52() ||
-           tensor.dtype == dtype::NVFP4() || tensor.dtype == dtype::MXFP8();
+    const QuantFormat* format = quant_format(tensor.dtype);
+    return format && format->moe;
 }
 
 static MoeWeights moe_weights(const TensorInfo& tensor) {
-    if (tensor.dtype == dtype::HQ44()) return MoeWeights::HQ44;
-    if (tensor.dtype == dtype::HQ52()) return MoeWeights::HQ52;
-    if (tensor.dtype == dtype::NVFP4()) return MoeWeights::NVFP4;
-    if (tensor.dtype == dtype::MXFP8()) return MoeWeights::MXFP8;
-    return MoeWeights::FP16;
+    return *quant_format(tensor.dtype)->moe;   // tras moe_expert_dtype
 }
 
 // El factor FP32 por experto de unos expertos NVFP4 va al lado de su peso, [E] en VRAM:
@@ -109,44 +106,13 @@ void register_memory_kernels(Engine& engine) {
         int vocab = table->shape[0];
         int dim = table->shape[1];
         
-        if (table->dtype == dtype::FP16()) {
-            launch_embedding_fp16(
-                as_i32(indices), as_fp16_const(table), as_fp16(output),
-                batch, seq, vocab, dim, ctx.stream
-            );
-        } else if (table->dtype == dtype::HQ51()) {
-            launch_embedding_hq51(
-                as_i32(indices), as_u8_const(table), as_fp16(output),
-                batch, seq, vocab, dim, ctx.stream
-            );
-        } else if (table->dtype == dtype::HQ42()) {
-            launch_embedding_hq42(
-                as_i32(indices), as_u8_const(table), as_fp16(output),
-                batch, seq, vocab, dim, ctx.stream
-            );
-        } else if (table->dtype == dtype::HQ52()) {
-            launch_embedding_hq52(
-                as_i32(indices), as_u8_const(table), as_fp16(output),
-                batch, seq, vocab, dim, ctx.stream
-            );
-        } else if (const auto* format = dtype::hqs_v3(table->dtype)) {
-            launch_embedding_hqs_v3(as_i32(indices), as_u8_const(table), as_fp16(output),
-                                   batch, seq, vocab, dim, format->bits, format->group, ctx.stream);
-        } else if (table->dtype == dtype::HQ8()) {
-            launch_embedding_hq8(as_i32(indices), as_u8_const(table), as_fp16(output),
-                                  batch, seq, vocab, dim, ctx.stream);
-        } else if (table->dtype == dtype::HQ44()) {
-            launch_embedding_hq44(as_i32(indices), as_u8_const(table), as_fp16(output),
-                                   batch, seq, vocab, dim, ctx.stream);
-        } else if (table->dtype == dtype::HQ62()) {
-            launch_embedding_hq62(
-                as_i32(indices), as_u8_const(table), as_fp16(output),
-                batch, seq, vocab, dim, ctx.stream
-            );
-        } else {
+        const QuantFormat* format = quant_format(table->dtype);
+        if (!format || !format->embedding) {
             throw std::runtime_error("EMBEDDING: unsupported table dtype " +
                                      std::string(dtype_name(table->dtype)));
         }
+        format->embedding(*format, as_i32(indices), table->ptr, as_fp16(output),
+                          batch, seq, vocab, dim, ctx.stream);
     });
 
     engine.register_kernel(op::SCATTER_ROWS(), [](ExecContext& ctx, const Command&) {
