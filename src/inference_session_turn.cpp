@@ -349,7 +349,7 @@ bool InferenceSession::run_turn(const std::vector<ChatMessage>& messages,
                     prefill_cancelled = !result.has_value();
                     if (result) next = *result;
                 } else {
-                    auto* logits = s.gb.get_logits(*s.engine);
+                    auto* logits = s.state->logits();
                     next = s.sampler.sample(static_cast<const half*>(logits->ptr),
                                             s.model_config.vocab_size(),
                                             s.sample_config, stream);
@@ -378,6 +378,16 @@ bool InferenceSession::run_turn(const std::vector<ChatMessage>& messages,
         }
 
         const int hard_cap = gen.max_visible_tokens + gen.max_thinking_tokens + 64;
+        // Cierra el razonamiento por presupuesto: la marca de cierre y, en los modelos que la
+        // tienen, la cabecera de la respuesta (Inkling 2: sin ella vuelve a abrir el razonamiento).
+        // En esos, si el token que tocaba era la propia apertura, entra antes: razonamiento vacío.
+        const auto cut_thinking = [&](int32_t sampled) {
+            const std::vector<int32_t>& tail = s.M.think_cut_tail;
+            if (!tail.empty() && s.think_open && sampled == *s.think_open) (void)s.forward_one(sampled, stream);
+            int32_t out = s.forward_one(*s.think_close, stream);
+            for (int32_t t : tail) out = s.forward_one(t, stream);
+            return out;
+        };
         bool natural_stop = false;
         while (generated < static_cast<uint32_t>(hard_cap)) {
             if (cancel_flag.load(std::memory_order_relaxed)) {
@@ -415,7 +425,7 @@ bool InferenceSession::run_turn(const std::vector<ChatMessage>& messages,
                     pending += s.tokenizer->decode({*s.think_close});
                     if (std::find(greedy_after.begin(), greedy_after.end(), *s.think_close) != greedy_after.end())
                         s.sample_config = s.build_sampling(0.0f);
-                    next = s.forward_one(*s.think_close, stream);
+                    next = cut_thinking(next);
                     inline_think = false;
                     think_cut = true;
                     generated++;
@@ -431,12 +441,14 @@ bool InferenceSession::run_turn(const std::vector<ChatMessage>& messages,
                 if (s.think_close && next == *s.think_close) in_think = false;
                 if (static_cast<int>(thinking) >= gen.max_thinking_tokens &&
                     s.think_close && in_think) {
-                    next = s.forward_one(*s.think_close, stream);
+                    next = cut_thinking(next);
                     in_think = false;
                     think_cut = true;
                     generated++;
                     continue;
                 }
+            } else if (s.M.silent(next)) {
+                // Una marca de control (Inkling 2): entra al KV, pero no es texto.
             } else {
                 pending += s.tokenizer->decode({next});
                 size_t cut = utf8_complete_prefix(pending);
@@ -491,7 +503,7 @@ bool InferenceSession::run_turn(const std::vector<ChatMessage>& messages,
         if (gen.close_turn && (natural_stop || forzado)) {
             if (s.position() + 2 < s.kv_config.max_seq_len) {
                 (void)s.forward_one(s.turn_end, stream);
-                for (int32_t t : s.tokenizer->encode("\n", false, false)) {
+                for (int32_t t : s.tokenizer->encode(s.M.chat.turn_separator, false, false)) {
                     if (s.position() + 2 >= s.kv_config.max_seq_len) break;
                     (void)s.forward_one(t, stream);
                 }

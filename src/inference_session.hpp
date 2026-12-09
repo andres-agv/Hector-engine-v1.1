@@ -131,6 +131,11 @@ private:
     friend class InferenceSession;
     friend class Qwen35VisionAdapter;   // mete la imagen por las capas del texto
     struct Impl;
+    // Pasos de load: lo de los modelos del GraphBuilder (inference_model.cpp) y lo de Inkling 2,
+    // que lleva su propio paso (inference_model_inkling2.cpp).
+    static bool finish_graph_model(Impl& s, uint32_t layers, std::string* error);
+    static bool plan_inkling2(Impl& s, const Config& config, uint32_t& window, std::string* error);
+    static bool finish_inkling2(Impl& s, std::string* error);
     std::unique_ptr<Impl> impl_;
 };
 

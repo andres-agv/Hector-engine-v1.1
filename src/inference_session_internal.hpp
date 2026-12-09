@@ -17,6 +17,7 @@
 #include "expert_cache.hpp"
 #include "session_state.hpp"
 
+#include <algorithm>
 #include <atomic>
 #include <cstdint>
 #include <limits>
@@ -30,6 +31,7 @@
 #include "gemma4_kv_cache.hpp"
 #include "gemma4_split.hpp"
 #include "hnf_loader.hpp"
+#include "inkling2_model.hpp"
 #include "htf_tokenizer.hpp"
 #include "kv_cache.hpp"
 #include "multimodal_adapter.hpp"
@@ -73,6 +75,13 @@ inline uint32_t max_prefill_tanda(const HnfLoader& loader, bool is_gemma4) {
 }
 
 // Declared before Engine in Model so the stream outlives every GPU resource.
+// Inkling 2 (inference_model_inkling2.cpp).
+bool is_inkling2(const HnfLoader& loader);
+// Su formato de chat: `<|message_user|><|content_text|>…<|end_message|>`, con el esfuerzo de
+// razonamiento en un `system` antes del primer mensaje que no lo es (solo en el primer turno).
+std::vector<int32_t> encode_inkling2_chat(const HTFTokenizer& tokenizer, const std::vector<ChatMessage>& messages,
+                                          bool first_turn, const std::string& effort, std::string* error);
+
 struct OwnedStream {
     cudaStream_t handle = nullptr;
     ~OwnedStream() { if (handle) cudaStreamDestroy(handle); }
@@ -99,6 +108,8 @@ struct Model::Impl {
     std::unique_ptr<Gemma4SplitForward> split;
     // Caché de expertos de cada motor (HELIOS_EXPERTOS_CACHE), para un MoE que no cabe.
     std::unique_ptr<ExpertCache> expert_cache, secondary_expert_cache;
+    // Inkling 2: su paso, en vez del grafo del GraphBuilder (inference_model_inkling2.cpp).
+    std::unique_ptr<Inkling2Model> inkling;
     // Before `multimodal`: the unified adapter reads this loader's hints and
     // must be destroyed first.
     HnfLoader modality_loader;
@@ -126,7 +137,17 @@ struct Model::Impl {
         std::string system_thinking, system_no_thinking;                 // un `system` al empezar (Qwen4)
         // Lo que el prompt escribe en el sitio de cada adjunto; vacío si no los admite.
         std::string image = "<|vision_start|><|image_pad|><|vision_end|>", audio;
+        // Lo que va tras el cierre de un turno (Inkling 2 no pone nada).
+        std::string turn_separator = "\n";
     } chat;
+    // Marcas de control que entran al KV pero no al texto visible (las de Inkling 2 entre el
+    // razonamiento y la respuesta).
+    std::vector<int32_t> silent_tokens;
+    // Lo que entra tras la marca de cierre cuando el motor corta el razonamiento.
+    std::vector<int32_t> think_cut_tail;
+    bool silent(int32_t token) const {
+        return std::find(silent_tokens.begin(), silent_tokens.end(), token) != silent_tokens.end();
+    }
     // Sin ninguna marca: lo que el HNF no traiga, el modelo no lo tiene.
     static ChatMarks chat_from_hnf_only() {
         ChatMarks m;

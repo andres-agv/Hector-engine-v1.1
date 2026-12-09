@@ -16,6 +16,7 @@ SessionModel InferenceSession::Impl::session_model() const {
         m.split_boundary = M.split_boundary;
     }
     m.max_prefill = max_prefill_tanda(loader, is_gemma4);
+    m.inkling = M.inkling.get();
     return m;
 }
 

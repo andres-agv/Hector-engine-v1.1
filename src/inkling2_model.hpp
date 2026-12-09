@@ -46,11 +46,31 @@ public:
     // Búferes para pasos de hasta `max_rows` tokens y una caché de `max_context` posiciones. La cabeza
     // calcula los logits de los últimos `logit_rows` tokens de cada paso (para medir la fidelidad con
     // el texto forzado); por defecto, solo el último.
+    // Sin `with_state`, solo los búferes del paso: la caché y los estados de cada conversación los
+    // reserva quien la lleve, con allocate_state y su prefijo (las sesiones del motor), y step()
+    // usa los de use_state(). Con él, los de una conversación con el prefijo por defecto.
     void prepare(Engine& engine, const ModelConfig& config, uint32_t max_rows, uint32_t max_context,
-                 uint32_t logit_rows = 1);
+                 uint32_t logit_rows = 1, bool with_state = true);
     void release(Engine& engine);
-    // Vacía los estados de las convoluciones (una conversación nueva desde la posición 0).
+    // Vacía los estados de las convoluciones de la conversación en uso (una nueva desde la posición 0).
     void reset(Engine& engine);
+
+    // La caché K/V ([max_context] posiciones por capa efectiva) y los estados de las convoluciones
+    // de una conversación, con su prefijo de nombres. Con `block`, los estados de las convoluciones
+    // son vistas sobre él (state_bytes(), a cero; quien lo da lo vacía y lo copia para rebobinar);
+    // sin él, tensores propios a cero.
+    void allocate_state(Engine& engine, const std::string& prefix, uint32_t max_context, float* block = nullptr);
+    size_t state_bytes() const;
+    // Lo que ocupa la caché K/V por posición.
+    size_t kv_bytes_per_token() const {
+        return size_t(shape_.effective_layers()) * 2 * shape_.kv_heads * shape_.head_dim * sizeof(uint16_t);
+    }
+    void release_state(Engine& engine, const std::string& prefix);
+    void reset_state(Engine& engine, const std::string& prefix);
+    // La conversación que leen y escriben los pasos siguientes.
+    void use_state(const std::string& prefix, uint32_t max_context) { state_ = prefix; max_context_ = max_context; }
+    uint32_t max_rows() const { return max_rows_; }
+    static constexpr const char* kDefaultState = "_ink.kv";
 
     // Los comandos de un paso de `rows` tokens (INT32 en `tokens`) desde la posición `position`:
     // [entrada, capas efectivas (con una copia de estados antes de cada pasada del bucle), cabeza].
@@ -73,6 +93,7 @@ public:
     ArchDescriptor expert_arch() const;
 
     const Shape& shape() const { return shape_; }
+    static constexpr const char* kTokens = "_ink.tokens";   // los ids del paso (INT32, hasta max_rows)
     static constexpr const char* kLogits = "_ink.logits";
     static constexpr const char* kHidden = "_ink.h";
     // La capa y la pasada de cada capa efectiva.
@@ -86,9 +107,12 @@ private:
               const std::string& out, uint32_t rows) const;
     void set_rows(Engine& engine, uint32_t rows);
     void alloc(Engine& engine, const std::string& name, std::vector<uint32_t> shape, DTypeID type, bool per_row = true);
+    std::string KV(uint32_t effective, const char* what) const;
 
     Shape shape_;
     uint32_t max_rows_ = 0, max_context_ = 0, cache_slots_ = 0, logit_rows_ = 1;
+    std::string state_ = kDefaultState;   // prefijo de la conversación en uso
+    bool default_state_ = false;           // prepare() reservó la del prefijo por defecto
     std::vector<std::string> owned_;     // búferes propios (con @ si son de filas)
     std::vector<std::string> per_row_;   // nombres que se ven con las filas del paso
 };

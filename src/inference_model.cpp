@@ -56,6 +56,123 @@ int env_i(const char* k, int def) {
 
 }  // namespace
 
+// Lo que sigue a la carga del texto en los modelos que van por el GraphBuilder: las marcas
+// del chat, la arquitectura, la caché de expertos y la memoria de trabajo del grafo.
+bool Model::finish_graph_model(Impl& s, uint32_t layers, std::string* error) {
+    // Las marcas del chat vienen del HNF. Las que un Qwen no trae son las de Qwen3.5
+    // (los convertidos antes de las marcas); un Gemma tiene que traerlas.
+    if (s.is_gemma4) s.chat = Model::Impl::chat_from_hnf_only();
+    {
+        const auto mark = [&](const char* key, std::string& value) {
+            value = s.model_config.get<std::string>(key, value);
+        };
+        mark("chat_turn_open", s.chat.turn_open);
+        mark("chat_turn_close", s.chat.turn_close);
+        mark("chat_think_open", s.chat.think_open);
+        mark("chat_think_close", s.chat.think_close);
+        mark("chat_assistant_role", s.chat.assistant_role);
+        mark("chat_assistant_thinking", s.chat.assistant_thinking);
+        mark("chat_assistant_no_thinking", s.chat.assistant_no_thinking);
+        mark("chat_system_thinking", s.chat.system_thinking);
+        mark("chat_system_no_thinking", s.chat.system_no_thinking);
+        mark("chat_image", s.chat.image);
+        mark("chat_audio", s.chat.audio);
+    }
+    if (s.chat.turn_open.empty() || s.chat.turn_close.empty() || s.chat.assistant_role.empty()) {
+        *error = "el HNF no trae las marcas del chat (chat_turn_open, chat_turn_close, "
+                 "chat_assistant_role): hay que convertirlo de nuevo";
+        return false;
+    }
+
+    auto ts = s.tokenizer->token_to_id(s.chat.turn_open);
+    auto te = s.tokenizer->token_to_id(s.chat.turn_close);
+    if (!ts || !te) {
+        *error = "el modelo no trae tokens de turno canonicos";
+        return false;
+    }
+    s.turn_start = *ts;
+    s.turn_end = *te;
+    s.eos_id = s.tokenizer->eos_token_id().value_or(s.is_gemma4 ? 1 : 151645);
+    if (!s.is_gemma4) {
+        s.think_open = s.tokenizer->token_to_id(s.chat.think_open);
+        s.think_close = s.tokenizer->token_to_id(s.chat.think_close);
+    }
+
+    // El grafo y sus buffers de trabajo son del MODELO: los comparten
+    // todas las sesiones, y por eso los turnos van en serie.
+    // Repartido, cada motor solo ve sus capas. Gemma no necesita detectar nada; el
+    // camino general detecta en la principal, que tiene la capa 0 y la primera de
+    // atención (gemma4_placement lo garantiza), y se le dice cuántas son en total.
+    s.arch = !s.split_active() ? s.gb.detect_architecture(*s.engine, "text", s.model_config)
+           : s.is_gemma4 ? gemma4_split_arch(s.model_config.num_hidden_layers())
+           : s.gb.detect_architecture(*s.engine, "text", s.model_config,
+                                      s.model_config.num_hidden_layers());
+    // Gemma lleva sus datos de MoE en su propia configuración: la caché los recibe en una
+    // copia de la arquitectura, para no cambiar por qué camino se construye el grafo.
+    ArchDescriptor cache_arch = s.arch;
+    if (s.is_gemma4) {
+        const Gemma4Config& gemma = s.loader.gemma4_config();
+        cache_arch.moe_experts = gemma.moe_experts;
+        cache_arch.moe_top_k = gemma.moe_top_k;
+        cache_arch.num_layers = layers;
+    }
+    if (const uint32_t slots = s.placement.expert_cache_slots; slots && cache_arch.has_moe()) {
+        s.arch.moe_cache_slots = cache_arch.moe_cache_slots = std::min(slots, cache_arch.moe_experts);
+        s.expert_cache = std::make_unique<ExpertCache>(*s.engine, cache_arch, s.arch.moe_cache_slots, &s.loader);
+        if (s.split_active()) {
+            s.secondary_engine->activate();
+            s.secondary_expert_cache = std::make_unique<ExpertCache>(*s.secondary_engine, cache_arch, s.arch.moe_cache_slots,
+                                                                     &s.secondary_loader);
+            s.engine->activate();
+        }
+        const size_t reserva = s.expert_cache->reserve_bytes() +
+            (s.secondary_expert_cache ? s.secondary_expert_cache->reserve_bytes() : 0);
+        std::cerr << "[modelo] caché de expertos: " << s.arch.moe_cache_slots << " de " << cache_arch.moe_experts
+                  << " por capa en VRAM, el resto se lee de RAM";
+        if (reserva) std::cerr << " (reserva anclada de " << reserva / (1024 * 1024) << " MB, uno de los huecos libre)";
+        else std::cerr << " (" << expert_memory_name(s.loader.expert_memory()) << ")";
+        std::cerr << std::endl;
+    }
+    if (s.is_gemma4 && s.loader.gemma4_config().has_flag(GEMMA4_EXT_FLAG_MOE)) {
+        const auto problems = validate_gemma4_moe_tensors(
+            s.loader.gemma4_config(), s.model_config.hidden_size(), s.loader.tensors());
+        if (!problems.empty()) {
+            *error = "HNF MoE incoherente: " + problems.front();
+            return false;
+        }
+    }
+    // Gemma de solo texto nunca prefillea más de kPrefillChunk.
+    // Conservar el techo multimodal para los demás caminos.
+    const uint32_t scratch_tokens = max_prefill_tanda(s.loader, s.is_gemma4);
+    s.engine->tensors().allocate_and_register(
+        "input_tokens", {1, scratch_tokens}, dtype::INT32());
+    if (s.is_gemma4) {
+        s.gb.gemma4().allocate_scratch(*s.engine, s.model_config,
+                                     s.loader.gemma4_config(), s.arch,
+                                     1, scratch_tokens);
+        if (s.split_active()) {
+            s.secondary_engine->activate();
+            s.secondary_gb.gemma4().allocate_scratch(*s.secondary_engine, s.model_config,
+                                                   s.loader.gemma4_config(), s.arch,
+                                                   1, scratch_tokens);
+            s.engine->activate();
+            s.split = std::make_unique<Gemma4SplitForward>(*s.engine, *s.secondary_engine, "_s.hidden");
+        }
+    } else {
+        s.gb.allocate_scratch(*s.engine, s.model_config, s.arch,
+                              1, scratch_tokens);
+        if (s.split_active()) {
+            s.secondary_engine->activate();
+            s.secondary_gb.allocate_scratch(*s.secondary_engine, s.model_config, s.arch, 1, scratch_tokens);
+            s.engine->activate();
+            // Con hyper-connections (Qwen4) lo que pasa de una GPU a otra son las corrientes.
+            s.split = std::make_unique<Gemma4SplitForward>(*s.engine, *s.secondary_engine,
+                                                           s.arch.has_hc() ? "_s.hc" : "_s.hidden");
+        }
+    }
+    return true;
+}
+
 Model::Model() : impl_(std::make_unique<Impl>()) {}
 Model::~Model() = default;
 const Model::Info& Model::info() const { return impl_->info; }
@@ -143,30 +260,37 @@ std::shared_ptr<Model> Model::load(const Config& config, std::string* error) {
         // VRAM y el plan necesita la ventana ya: se fija una moderada (el tope puede bajarla).
         uint32_t plan_seq = config.max_seq_len;
         bool auto_window = config.auto_max_seq_len;
-        if (auto_window) {
-            const uint32_t limit = s.loader.config().get<uint32_t>("max_position_embeddings", 0);
-            const Gemma4Placement roomy = gemma4_placement(s.loader, kVentanaMinima, kPrefillChunk,
-                                                           max_prefill_tanda(s.loader, s.is_gemma4));
-            if (roomy.fit == Gemma4Fit::Single && roomy.expert_cache_slots == 0 && !roomy.vision_dropped) {
-                plan_seq = kVentanaMinima;
-            } else {
-                auto_window = false;
-                plan_seq = kVentanaAjustada;   // el tope solo puede bajarla
-                if (config.auto_max_seq_cap) plan_seq = std::min(plan_seq, config.auto_max_seq_cap);
-                if (limit) plan_seq = std::min(plan_seq, limit);
-                plan_seq = std::max(plan_seq, kVentanaMinima);
-                std::cerr << "[modelo] ventana automática: el modelo no cabe entero, se fija en "
-                          << plan_seq << " tokens" << std::endl;
+        const bool inkling = is_inkling2(s.loader);
+        if (inkling) {
+            // Inkling 2 lleva su propio plan: los expertos que no caben van a la caché.
+            if (!plan_inkling2(s, config, plan_seq, error)) return nullptr;
+            auto_window = false;
+        } else {
+            if (auto_window) {
+                const uint32_t limit = s.loader.config().get<uint32_t>("max_position_embeddings", 0);
+                const Gemma4Placement roomy = gemma4_placement(s.loader, kVentanaMinima, kPrefillChunk,
+                                                               max_prefill_tanda(s.loader, s.is_gemma4));
+                if (roomy.fit == Gemma4Fit::Single && roomy.expert_cache_slots == 0 && !roomy.vision_dropped) {
+                    plan_seq = kVentanaMinima;
+                } else {
+                    auto_window = false;
+                    plan_seq = kVentanaAjustada;   // el tope solo puede bajarla
+                    if (config.auto_max_seq_cap) plan_seq = std::min(plan_seq, config.auto_max_seq_cap);
+                    if (limit) plan_seq = std::min(plan_seq, limit);
+                    plan_seq = std::max(plan_seq, kVentanaMinima);
+                    std::cerr << "[modelo] ventana automática: el modelo no cabe entero, se fija en "
+                              << plan_seq << " tokens" << std::endl;
+                }
             }
-        }
-        s.placement = gemma4_placement(s.loader, plan_seq, kPrefillChunk, max_prefill_tanda(s.loader, s.is_gemma4));
-        if (s.placement.fit == Gemma4Fit::NoFit) {
-            *error = "el modelo no cabe en las GPUs disponibles con un contexto de " +
-                     std::to_string(plan_seq) + " tokens";
-            return nullptr;
-        }
-        if (s.placement.vision_dropped) {
-            std::cerr << "[modelo] la visión no cabe junto al texto: se abre solo el texto" << std::endl;
+            s.placement = gemma4_placement(s.loader, plan_seq, kPrefillChunk, max_prefill_tanda(s.loader, s.is_gemma4));
+            if (s.placement.fit == Gemma4Fit::NoFit) {
+                *error = "el modelo no cabe en las GPUs disponibles con un contexto de " +
+                         std::to_string(plan_seq) + " tokens";
+                return nullptr;
+            }
+            if (s.placement.vision_dropped) {
+                std::cerr << "[modelo] la visión no cabe junto al texto: se abre solo el texto" << std::endl;
+            }
         }
         s.split_boundary = s.placement.boundary;
         // Si el modelo solo cabe con caché de expertos, los dos cargadores dejan la copia
@@ -296,120 +420,11 @@ std::shared_ptr<Model> Model::load(const Config& config, std::string* error) {
             return nullptr;
         }
         s.is_gemma4 = s.loader.has_gemma4_config();
-        // Las marcas del chat vienen del HNF. Las que un Qwen no trae son las de Qwen3.5
-        // (los convertidos antes de las marcas); un Gemma tiene que traerlas.
-        if (s.is_gemma4) s.chat = Model::Impl::chat_from_hnf_only();
-        {
-            const auto mark = [&](const char* key, std::string& value) {
-                value = s.model_config.get<std::string>(key, value);
-            };
-            mark("chat_turn_open", s.chat.turn_open);
-            mark("chat_turn_close", s.chat.turn_close);
-            mark("chat_think_open", s.chat.think_open);
-            mark("chat_think_close", s.chat.think_close);
-            mark("chat_assistant_role", s.chat.assistant_role);
-            mark("chat_assistant_thinking", s.chat.assistant_thinking);
-            mark("chat_assistant_no_thinking", s.chat.assistant_no_thinking);
-            mark("chat_system_thinking", s.chat.system_thinking);
-            mark("chat_system_no_thinking", s.chat.system_no_thinking);
-            mark("chat_image", s.chat.image);
-            mark("chat_audio", s.chat.audio);
-        }
-        if (s.chat.turn_open.empty() || s.chat.turn_close.empty() || s.chat.assistant_role.empty()) {
-            *error = "el HNF no trae las marcas del chat (chat_turn_open, chat_turn_close, "
-                     "chat_assistant_role): hay que convertirlo de nuevo";
-            return nullptr;
-        }
-
-        auto ts = s.tokenizer->token_to_id(s.chat.turn_open);
-        auto te = s.tokenizer->token_to_id(s.chat.turn_close);
-        if (!ts || !te) {
-            *error = "el modelo no trae tokens de turno canonicos";
-            return nullptr;
-        }
-        s.turn_start = *ts;
-        s.turn_end = *te;
-        s.eos_id = s.tokenizer->eos_token_id().value_or(s.is_gemma4 ? 1 : 151645);
-        if (!s.is_gemma4) {
-            s.think_open = s.tokenizer->token_to_id(s.chat.think_open);
-            s.think_close = s.tokenizer->token_to_id(s.chat.think_close);
-        }
         s.max_seq_len = plan_seq;
         s.base_temperature = config.temperature;
-
-        // El grafo y sus buffers de trabajo son del MODELO: los comparten
-        // todas las sesiones, y por eso los turnos van en serie.
-        // Repartido, cada motor solo ve sus capas. Gemma no necesita detectar nada; el
-        // camino general detecta en la principal, que tiene la capa 0 y la primera de
-        // atención (gemma4_placement lo garantiza), y se le dice cuántas son en total.
-        s.arch = !s.split_active() ? s.gb.detect_architecture(*s.engine, "text", s.model_config)
-               : s.is_gemma4 ? gemma4_split_arch(s.model_config.num_hidden_layers())
-               : s.gb.detect_architecture(*s.engine, "text", s.model_config,
-                                          s.model_config.num_hidden_layers());
-        // Gemma lleva sus datos de MoE en su propia configuración: la caché los recibe en una
-        // copia de la arquitectura, para no cambiar por qué camino se construye el grafo.
-        ArchDescriptor cache_arch = s.arch;
-        if (s.is_gemma4) {
-            const Gemma4Config& gemma = s.loader.gemma4_config();
-            cache_arch.moe_experts = gemma.moe_experts;
-            cache_arch.moe_top_k = gemma.moe_top_k;
-            cache_arch.num_layers = layers;
-        }
-        if (const uint32_t slots = s.placement.expert_cache_slots; slots && cache_arch.has_moe()) {
-            s.arch.moe_cache_slots = cache_arch.moe_cache_slots = std::min(slots, cache_arch.moe_experts);
-            s.expert_cache = std::make_unique<ExpertCache>(*s.engine, cache_arch, s.arch.moe_cache_slots, &s.loader);
-            if (s.split_active()) {
-                s.secondary_engine->activate();
-                s.secondary_expert_cache = std::make_unique<ExpertCache>(*s.secondary_engine, cache_arch, s.arch.moe_cache_slots,
-                                                                         &s.secondary_loader);
-                s.engine->activate();
-            }
-            const size_t reserva = s.expert_cache->reserve_bytes() +
-                (s.secondary_expert_cache ? s.secondary_expert_cache->reserve_bytes() : 0);
-            std::cerr << "[modelo] caché de expertos: " << s.arch.moe_cache_slots << " de " << cache_arch.moe_experts
-                      << " por capa en VRAM, el resto se lee de RAM";
-            if (reserva) std::cerr << " (reserva anclada de " << reserva / (1024 * 1024) << " MB, uno de los huecos libre)";
-            else std::cerr << " (" << expert_memory_name(s.loader.expert_memory()) << ")";
-            std::cerr << std::endl;
-        }
-        if (s.is_gemma4 && s.loader.gemma4_config().has_flag(GEMMA4_EXT_FLAG_MOE)) {
-            const auto problems = validate_gemma4_moe_tensors(
-                s.loader.gemma4_config(), s.model_config.hidden_size(), s.loader.tensors());
-            if (!problems.empty()) {
-                *error = "HNF MoE incoherente: " + problems.front();
-                return nullptr;
-            }
-        }
-        // Gemma de solo texto nunca prefillea más de kPrefillChunk.
-        // Conservar el techo multimodal para los demás caminos.
+        if (inkling ? !finish_inkling2(s, error) : !finish_graph_model(s, layers, error)) return nullptr;
         const bool multimodal_file = !config.multimodal_hnf_path.empty();
         const uint32_t scratch_tokens = max_prefill_tanda(s.loader, s.is_gemma4);
-        s.engine->tensors().allocate_and_register(
-            "input_tokens", {1, scratch_tokens}, dtype::INT32());
-        if (s.is_gemma4) {
-            s.gb.gemma4().allocate_scratch(*s.engine, s.model_config,
-                                         s.loader.gemma4_config(), s.arch,
-                                         1, scratch_tokens);
-            if (s.split_active()) {
-                s.secondary_engine->activate();
-                s.secondary_gb.gemma4().allocate_scratch(*s.secondary_engine, s.model_config,
-                                                       s.loader.gemma4_config(), s.arch,
-                                                       1, scratch_tokens);
-                s.engine->activate();
-                s.split = std::make_unique<Gemma4SplitForward>(*s.engine, *s.secondary_engine, "_s.hidden");
-            }
-        } else {
-            s.gb.allocate_scratch(*s.engine, s.model_config, s.arch,
-                                  1, scratch_tokens);
-            if (s.split_active()) {
-                s.secondary_engine->activate();
-                s.secondary_gb.allocate_scratch(*s.secondary_engine, s.model_config, s.arch, 1, scratch_tokens);
-                s.engine->activate();
-                // Con hyper-connections (Qwen4) lo que pasa de una GPU a otra son las corrientes.
-                s.split = std::make_unique<Gemma4SplitForward>(*s.engine, *s.secondary_engine,
-                                                               s.arch.has_hc() ? "_s.hc" : "_s.hidden");
-            }
-        }
 
         // Sin penalización de repetición por defecto, en ninguna familia. Hasta el 19/11 lo
         // que no era Gemma 4 heredaba la del oráculo (1,15 y 0,1 por frecuencia). Con el
@@ -429,7 +444,7 @@ std::shared_ptr<Model> Model::load(const Config& config, std::string* error) {
         const ModelCapabilities caps = inspect_model_capabilities(s.loader);
         const auto* vision = caps.find(ModelModality::Vision);
         // Solo si el plan le encontró sitio: si no, el modelo abre con texto y no anuncia visión.
-        if (vision && vision->status == AdapterStatus::RuntimeReady &&
+        if (!inkling && vision && vision->status == AdapterStatus::RuntimeReady &&
             s.placement.vision != Gemma4VisionPlace::None) {
             std::string adapter_error;
             // The scratch bounds what any adapter may prefill: 6k for the
@@ -469,7 +484,7 @@ std::shared_ptr<Model> Model::load(const Config& config, std::string* error) {
         }
         // Qwen3.5: su torre no pasa por los adaptadores de Gemma; se reconoce por las
         // propiedades que deja el conversor y no ocupa VRAM hasta que llega una imagen.
-        if (!s.multimodal && !s.is_gemma4 && s.loader.has_block(BLOCK_VISION)) {
+        if (!inkling && !s.multimodal && !s.is_gemma4 && s.loader.has_block(BLOCK_VISION)) {
             Qwen35VisionConfig vision_config;
             if (vision_config.read(s.model_config)) {
                 s.multimodal = std::make_unique<Qwen35VisionAdapter>(s, vision_config, scratch_tokens);
@@ -563,7 +578,7 @@ std::shared_ptr<Model> Model::load(const Config& config, std::string* error) {
                       << libre / kMiB << " MiB, reserva " << reserva / kMiB << " MiB, KV "
                       << kv_bytes(elegida) / kMiB << " MiB)" << std::endl;
         }
-        s.info.architecture = caps.text_architecture;
+        s.info.architecture = inkling ? "inkling2" : caps.text_architecture;
         s.info.max_seq_len = s.max_seq_len;
         // Solo se anuncia lo que el ejecutable puede cumplir de verdad.
         if (s.multimodal) s.info.vision_adapter = s.multimodal->id();

@@ -32,7 +32,7 @@ int32_t InferenceSession::Impl::forward_one(int32_t token, cudaStream_t stream) 
     }
     if (position() % LinearState::kEvery == 0) snapshot(false);
     if (kv_tracked) kv_tokens.push_back(token);
-    auto* logits = gb.get_logits(*engine);
+    auto* logits = state->logits();
     return sampler.sample((const half*)logits->ptr, model_config.vocab_size(),
                           sample_config, stream);
 }
@@ -89,7 +89,7 @@ std::optional<int32_t> InferenceSession::Impl::forward_batch(
             report();
             continue;
         }
-        auto* logits = gb.get_logits(*engine);
+        auto* logits = state->logits();
         next = sampler.sample((const half*)logits->ptr, model_config.vocab_size(),
                               sample_config, stream);
         done += n;

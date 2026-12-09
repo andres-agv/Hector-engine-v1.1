@@ -94,6 +94,18 @@ public:
         reset();
     }
 
+    // Un bloque de `bytes` a cero sin vistas propias: quien lo pide registra las suyas (los
+    // estados de las convoluciones de Inkling 2). Las copias y el rebobinado, igual que arriba.
+    float* allocate_raw(size_t bytes) {
+        if (cudaMalloc(&data_, bytes) != cudaSuccess) {
+            data_ = nullptr;
+            throw std::runtime_error("no pude reservar el estado recurrente");
+        }
+        bytes_ = bytes;
+        reset();
+        return data_;
+    }
+
     // Las vistas registradas no deben sobrevivir a la memoria.
     void release(Engine& engine) {
         for (const std::string& name : names_) engine.tensors().remove(name);

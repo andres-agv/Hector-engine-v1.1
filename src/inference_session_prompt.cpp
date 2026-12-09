@@ -22,6 +22,12 @@ std::vector<int32_t> InferenceSession::Impl::encode(
         }
     }
     const std::vector<ChatMessage>& messages_ref = msgs;
+    if (M.inkling) {
+        const std::string& effort = no_thinking ? M.chat.system_no_thinking : M.chat.system_thinking;
+        auto ids = encode_inkling2_chat(*tokenizer, messages_ref, position() == 0, effort, error);
+        if (ids.empty()) *error_code = "unsupported_role";
+        return ids;
+    }
     if (is_gemma4) {
         // Gemma 4 no admite un `system` nuevo entre turnos: su plantilla lo
         // fusiona con el primer user. En vez de inventarnos un encaje, se

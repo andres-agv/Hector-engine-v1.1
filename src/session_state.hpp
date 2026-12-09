@@ -4,12 +4,13 @@
 // grafo sobre él. InferenceSession::Impl lleva lo común (los tokens que hay en el KV, las anclas,
 // el muestreo, el turno) y le pide a esto lo demás sin preguntar qué modelo es.
 //
-// Hoy hay dos:
-//   session_state_plain.cpp   KV normal y, si las hay, capas lineales (familia Qwen3.5)
-//   session_state_gemma4.cpp  Gemma 4: anillos en las capas deslizantes
-// Los dos funcionan con el modelo en una GPU o repartido en dos; esa parte, común, la lleva
-// GraphSessionState (session_state_graph.cpp). Un modelo con otro estado (las convoluciones de
-// Inkling 2, por ejemplo) implementa SessionState en vez de añadir ramas a la sesión.
+// Hoy hay tres:
+//   session_state_plain.cpp    KV normal y, si las hay, capas lineales (familia Qwen3.5)
+//   session_state_gemma4.cpp   Gemma 4: anillos en las capas deslizantes
+//   session_state_inkling2.cpp Inkling 2: su propio paso (Inkling2Model), K/V y convoluciones
+// Los dos primeros funcionan con el modelo en una GPU o repartido en dos; esa parte, común, la
+// lleva GraphSessionState (session_state_graph.cpp). Un modelo con otro estado implementa
+// SessionState en vez de añadir ramas a la sesión.
 
 #include "engine.hpp"
 #include "gemma4_split.hpp"
@@ -22,6 +23,9 @@
 #include <string>
 
 namespace helios {
+
+class ExpertCache;
+class Inkling2Model;
 
 // Lo que el estado necesita del modelo cargado (Model::Impl), sin depender de él.
 struct SessionModel {
@@ -38,6 +42,8 @@ struct SessionModel {
     uint32_t split_boundary = 0;
     // La tanda más grande que empuja un prefill (max_prefill_tanda): decide el anillo de Gemma.
     uint32_t max_prefill = 0;
+    // Inkling 2: el modelo (su paso y sus búferes, compartidos por las sesiones).
+    Inkling2Model* inkling = nullptr;
 };
 
 class SessionState {
@@ -71,9 +77,11 @@ public:
 
     // Un paso del grafo con los tokens que ya están en `input_tokens`, desde el puesto `pos`:
     // el decode de uno (con grafo CUDA si se puede) o el prefill de `n`. Deja los logits del
-    // último donde los lee GraphBuilder::get_logits.
+    // último en logits().
     virtual void decode(uint32_t pos) = 0;
     virtual void prefill(uint32_t pos, uint32_t n) = 0;
+    // Los logits del último token del último paso: FP16, uno por palabra del vocabulario.
+    virtual TensorInfo* logits() = 0;
     // Tras un prefill o al vaciar: el decode reconstruye sus vistas y su grafo.
     virtual void invalidate_graphs() = 0;
     // Vuelve a intentar el grafo CUDA aunque haya fallado antes, y pone a cero las cuentas.
@@ -102,6 +110,7 @@ public:
     void invalidate_graphs() override;
     void retry_graphs() override;
     void sync() override;
+    TensorInfo* logits() override { return m_.gb.get_logits(m_.engine); }
 
 protected:
     // El paso de `seq` tokens desde `pos` con el modelo en una GPU.
@@ -132,5 +141,6 @@ private:
 // Elige el estado de la familia del modelo.
 std::unique_ptr<SessionState> make_plain_session_state(const SessionModel& model);
 std::unique_ptr<SessionState> make_gemma4_session_state(const SessionModel& model);
+std::unique_ptr<SessionState> make_inkling2_session_state(const SessionModel& model);
 
 }  // namespace helios

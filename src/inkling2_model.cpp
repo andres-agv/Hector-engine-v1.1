@@ -20,7 +20,6 @@ const std::string kPrefix = "text.";
 std::string W(const std::string& name) { return kPrefix + name; }
 std::string L(uint32_t layer, const std::string& name) { return kPrefix + "layer" + std::to_string(layer) + "." + name; }
 std::string S(const std::string& name) { return "_ink." + name; }
-std::string KV(uint32_t effective, const char* what) { return "_ink.kv" + std::to_string(effective) + "." + what; }
 
 OpTypeID ink_op(const char* name) { return OpTypeRegistry::instance().get_id(name); }
 
@@ -107,8 +106,12 @@ void Inkling2Model::alloc(Engine& engine, const std::string& name, std::vector<u
     if (per_row) per_row_.push_back(name);
 }
 
+std::string Inkling2Model::KV(uint32_t effective, const char* what) const {
+    return state_ + std::to_string(effective) + "." + what;
+}
+
 void Inkling2Model::prepare(Engine& engine, const ModelConfig& config, uint32_t max_rows, uint32_t max_context,
-                            uint32_t logit_rows) {
+                            uint32_t logit_rows, bool with_state) {
     release(engine);
     shape_ = read_shape(engine, config);
     max_rows_ = max_rows;
@@ -147,31 +150,89 @@ void Inkling2Model::prepare(Engine& engine, const ModelConfig& config, uint32_t 
     // Estados de bloque: la entrada de cada capa frontera de cada capa efectiva.
     for (uint32_t e = 0; e < s.effective_layers(); ++e) {
         if (layer_of(e) % s.block == 0) alloc(engine, S("blk" + std::to_string(e)), {R, H}, f32);
-        alloc(engine, KV(e, "k"), {max_context, KVD}, f16, false);
-        alloc(engine, KV(e, "v"), {max_context, KVD}, f16, false);
-        alloc(engine, KV(e, "ck"), {s.conv - 1, KVD}, f32, false);
-        alloc(engine, KV(e, "cv"), {s.conv - 1, KVD}, f32, false);
-        alloc(engine, KV(e, "ca"), {s.conv - 1, H}, f32, false);
-        alloc(engine, KV(e, "cm"), {s.conv - 1, H}, f32, false);
     }
-    reset(engine);
+    if (with_state) {
+        allocate_state(engine, kDefaultState, max_context);
+        default_state_ = true;
+        use_state(kDefaultState, max_context);
+    }
+}
+
+// La caché K/V y los estados de las convoluciones de cada capa efectiva, con el prefijo de una
+// conversación: lo que cambia de una sesión a otra.
+size_t Inkling2Model::state_bytes() const {
+    const Shape& s = shape_;
+    return size_t(s.effective_layers()) * (s.conv - 1) * (2 * s.kv_heads * s.head_dim + 2 * s.hidden) * sizeof(float);
+}
+
+void Inkling2Model::allocate_state(Engine& engine, const std::string& prefix, uint32_t max_context, float* block) {
+    const Shape& s = shape_;
+    const uint32_t H = s.hidden, KVD = s.kv_heads * s.head_dim;
+    const std::string saved = state_;
+    state_ = prefix;
+    float* at = block;
+    const auto conv_state = [&](const std::string& name, uint32_t width) {
+        if (!block) {
+            engine.tensors().allocate_and_register(name, {s.conv - 1, width}, dtype::FP32());
+            return;
+        }
+        TensorInfo info;
+        info.ptr = at;
+        info.shape = {s.conv - 1, width};
+        info.dtype = dtype::FP32();
+        info.size_bytes = size_t(s.conv - 1) * width * sizeof(float);
+        info.owns_memory = false;
+        engine.tensors().register_tensor(name, info);
+        at += size_t(s.conv - 1) * width;
+    };
+    for (uint32_t e = 0; e < s.effective_layers(); ++e) {
+        engine.tensors().allocate_and_register(KV(e, "k"), {max_context, KVD}, dtype::FP16());
+        engine.tensors().allocate_and_register(KV(e, "v"), {max_context, KVD}, dtype::FP16());
+        conv_state(KV(e, "ck"), KVD);
+        conv_state(KV(e, "cv"), KVD);
+        conv_state(KV(e, "ca"), H);
+        conv_state(KV(e, "cm"), H);
+    }
+    if (!block) reset_state(engine, prefix);
+    state_ = saved;
+}
+
+void Inkling2Model::release_state(Engine& engine, const std::string& prefix) {
+    const std::string saved = state_;
+    state_ = prefix;
+    for (uint32_t e = 0; e < shape_.effective_layers(); ++e) {
+        for (const char* what : {"k", "v", "ck", "cv", "ca", "cm"}) {
+            if (engine.tensors().exists(KV(e, what))) engine.tensors().remove(KV(e, what));
+        }
+    }
+    state_ = saved;
+}
+
+void Inkling2Model::reset_state(Engine& engine, const std::string& prefix) {
+    const std::string saved = state_;
+    state_ = prefix;
+    for (uint32_t e = 0; e < shape_.effective_layers(); ++e) {
+        for (const char* what : {"ck", "cv", "ca", "cm"}) {
+            TensorInfo* t = engine.tensors().get(KV(e, what));
+            if (!t || cudaMemset(t->ptr, 0, t->size_bytes) != cudaSuccess) {
+                state_ = saved;
+                throw std::runtime_error("Inkling 2: no pude vaciar los estados");
+            }
+        }
+    }
+    state_ = saved;
 }
 
 void Inkling2Model::release(Engine& engine) {
+    if (default_state_) release_state(engine, kDefaultState);
+    default_state_ = false;
     for (const std::string& name : per_row_) engine.tensors().remove(name);
     for (const std::string& name : owned_) engine.tensors().remove(name);
     owned_.clear();
     per_row_.clear();
 }
 
-void Inkling2Model::reset(Engine& engine) {
-    for (uint32_t e = 0; e < shape_.effective_layers(); ++e) {
-        for (const char* what : {"ck", "cv", "ca", "cm"}) {
-            TensorInfo* t = engine.tensors().get(KV(e, what));
-            if (cudaMemset(t->ptr, 0, t->size_bytes) != cudaSuccess) throw std::runtime_error("Inkling 2: no pude vaciar los estados");
-        }
-    }
-}
+void Inkling2Model::reset(Engine& engine) { reset_state(engine, state_); }
 
 // Vistas con las filas del paso sobre los búferes de filas: los kernels de expertos y las GEMM
 // sacan los tokens de la forma.
