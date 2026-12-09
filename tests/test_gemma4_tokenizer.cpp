@@ -65,7 +65,10 @@ int main(int argc, char** argv) {
     require(tokenizer->is_htf_v13(), "expected HTF v1.3");
     require(tokenizer->encoding_type() == helios::EncodingType::BPE, "expected BPE");
     require(tokenizer->vocab_size() == 262144, "vocab size must be 262144");
-    require(tokenizer->merge_count() == 514906, "merge count must be 514906");
+    // Google quitó 219 tokens rotos del tokenizador el 2026-11-03: los checkpoints de antes traen
+    // 514906 merges y los de después 514653. Valen los dos; los ids que se comprueban no cambian.
+    require(tokenizer->merge_count() == 514906 || tokenizer->merge_count() == 514653,
+            "merge count must be 514906 (before 2026-11-03) or 514653");
     require(tokenizer->added_token_count() == 24, "added-token count must be 24");
     require(!tokenizer->byte_level(), "Gemma 4 is not GPT-2 ByteLevel");
     require(tokenizer->byte_fallback(), "Gemma 4 requires byte fallback");
