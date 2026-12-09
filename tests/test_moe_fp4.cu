@@ -5,12 +5,15 @@
 //   VRAM y otro leído de la copia), y la entrada de cada experto por su lado. Con 288 columnas las filas no
 //   quedan alineadas (se leen byte a byte); con 384, múltiplo de 128, sí (se leen por palabras).
 // - La descompresión a FP16 del prefill, que tiene que ser exacta (código · escala cabe en FP16).
+// - El producto directo del prefill con pocos tokens por experto (launch_matmul_fp4_few), con 1 a 16
+//   tokens, y el de muchos (descompresión y cuBLAS con el factor como alpha), contra la CPU.
 // - El camino del prefill entero (run_moe_experts_reference) frente al decode, con el factor como alpha.
 #include "kernels.hpp"
 
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -153,8 +156,38 @@ void check_format(MoeWeights format, const char* name, int cols) {
     for (size_t i = 0; i < dense.size(); ++i) {
         require(dense[i] == experts[3].values[i], std::string(name) + ": la descompresión no es exacta en " + std::to_string(i));
     }
+    // Prefill: M tokens contra el experto 3, por el producto directo (M ≤ kFp4FewRows) o descomprimido.
+    const float f3 = format == MoeWeights::NVFP4 ? factor[3] : 1.0f;
+    double worst = 0;
+    for (int M : {1, 3, 7, 16, 21}) {
+        std::vector<half> xs(size_t(M) * cols);
+        for (auto& x : xs) x = __float2half(gauss(rng));
+        std::vector<double> expect(size_t(M) * rows);
+        for (int m = 0; m < M; ++m)
+            for (int r = 0; r < rows; ++r) {
+                double acc = 0;
+                for (int c = 0; c < cols; ++c)
+                    acc += double(__half2float(xs[size_t(m) * cols + c])) * experts[3].values[size_t(r) * cols + c];
+                expect[size_t(m) * rows + r] = acc * f3;
+            }
+        half* d_xs = upload(xs);
+        half* d_res = nullptr;
+        require(cudaMalloc(&d_res, size_t(M) * rows * 2) == cudaSuccess, "cudaMalloc");
+        if (M <= kFp4FewRows) {
+            launch_matmul_fp4_few(d_xs, d_all + 3 * stride, format, d_res, M, cols, rows, f3, nullptr);
+        } else {
+            launch_dequant_fp4(d_all + 3 * stride, format, d_dense, rows, cols, nullptr);
+            launch_matmul_fp16_cublas_scaled(d_xs, d_dense, d_res, M, cols, rows, f3, nullptr);
+        }
+        const double e = rel(to_float(d_res, size_t(M) * rows), expect);
+        require(e < 2e-3, std::string(name) + ": prefill con " + std::to_string(M) + " tokens, error " + std::to_string(e));
+        worst = std::max(worst, e);
+        cudaFree(d_xs);
+        cudaFree(d_res);
+    }
     require(cudaDeviceSynchronize() == cudaSuccess, "sincronizar");
-    std::printf("%s, %d columnas: GEMV %.2e, con caché %.2e, descompresión exacta\n", name, cols, plain, cached);
+    std::printf("%s, %d columnas: GEMV %.2e, con caché %.2e, descompresión exacta, prefill %.2e\n", name, cols, plain,
+                cached, worst);
     for (void* p : std::initializer_list<void*>{d_all, d_factor, d_chosen, d_input, d_out, d_slots, d_map, d_dense}) cudaFree(p);
 }
 

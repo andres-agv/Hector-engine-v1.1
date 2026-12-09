@@ -78,9 +78,12 @@ inline uint32_t max_prefill_tanda(const HnfLoader& loader, bool is_gemma4) {
 // Inkling 2 (inference_model_inkling2.cpp).
 bool is_inkling2(const HnfLoader& loader);
 // Su formato de chat: `<|message_user|><|content_text|>…<|end_message|>`, con el esfuerzo de
-// razonamiento en un `system` antes del primer mensaje que no lo es (solo en el primer turno).
+// razonamiento en un `system` antes del primer mensaje que no lo es (solo en el primer turno). Con
+// `images`, antes del último mensaje de la persona va un mensaje de imagen por cada una
+// (`<|message_user|><|content_image|>` + `image_marker` + `<|end_message|>`), como en su plantilla.
 std::vector<int32_t> encode_inkling2_chat(const HTFTokenizer& tokenizer, const std::vector<ChatMessage>& messages,
-                                          bool first_turn, const std::string& effort, std::string* error);
+                                          bool first_turn, const std::string& effort, std::string* error,
+                                          size_t images = 0, const std::string& image_marker = {});
 
 struct OwnedStream {
     cudaStream_t handle = nullptr;

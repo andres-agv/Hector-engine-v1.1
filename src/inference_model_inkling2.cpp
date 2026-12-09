@@ -7,8 +7,8 @@
 // con menos, casi cada token lee de la RAM la mayoría de sus expertos.
 
 #include "inference_session_internal.hpp"
+#include "inkling2_vision_adapter.hpp"
 #include "host_ram.hpp"
-#include "model_capabilities.hpp"
 
 #include <algorithm>
 #include <cstdlib>
@@ -18,10 +18,16 @@ namespace helios {
 namespace {
 
 constexpr uint64_t kMiB = 1024ull * 1024;
-// Filas de los búferes del paso: un prefill más largo se da en trozos de estas.
-constexpr uint32_t kStepRows = 256;
+// Filas de los búferes del paso: un prefill más largo se da en trozos de estas. Cada trozo lee una vez
+// de la RAM los expertos que no están en VRAM, así que trozos grandes leen menos: con 1024 filas el
+// prefill de 1046 tokens va a 324 tok/s y con 256 a 161 (4070 Ti, 63 huecos), por 244 MiB más de VRAM.
+constexpr uint32_t kStepRows = 1024;
 // Lo que no son pesos ni K/V: los búferes del paso con kStepRows filas, cuBLAS y margen.
-constexpr uint64_t kStepReserve = 1024 * kMiB;
+constexpr uint64_t kStepReserve = 1280 * kMiB;
+// La torre de visión, si el HNF la trae: los pesos van del fichero capa a capa a una ventana y la memoria
+// de trabajo (sobre todo las puntuaciones de la atención, cabezas × parches² en FP16) se pide al pasar
+// cada imagen; con el tope de 2.304 parches, unos 300 MiB.
+constexpr uint64_t kVisionReserve = 384 * kMiB;
 constexpr uint32_t kMinSlots = 32;
 constexpr uint32_t kWindowDefault = 8192, kWindowMin = 2048, kWindowStep = 1024;
 
@@ -32,6 +38,7 @@ constexpr const char* kSystem = "<|message_system|>";
 constexpr const char* kTool = "<|message_tool|>";
 constexpr const char* kText = "<|content_text|>";
 constexpr const char* kThinking = "<|content_thinking|>";
+constexpr const char* kImage = "<|content_image|>";
 constexpr const char* kEnd = "<|end_message|>";
 constexpr const char* kEndSampling = "<|content_model_end_sampling|>";
 
@@ -42,14 +49,29 @@ bool is_inkling2(const HnfLoader& loader) {
 }
 
 std::vector<int32_t> encode_inkling2_chat(const HTFTokenizer& tokenizer, const std::vector<ChatMessage>& messages,
-                                          bool first_turn, const std::string& effort, std::string* error) {
+                                          bool first_turn, const std::string& effort, std::string* error,
+                                          size_t images, const std::string& image_marker) {
     std::string text;
     bool effort_done = !first_turn;
     const auto put_effort = [&]() {
         text += std::string(kSystem) + kText + effort + kEnd;
         effort_done = true;
     };
-    for (const ChatMessage& m : messages) {
+    // Las imágenes del turno, cada una en su mensaje, delante del último de la persona.
+    size_t last_user = messages.size();
+    for (size_t i = messages.size(); i-- > 0;) {
+        if (messages[i].role == "user") { last_user = i; break; }
+    }
+    if (images && last_user == messages.size()) {
+        *error = "Inkling 2: las imágenes van con un mensaje de la persona";
+        return {};
+    }
+    for (size_t i = 0; i < messages.size(); ++i) {
+        const ChatMessage& m = messages[i];
+        if (i == last_user) {
+            if (!effort_done) put_effort();
+            for (size_t k = 0; k < images; ++k) text += std::string(kUser) + kImage + image_marker + kEnd;
+        }
         const char* role = m.role == "user" ? kUser : m.role == "assistant" ? kModel
                          : m.role == "system" ? kSystem : m.role == "tool" ? kTool : nullptr;
         if (!role) {
@@ -93,7 +115,9 @@ bool Model::plan_inkling2(Impl& s, const Config& config, uint32_t& window, std::
         *error = "no pude medir la VRAM libre";
         return false;
     }
-    uint64_t reserve = kStepReserve + std::max<uint64_t>(256 * kMiB, uint64_t(total) * 3 / 100);
+    Inkling2VisionConfig vision;
+    uint64_t reserve = kStepReserve + std::max<uint64_t>(256 * kMiB, uint64_t(total) * 3 / 100) +
+                       (vision.read(c) ? kVisionReserve : 0);
     if (const char* custom = getenv("HELIOS_VRAM_RESERVA_MB"); custom && *custom) {
         reserve = strtoull(custom, nullptr, 10) * kMiB;
     }
@@ -171,8 +195,12 @@ bool Model::finish_inkling2(Impl& s, std::string* error) {
                   << " por capa en VRAM, subidas " << (async ? "en segundo plano" : "síncronas") << " ("
                   << expert_memory_name(s.loader.expert_memory()) << ")" << std::endl;
     }
-    if (const ModelCapabilities caps = inspect_model_capabilities(s.loader); caps.find(ModelModality::Vision)) {
-        std::cerr << "[modelo] Inkling 2: la visión aún no va por el runtime; se abre solo el texto" << std::endl;
+    if (Inkling2VisionConfig vision; vision.read(s.loader.config())) {
+        // La imagen va en su propio mensaje con un marcador, que el adaptador expande a la rejilla.
+        s.multimodal = std::make_unique<Inkling2VisionAdapter>(s, vision);
+        s.chat.image = s.tokenizer->id_to_token(vision.image_token);
+        std::cerr << "[modelo] Inkling 2: visión con hasta " << vision.max_patches / (vision.merge * vision.merge)
+                  << " tokens por imagen, pesos leídos del fichero" << std::endl;
     }
     size_t free_bytes = 0, total = 0;
     if (cudaMemGetInfo(&free_bytes, &total) == cudaSuccess) {

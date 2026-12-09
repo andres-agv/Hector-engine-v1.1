@@ -176,6 +176,7 @@ set(ENGINE_SOURCES
     src/inference_session.cpp
     src/inference_model.cpp
     src/inference_model_inkling2.cpp
+    src/inkling2_vision_adapter.cpp
     src/inference_session_kv.cpp
     src/session_state_graph.cpp
     src/session_state_plain.cpp
@@ -790,6 +791,11 @@ if(Python3_Interpreter_FOUND)
              "-DPRE=${CMAKE_CURRENT_SOURCE_DIR}/tests/test_runtime_cancellation.py;$<TARGET_FILE:helios_runtime>"
              "-DMODEL=${HELIOS_TEST_QWEN35_HNF}" -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_with_model.cmake)
     set_tests_properties(RuntimeCancellationQwenTest PROPERTIES SKIP_REGULAR_EXPRESSION "SALTADA:" TIMEOUT 900)
+    # Inkling 2 por el runtime con el sintético: texto, imagen en su mensaje, rejilla y reaprovechar.
+    add_test(NAME RuntimeInkling2Test COMMAND ${CMAKE_COMMAND} -DEXE=${Python3_EXECUTABLE}
+             "-DPRE=${CMAKE_CURRENT_SOURCE_DIR}/tests/test_runtime_inkling2.py;$<TARGET_FILE:helios_runtime>"
+             "-DMODEL=${HELIOS_TEST_INKLING2_HNF}" -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_with_model.cmake)
+    set_tests_properties(RuntimeInkling2Test PROPERTIES SKIP_REGULAR_EXPRESSION "SALTADA:" TIMEOUT 900)
     # Expertos en la reserva de RAM con el 26B: mismo texto intercambiando antes de cada capa y después.
     add_test(NAME RuntimeReservaTest COMMAND ${CMAKE_COMMAND} -DEXE=${Python3_EXECUTABLE}
              "-DPRE=${CMAKE_CURRENT_SOURCE_DIR}/tests/test_runtime_reserva.py;$<TARGET_FILE:helios_runtime>"

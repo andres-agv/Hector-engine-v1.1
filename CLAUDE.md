@@ -638,9 +638,24 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
       token por rol y otro por contenido, el razonamiento en su propio mensaje, el esfuerzo en un `system`)
       no cabe en el esquema ChatML de `chat_*`; la plantilla va entera y el lado Jinja lo lleva otra
       instancia. El MTP tampoco va: el motor no lo usa.
-  - Falta para Hex: sesiones (con copias de los estados de las convoluciones para rebobinar), `helios_runtime`
-    (texto e imagen) y cómo formatea el motor un turno de Inkling. Para la velocidad: decode en CUDA Graph,
-    caché local en anillo, huecos según la VRAM y atención flash.
+  - **En `helios_runtime`** (2026-12-09; el texto lo integró otra instancia en `2d9d4cd`, release
+    2026.12.09.1): plan, formato y sesiones en `src/inference_model_inkling2.cpp` y
+    `src/session_state_inkling2.cpp`.
+    - Prefill: los expertos con hasta 16 tokens se multiplican sobre los códigos
+      (`launch_matmul_fp4_few`), sin descomprimirlos a FP16; con más, la descompresión va un hilo por byte.
+      Antes se llevaba el 85 % del tiempo. Los trozos son de 1024 filas, que leen menos expertos de la RAM.
+      En la 4070 Ti con 63 huecos: 28 tokens de 1,85 a 0,71 s y 1046 de 11,4 a 3,2 s. La fidelidad no
+      cambia: KL 0,0059 y 96,4 % en el texto técnico, igual que antes (McNemar p = 1).
+    - Visión: `Inkling2VisionAdapter` (`src/inkling2_vision_adapter.*`). Cada imagen va en su mensaje
+      (`<|message_user|><|content_image|><|unused_200054|><|end_message|>`) delante del último de la
+      persona; `ready.chat.image` es el marcador. Con el prompt de `inkling2_vision_ref.py` el prefill son
+      los mismos 62 tokens que la referencia. `RuntimeInkling2Test` (sintético) compara el formato del
+      motor con el preformateado.
+    - RAM (simulado en la 4070 Ti con 32 huecos): con un tope de anclaje de 15 GB elige la reserva
+      (11,7 GB anclados, 14,7 tok/s); la copia completa con subidas en segundo plano daría 16,2, poca
+      ganancia para tocar la reserva. Con 16 GB de RAM carga en fichero mapeado (Linux, 0,9 GB anclados) o en
+      mapeo (Windows, 1,6 GB anclados; 6-16 tok/s de decode).
+    - Falta: dos GPUs, decode en CUDA Graph, caché local en anillo y atención flash.
 
   Plan en `informes/PLAN_INKLING2_MINI_2026-12-09.md` (no se publica).
 

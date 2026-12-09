@@ -65,6 +65,11 @@ void launch_gemv_fp4_indexed(const half* input, const int32_t* indices, const vo
                              cudaStream_t stream, const int32_t* slot_map, const void* cache, const float* factor);
 // [rows, K] a FP16 sin el factor, que es exacto.
 void launch_dequant_fp4(const void* matrix, MoeWeights format, half* out, int rows, int K, cudaStream_t stream);
+// out[M, N] = input[M, K] · Wᵀ · factor directamente sobre los códigos, para pocos tokens por experto (el
+// prefill): lee el experto una vez en vez de descomprimirlo a FP16. M hasta kFp4FewRows.
+constexpr int kFp4FewRows = 16;
+void launch_matmul_fp4_few(const half* input, const void* matrix, MoeWeights format, half* output, int M, int K, int N,
+                           float factor, cudaStream_t stream);
 // Caché de expertos, para un MoE cuyos expertos no caben todos en la VRAM. Los tensores de
 // expertos de siempre pasan a ser la copia en RAM, lenta de leer desde la tarjeta (la
 // completa, o solo la reserva con los que no están en VRAM); `gate_up` y `down` son los

@@ -489,6 +489,11 @@ constexpr int MOE_GEMM_MIN_ROWS = 9;
 void expert_matmul(const half* input, const void* weights, MoeWeights format, size_t expert, size_t stride,
                    half* dequant, half* output, int M, int K, int N, cudaStream_t stream, float factor = 1.0f) {
     if (moe_fp4_format(format)) {
+        if (M <= kFp4FewRows) {
+            launch_matmul_fp4_few(input, static_cast<const uint8_t*>(weights) + expert * stride, format, output, M, K, N,
+                                  factor, stream);
+            return;
+        }
         // Descomprimidos sin el factor (exacto en FP16); el factor va en FP32 dentro del GEMM.
         launch_dequant_fp4(static_cast<const uint8_t*>(weights) + expert * stride, format, dequant, N, K, stream);
         launch_matmul_fp16_cublas_scaled(input, dequant, output, M, K, N, factor, stream);

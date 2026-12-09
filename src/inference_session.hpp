@@ -40,6 +40,7 @@ namespace helios {
 // consolidación, ni chat: hay sesiones genéricas sobre unos pesos. Para qué
 // sirve cada una lo decide quien llama.
 class Qwen35VisionAdapter;
+class Inkling2VisionAdapter;
 
 class Model {
 public:
@@ -130,6 +131,7 @@ private:
     Model();
     friend class InferenceSession;
     friend class Qwen35VisionAdapter;   // mete la imagen por las capas del texto
+    friend class Inkling2VisionAdapter; // y la de Inkling 2, por su paso
     struct Impl;
     // Pasos de load: lo de los modelos del GraphBuilder (inference_model.cpp) y lo de Inkling 2,
     // que lleva su propio paso (inference_model_inkling2.cpp).

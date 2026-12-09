@@ -113,6 +113,40 @@ __device__ __forceinline__ float chunk_dot(const uint8_t* row, int chunk, int K,
     return acc;
 }
 
+// Los 32 pesos del tramo `chunk`, descomprimidos (sin el factor del experto).
+template <MoeWeights F, bool kAligned>
+__device__ __forceinline__ void chunk_weights(const uint8_t* row, int chunk, int K, float (&w)[32]) {
+    if constexpr (F == MoeWeights::NVFP4) {
+        uint32_t words[4];
+        const uint8_t* at = row + size_t(chunk) * 16;
+        if constexpr (kAligned) {
+            const uint2 c0 = reinterpret_cast<const uint2*>(at)[0], c1 = reinterpret_cast<const uint2*>(at)[1];
+            words[0] = c0.x; words[1] = c0.y; words[2] = c1.x; words[3] = c1.y;
+        } else {
+#pragma unroll
+            for (int i = 0; i < 4; ++i) words[i] = word_at<false>(at + 4 * i);
+        }
+        const uint8_t* scales = row + size_t(K) / 2 + size_t(chunk) * 2;
+        const float s0 = e4m3(scales[0]), s1 = e4m3(scales[1]);
+#pragma unroll
+        for (int i = 0; i < 16; ++i) {
+            const uint32_t byte = (words[i / 4] >> (8 * (i % 4))) & 0xFFu;
+            const float s = i < 8 ? s0 : s1;
+            w[2 * i] = e2m1(byte & 0xFu) * s;
+            w[2 * i + 1] = e2m1(byte >> 4) * s;
+        }
+    } else {
+        const uint8_t* codes = row + size_t(chunk) * 32;
+        const float s = e8m0(row[size_t(K) + chunk]);
+#pragma unroll
+        for (int i = 0; i < 8; ++i) {
+            const uint32_t word = word_at<kAligned>(codes + 4 * i);
+#pragma unroll
+            for (int j = 0; j < 4; ++j) w[4 * i + j] = e4m3((word >> (8 * j)) & 0xFFu) * s;
+        }
+    }
+}
+
 // Un GEMV por experto elegido, como gemv_hq44_indexed_kernel: el bloque mira el experto en `indices` al
 // ejecutarse y, con caché, su hueco de VRAM o su sitio en la copia de RAM.
 template <MoeWeights F, bool kAligned>
@@ -140,25 +174,69 @@ __global__ void gemv_fp4_indexed_kernel(const half* __restrict__ input, const in
     if (lane == 0) output[size_t(slot) * N + row] = __float2half(factor ? acc * factor[expert] : acc);
 }
 
-// [rows, K] a FP16, sin el factor (exacto). Un hilo por tramo de 32 pesos.
+// [rows, K] a FP16, sin el factor (exacto). Un hilo por byte de códigos (dos pesos en NVFP4, uno en
+// MXFP8): los hilos vecinos leen bytes vecinos y escriben pesos vecinos. Con un hilo por tramo de 32,
+// cada hilo escribía 32 valores sueltos con saltos de 64 bytes y el kernel se llevaba el 85 % del
+// prefill de Inkling 2 (2026-12-09).
 template <MoeWeights F>
 __global__ void dequant_fp4_kernel(const uint8_t* __restrict__ matrix, half* __restrict__ out, int rows, int K) {
-    const size_t chunks = size_t(rows) * (K / 32);
-    for (size_t i = blockIdx.x * size_t(blockDim.x) + threadIdx.x; i < chunks; i += size_t(gridDim.x) * blockDim.x) {
-        const int row = int(i / (K / 32)), chunk = int(i % (K / 32));
-        const uint8_t* bytes = matrix + size_t(row) * row_bytes<F>(K);
-        half* o = out + size_t(row) * K + size_t(chunk) * 32;
+    const size_t per_row = F == MoeWeights::NVFP4 ? size_t(K) / 2 : size_t(K);
+    const size_t total = size_t(rows) * per_row;
+    for (size_t i = blockIdx.x * size_t(blockDim.x) + threadIdx.x; i < total; i += size_t(gridDim.x) * blockDim.x) {
+        const size_t row = i / per_row, b = i % per_row;
+        const uint8_t* bytes = matrix + row * row_bytes<F>(K);
+        const uint32_t code = bytes[b];
         if constexpr (F == MoeWeights::NVFP4) {
-            for (int j = 0; j < 16; ++j) {
-                const uint32_t byte = bytes[size_t(chunk) * 16 + j];
-                const float s = e4m3(bytes[size_t(K) / 2 + size_t(chunk) * 2 + j / 8]);
-                o[2 * j] = __float2half(e2m1(byte & 0xFu) * s);
-                o[2 * j + 1] = __float2half(e2m1(byte >> 4) * s);
-            }
+            const float s = e4m3(bytes[size_t(K) / 2 + b / 8]);
+            reinterpret_cast<half2*>(out + row * K)[b] = __floats2half2_rn(e2m1(code & 0xFu) * s, e2m1(code >> 4) * s);
         } else {
-            const float s = e8m0(bytes[size_t(K) + chunk]);
-            for (int j = 0; j < 32; ++j) o[j] = __float2half(e4m3(bytes[size_t(chunk) * 32 + j]) * s);
+            out[row * K + b] = __float2half(e4m3(code) * e8m0(bytes[size_t(K) + b / 32]));
         }
+    }
+}
+
+// Pocos tokens por experto (el prefill de un MoE de 128 expertos con 4 por token: casi todos reciben uno
+// o dos): out[M, N] = x[M, K] · Wᵀ · factor sin descomprimir. Como el GEMV del decode, un warp por fila y
+// cada carril con sus tramos de 32, pero cada tramo se descomprime una vez y se multiplica por las M
+// entradas. Lee el experto una sola vez, también si está en la RAM: descomprimirlo entero a FP16 para
+// cuBLAS movía siete veces esos bytes.
+template <MoeWeights F, bool kAligned, int kMaxM>
+__global__ void gemm_fp4_few_kernel(const half* __restrict__ input, const uint8_t* __restrict__ matrix,
+                                    half* __restrict__ output, int M, int K, int N, float factor) {
+    const int row = blockIdx.x * kRowsPerBlock + threadIdx.x / 32;
+    const int lane = threadIdx.x % 32;
+    if (row >= N) return;
+    const uint8_t* bytes = matrix + size_t(row) * row_bytes<F>(K);
+    float acc[kMaxM];
+#pragma unroll
+    for (int m = 0; m < kMaxM; ++m) acc[m] = 0.0f;
+    for (int chunk = lane; chunk < K / 32; chunk += 32) {
+        float w[32];
+        chunk_weights<F, kAligned>(bytes, chunk, K, w);
+#pragma unroll
+        for (int m = 0; m < kMaxM; ++m) {
+            if (m >= M) break;
+            const uint4* xv = reinterpret_cast<const uint4*>(input + size_t(m) * K + size_t(chunk) * 32);
+            float part = 0.0f;
+#pragma unroll
+            for (int q = 0; q < 4; ++q) {
+                const uint4 xs = __ldg(xv + q);
+                const half2* h = reinterpret_cast<const half2*>(&xs);
+#pragma unroll
+                for (int j = 0; j < 4; ++j) {
+                    const float2 xf = __half22float2(h[j]);
+                    part += xf.x * w[8 * q + 2 * j] + xf.y * w[8 * q + 2 * j + 1];
+                }
+            }
+            acc[m] += part;
+        }
+    }
+#pragma unroll
+    for (int m = 0; m < kMaxM; ++m) {
+        if (m >= M) break;
+        float v = acc[m];
+        for (int o = 16; o > 0; o >>= 1) v += __shfl_xor_sync(0xffffffff, v, o);
+        if (lane == 0) output[size_t(m) * N + row] = __float2half(v * factor);
     }
 }
 
@@ -196,14 +274,46 @@ void launch_gemv_fp4_indexed(const half* input, const int32_t* indices, const vo
 
 void launch_dequant_fp4(const void* matrix, MoeWeights format, half* out, int rows, int K, cudaStream_t stream) {
     if (K % 32) throw std::invalid_argument("MoE FP4/FP8: las columnas tienen que ser múltiplo de 32");
-    const size_t chunks = size_t(rows) * (K / 32);
-    const int blocks = int(std::min<size_t>((chunks + 255) / 256, 8192));
+    const size_t codes = size_t(rows) * (format == MoeWeights::NVFP4 ? K / 2 : K);
+    const int blocks = int(std::min<size_t>((codes + 255) / 256, 65535));
     if (format == MoeWeights::NVFP4) {
         dequant_fp4_kernel<MoeWeights::NVFP4><<<blocks, 256, 0, stream>>>(static_cast<const uint8_t*>(matrix), out, rows, K);
     } else {
         dequant_fp4_kernel<MoeWeights::MXFP8><<<blocks, 256, 0, stream>>>(static_cast<const uint8_t*>(matrix), out, rows, K);
     }
     check(cudaGetLastError(), "descomprimir");
+}
+
+namespace {
+
+template <MoeWeights F, bool kAligned>
+void launch_few(const half* input, const uint8_t* matrix, half* output, int M, int K, int N, float factor, cudaStream_t stream) {
+    const int blocks = (N + kRowsPerBlock - 1) / kRowsPerBlock, threads = kRowsPerBlock * 32;
+    if (M <= 2) gemm_fp4_few_kernel<F, kAligned, 2><<<blocks, threads, 0, stream>>>(input, matrix, output, M, K, N, factor);
+    else if (M <= 4) gemm_fp4_few_kernel<F, kAligned, 4><<<blocks, threads, 0, stream>>>(input, matrix, output, M, K, N, factor);
+    else if (M <= 8) gemm_fp4_few_kernel<F, kAligned, 8><<<blocks, threads, 0, stream>>>(input, matrix, output, M, K, N, factor);
+    else gemm_fp4_few_kernel<F, kAligned, kFp4FewRows><<<blocks, threads, 0, stream>>>(input, matrix, output, M, K, N, factor);
+}
+
+}  // namespace
+
+void launch_matmul_fp4_few(const half* input, const void* matrix, MoeWeights format, half* output, int M, int K, int N,
+                           float factor, cudaStream_t stream) {
+    if (K % 32) throw std::invalid_argument("MoE FP4/FP8: las columnas tienen que ser múltiplo de 32");
+    if (M <= 0 || M > kFp4FewRows) throw std::invalid_argument("MoE FP4/FP8: demasiados tokens para el producto directo");
+    if ((reinterpret_cast<uintptr_t>(input) & 15u) || (K % 8)) {
+        throw std::invalid_argument("MoE FP4/FP8: la entrada tiene que estar alineada a 16 bytes");
+    }
+    const auto* m = static_cast<const uint8_t*>(matrix);
+    const bool aligned = K % 128 == 0;
+    if (format == MoeWeights::NVFP4) {
+        if (aligned) launch_few<MoeWeights::NVFP4, true>(input, m, output, M, K, N, factor, stream);
+        else launch_few<MoeWeights::NVFP4, false>(input, m, output, M, K, N, factor, stream);
+    } else {
+        if (aligned) launch_few<MoeWeights::MXFP8, true>(input, m, output, M, K, N, factor, stream);
+        else launch_few<MoeWeights::MXFP8, false>(input, m, output, M, K, N, factor, stream);
+    }
+    check(cudaGetLastError(), "producto directo");
 }
 
 }  // namespace kernels

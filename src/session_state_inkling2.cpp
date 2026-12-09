@@ -24,7 +24,7 @@ public:
     explicit Inkling2SessionState(const SessionModel& model) : m_(model), model_(*model.inkling) {}
 
     bool allocate(const Init& init, std::string* error) override {
-        prefix_ = init.prefix + ".ink";
+        prefix_ = Inkling2Model::state_prefix(init.prefix);
         max_seq_len_ = init.max_seq_len;
         try {
             float* block = conv_.allocate_raw(model_.state_bytes());

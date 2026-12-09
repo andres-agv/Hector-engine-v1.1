@@ -71,6 +71,9 @@ public:
     void use_state(const std::string& prefix, uint32_t max_context) { state_ = prefix; max_context_ = max_context; }
     uint32_t max_rows() const { return max_rows_; }
     static constexpr const char* kDefaultState = "_ink.kv";
+    // El prefijo de la caché de una sesión del motor (session_state_inkling2.cpp) a partir del suyo: el
+    // adaptador de visión escribe en la misma.
+    static std::string state_prefix(const std::string& session_prefix) { return session_prefix + ".ink"; }
 
     // Los comandos de un paso de `rows` tokens (INT32 en `tokens`) desde la posición `position`:
     // [entrada, capas efectivas (con una copia de estados antes de cada pasada del bucle), cabeza].

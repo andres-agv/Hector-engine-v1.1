@@ -5,6 +5,7 @@
 #include "inference_session_internal.hpp"
 
 #include <algorithm>
+#include <string_view>
 
 namespace helios {
 
@@ -15,6 +16,20 @@ std::vector<int32_t> InferenceSession::Impl::encode(
     // El adaptador busca su marcador dentro del turno ya formateado para
     // expandirlo a los soft tokens de la imagen. Sin él, el prefill visual
     // falla aunque los píxeles estén perfectos.
+    if (M.inkling) {
+        // Inkling 2 lleva cada imagen en su propio mensaje: aquí solo cuenta cuántas hay.
+        size_t images = 0;
+        if (marcador && !M.chat.image.empty()) {
+            for (std::string_view rest(marcador); rest.find(M.chat.image) != std::string_view::npos;) {
+                rest.remove_prefix(rest.find(M.chat.image) + M.chat.image.size());
+                ++images;
+            }
+        }
+        const std::string& effort = no_thinking ? M.chat.system_no_thinking : M.chat.system_thinking;
+        auto ids = encode_inkling2_chat(*tokenizer, messages, position() == 0, effort, error, images, M.chat.image);
+        if (ids.empty() && error_code->empty()) *error_code = images ? "invalid_attachment" : "unsupported_role";
+        return ids;
+    }
     std::vector<ChatMessage> msgs = messages;
     if (marcador) {
         for (auto it = msgs.rbegin(); it != msgs.rend(); ++it) {
@@ -22,12 +37,6 @@ std::vector<int32_t> InferenceSession::Impl::encode(
         }
     }
     const std::vector<ChatMessage>& messages_ref = msgs;
-    if (M.inkling) {
-        const std::string& effort = no_thinking ? M.chat.system_no_thinking : M.chat.system_thinking;
-        auto ids = encode_inkling2_chat(*tokenizer, messages_ref, position() == 0, effort, error);
-        if (ids.empty()) *error_code = "unsupported_role";
-        return ids;
-    }
     if (is_gemma4) {
         // Gemma 4 no admite un `system` nuevo entre turnos: su plantilla lo
         // fusiona con el primer user. En vez de inventarnos un encaje, se
