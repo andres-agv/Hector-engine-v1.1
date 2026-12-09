@@ -275,7 +275,10 @@ vacía la conversación. Todavía no descarga modelos.
 VRAM libre con los pesos ya dentro y elige el mayor que cabe, hasta `--ctx-max`
 (32768 en el servidor) y el máximo del modelo. Un modelo que no cabe entero
 (repartido o con caché de expertos, como el 26B en 8 GB) se queda en 8192 como
-mucho, porque ahí cada token de KV quita sitio a los pesos. `--ctx N` lo fija.
+mucho, porque ahí cada token de KV quita sitio a los pesos. En Windows la VRAM
+libre descuenta también la que usan los demás programas según WDDM, que CUDA no
+siempre ve: si no, la tarjeta se llena y Windows pasa a la RAM lo que no cabe, sin
+error y mucho más lento. `--ctx N` lo fija.
 Se cambia también en Ajustes o con `POST /models/load {"ctx": "auto" | N}`; como
 el KV se reserva al cargar, cambiarlo recarga el modelo y vacía la conversación.
 

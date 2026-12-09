@@ -5,6 +5,7 @@
 #include "inference_session_internal.hpp"
 #include "qwen35_vision_adapter.hpp"
 #include "tool_format.hpp"
+#include "vram_budget.hpp"
 
 #include <algorithm>
 #include <cstdlib>
@@ -531,6 +532,13 @@ std::shared_ptr<Model> Model::load(const Config& config, std::string* error) {
                 *error = "no pude medir la VRAM libre para elegir la ventana";
                 return nullptr;
             }
+            // En Windows cudaMemGetInfo no siempre ve a los demás procesos (el escritorio, el
+            // navegador, un juego): la ventana salía de más, la tarjeta se llenaba y WDDM pasaba a
+            // la RAM lo que no cabía, sin error y mucho más lento (9B en una 2060 SUPER de 8 GB con
+            // 28k, 2026-12-09). free_vram_bytes() se queda con lo menor de CUDA y de lo que WDDM
+            // dice que no usa nadie; en Linux es lo mismo que cudaMemGetInfo.
+            const size_t libre_cuda = libre;
+            libre = std::min<size_t>(libre, free_vram_bytes());
             uint64_t reserva = kReservaPrefill + (s.multimodal ? kReservaVision : 0) +
                                kv_bytes(kVentanaAuxiliar) +
                                std::max<uint64_t>(kMargenMinimo, (uint64_t)total * 3 / 100);
@@ -575,7 +583,9 @@ std::shared_ptr<Model> Model::load(const Config& config, std::string* error) {
             s.info.memory = Model::MemoryPlan{true, total, libre, reserva, kv_bytes(elegida),
                                               limite, config.auto_max_seq_cap};
             std::cerr << "[modelo] ventana automática: " << elegida << " tokens (libres "
-                      << libre / kMiB << " MiB, reserva " << reserva / kMiB << " MiB, KV "
+                      << libre / kMiB << " MiB";
+            if (libre != libre_cuda) std::cerr << " de " << libre_cuda / kMiB << " que ve CUDA";
+            std::cerr << ", reserva " << reserva / kMiB << " MiB, KV "
                       << kv_bytes(elegida) / kMiB << " MiB)" << std::endl;
         }
         s.info.architecture = inkling ? "inkling2" : caps.text_architecture;

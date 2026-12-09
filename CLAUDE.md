@@ -51,6 +51,11 @@ ctest --test-dir build --output-on-failure -j 1
   `Inkling2CacheTest` sobre el sintético con los expertos originales y `MoeFp4Test`): 67 pruebas, 53 pasan,
   8 se saltan y 6 fallan, las seis por el modelo y no por el código: cinco cargan el Gemma E2B de este equipo, convertido el 2026-12-06 sin las
   marcas `chat_*` que Gemma exige desde el 2026-12-07, y `Gemma4TokenizerModelTest` espera el E4B.
+  El E4B se reconvirtió el 2026-12-09 con el conversor actual (`--compacto --vision --importance
+  .../importance-down-e4b`, 5,5 GB) desde el checkpoint de Google de ese día: su tokenizer trae 514.653
+  merges (Google quitó 219 tokens rotos el 2026-11-03; antes, 514.906) y la prueba acepta los dos. Con él
+  pasan las pruebas de Gemma y del runtime (texto e imagen, ~90 tok/s en la 4070 Ti): con `main` en
+  `21b8cc8` y `HELIOS_TEST_GEMMA4_HNF` apuntando a él, 67 pruebas, 59 pasan y 8 se saltan.
 - `FlashDecodeDefaultTest` vigila que el decode use flash desde el primer token
   (`flash_decode_min_seq` ≤ 64). El kernel se elige al empezar cada turno: con el
   umbral antiguo (1024) las conversaciones cortas se quedaban con la referencia y
@@ -268,6 +273,21 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
   - fichero: 2,5/2,9 tok/s.
 
   Con el Qwen4 no se ha probado el mapeo (allí el automático elige la reserva).
+- **La ventana automática mira la VRAM libre de verdad** (2026-12-09): el 9B en una 2060 SUPER
+  de 8 GB (Windows) elegía 28k, llenaba la tarjeta y generaba a 35 tok/s, cuando por ancho de
+  banda le tocan unos 60 (la 2080 Ti da 84). `--ctx auto` usaba `cudaMemGetInfo`, que en Windows
+  no siempre ve a los demás procesos; ahora usa `free_vram_bytes()` (`src/vram_budget.hpp`), como
+  FLUX y hex-image, y el registro dice «libres X de Y que ve CUDA» cuando difieren. En Linux no
+  cambia nada (comprobado). Sin probar en Windows: que la causa fuera esa está por confirmar. Una
+  3060 Ti (mismo ancho de banda) con el motor 2026.12.09 eligió 27.648 y fue a 60,6 tok/s, así que
+  el tamaño de la ventana por sí solo no lo explica: falta mirar en la 2060 SUPER el estado de la GPU
+  (P4) y si crece la memoria compartida.
+- **Qwen 3.5 9B para 6 GB** (2026-12-09): `qwen3.5-9b-hq31-vision.v10.hnf` en `hex-community/qwen3.5-9b-vision`,
+  convertido con `--escalones todo=hq44,mlp=hq31_g16` e importancia (el conversor admite `hq31_g16` con
+  importancia y el grupo `mlp_down` desde la rama `qwen-hq31`). 5,64 GB con visión, 4,9 GB de VRAM con 8k.
+  Pierde 4,7 puntos de acierto frente al HQ44 (88,9/88,7 %; `docs/HNFV10.md` §17 del conversor). Lo
+  carga el motor 2026.12.08.1 en adelante (comprobado con el de 2026.12.09: mismos tokens). En Turing va
+  más lento que el HQ44 (72 frente a 84 tok/s en la 2080 Ti); en Ada, más rápido (88 frente a 81).
 - **Reserva con intercambio antes de calcular** (2026-12-07, `expert_cache_policy.cpp`,
   `fetch_reserve`): si caben en VRAM menos de la mitad de los expertos, la reserva usa
   el enganche del mapeo y sube los que faltan antes de cada capa, en vez de leerlos
