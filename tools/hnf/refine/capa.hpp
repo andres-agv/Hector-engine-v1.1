@@ -8,6 +8,7 @@
 
 #include <cuda_fp16.h>
 
+#include "comprobar.hpp"
 #include "ficheros.hpp"
 #include "gemma4_kv_cache.hpp"
 #include "graph_builder.hpp"
@@ -19,10 +20,6 @@ constexpr uint32_t PREFILL_CHUNK = 512, MAX_SEQ = 4096;
 // Como en gemma4_moe_generate: 1024 elige el camino flash y la posición va en el dispositivo.
 constexpr uint32_t CACHE_BUILD_POSITION = 1024;
 const char* const HIDDEN = "_s.hidden";
-
-void check(cudaError_t error, const std::string& what);
-void check(cublasStatus_t status, const std::string& what);
-double seconds_since(std::chrono::steady_clock::time_point start);
 
 EngineConfig engine_config();
 

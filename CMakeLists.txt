@@ -428,10 +428,13 @@ target_link_libraries(helios-gptq PUBLIC helios-engine CUDA::cublas CUDA::cusolv
 add_executable(test_gptq tests/test_gptq.cu)
 target_link_libraries(test_gptq PRIVATE helios-gptq)
 add_executable(hnf_refine tools/hnf/hnf_refine.cu
-    tools/hnf/refine/json.cpp tools/hnf/refine/ficheros.cpp tools/hnf/refine/capa.cu
-    tools/hnf/refine/importancia.cu tools/hnf/refine/gptq_capa.cu)
+    tools/hnf/refine/json.cpp tools/hnf/refine/ficheros.cpp tools/hnf/refine/comprobar.cpp
+    tools/hnf/refine/capa.cu tools/hnf/refine/importancia.cu tools/hnf/refine/gptq_capa.cu)
 target_link_libraries(hnf_refine PRIVATE helios-gptq)
-add_executable(qwen35_refine tools/hnf/qwen35_refine.cu)
+add_executable(qwen35_refine tools/hnf/qwen35_refine.cu
+    tools/hnf/refine/json.cpp tools/hnf/refine/ficheros.cpp tools/hnf/refine/comprobar.cpp
+    tools/hnf/qwen35_refine/pesos.cpp tools/hnf/qwen35_refine/capa.cu tools/hnf/qwen35_refine/mlp.cu
+    tools/hnf/qwen35_refine/uso.cpp)
 target_link_libraries(qwen35_refine PRIVATE helios-gptq)
 
 add_executable(test_gemma4_split tests/test_gemma4_split.cu)

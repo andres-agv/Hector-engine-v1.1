@@ -428,7 +428,7 @@ rutas mantienen cada operación fusionada.
   `helios_runtime.cpp`, su contrato `RUNTIME_PROTOCOL.md` y el HTTP y JSON
   mínimos que comparten; las piezas de los dos, en `server/` y `runtime/`. El instrumental va en subcarpetas:
   - `tools/hnf/`: inspección del contenedor (`inspect_hnf`, `hnf_config_dump`,
-    `helios_model_probe`) y refinado GPTQ (`hnf_refine`, con sus fases en `hnf/refine/`, y `qwen35_refine`).
+    `helios_model_probe`) y refinado GPTQ (`hnf_refine`, con sus fases en `hnf/refine/`, y `qwen35_refine`, con las suyas en `hnf/qwen35_refine/`).
   - `tools/gemma4/`: volcados, calibración y referencias en Python de Gemma 4 y
     de su variante MoE.
   - `tools/qwen35/`: volcados capa a capa de Qwen 3.5 y sus referencias en Python.
