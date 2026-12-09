@@ -125,16 +125,15 @@ ArchDescriptor GraphBuilder::detect_architecture(
     // QK-norm (Qwen3): RMSNorm por-head sobre Q y K antes de RoPE
     arch.use_qk_norm = engine.tensors().exists(LA + "attn.q_norm.weight");
     
-    // Qwen4: hyper-connections, sin normas de capa. Lo que las sustituye se lee aquí.
+    // Qwen4: hyper-connections, sin normas de capa. Lo suyo lo lee Qwen4GraphBuilder::detect,
+    // también los nombres de las normas (las de sus mezcladores).
     arch.hc_count = (uint32_t)config.get<int64_t>("hc_count", 0);
     arch.lin_gate_sigmoid = config.get<std::string>("linear_output_gate", "silu") == "sigmoid";
-    if (arch.has_hc()) detect_qwen4(engine, prefix, config, arch);
+    if (arch.has_hc()) Qwen4GraphBuilder::detect(engine, prefix, config, arch);
 
     // Norm names
     if (arch.has_hc()) {
-        // Las normas de cada bloque van dentro de sus mezcladores (hc_attn, hc_mlp).
-        arch.pre_attn_norm = "hc_attn.norm";
-        arch.post_attn_norm = "hc_mlp.norm";
+        // Ya puestos.
     } else if (engine.tensors().exists(L0 + "ln_attn_in.weight")) {
         arch.pre_attn_norm = "ln_attn_in";
         arch.post_attn_norm = engine.tensors().exists(L0 + "ln_attn_post.weight")

@@ -124,8 +124,8 @@ LayerDevice::LayerDevice(const std::string& path, uint32_t layer, bool input, co
         zeroed(GraphBuilder::linear_conv_name(STATE_PREFIX, layer), {arch.lin_channels(), arch.lin_kernel - 1}, dtype::FP32());
         if (arch.has_ple() && int32_t(layer) == arch.ple_layer) {
             // Como linear_state.hpp: a cero al empezar cada documento, igual que en una sesión.
-            zeroed(GraphBuilder::ple_conv_name(STATE_PREFIX, layer), {arch.hc_count * arch.hc_width, arch.ple_conv_len()}, dtype::FP32());
-            zeroed(GraphBuilder::ple_history_name(STATE_PREFIX, layer), {arch.ple_ngram - 1}, dtype::FP32());
+            zeroed(Qwen4GraphBuilder::ple_conv_name(STATE_PREFIX, layer), {arch.hc_count * arch.hc_width, arch.ple_conv_len()}, dtype::FP32());
+            zeroed(Qwen4GraphBuilder::ple_history_name(STATE_PREFIX, layer), {arch.ple_ngram - 1}, dtype::FP32());
         }
     } else {
         const std::string base = std::string(STATE_PREFIX) + ".layer" + std::to_string(layer);

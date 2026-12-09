@@ -87,8 +87,8 @@ public:
                 {arch.lin_value_heads, arch.lin_key_dim, arch.lin_value_dim}, state);
             add(GraphBuilder::linear_conv_name(prefix, l), {arch.lin_channels(), arch.lin_kernel - 1}, conv);
             if (ple_here && int32_t(l) == arch.ple_layer) {
-                add(GraphBuilder::ple_conv_name(prefix, l), {arch.hc_count * arch.hc_width, arch.ple_conv_len()}, ple_conv);
-                add(GraphBuilder::ple_history_name(prefix, l), {arch.ple_ngram - 1}, ple_history);
+                add(Qwen4GraphBuilder::ple_conv_name(prefix, l), {arch.hc_count * arch.hc_width, arch.ple_conv_len()}, ple_conv);
+                add(Qwen4GraphBuilder::ple_history_name(prefix, l), {arch.ple_ngram - 1}, ple_history);
             }
         }
         reset();

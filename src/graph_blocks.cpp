@@ -3,7 +3,8 @@
 // HELIOS ENGINE - GraphBuilder: bloques del camino general
 // ============================================================================
 // Los bloques de una capa del camino general: atención (con y sin caché), la capa
-// lineal Gated DeltaNet de la familia Qwen3.5 y la MLP. Los compone build_layer.
+// lineal Gated DeltaNet de la familia Qwen3.5 y la MLP. Leen `normed` y no llevan norma ni
+// residual: los compone build_layer (o Qwen4GraphBuilder::build_layer, con sus mezcladores).
 
 #include "graph_builder.hpp"
 #include "graph_builder_internal.hpp"
@@ -32,91 +33,41 @@ void GraphBuilder::build_attention_block(
     uint32_t KVH = config.num_key_value_heads();
     uint32_t HD = config.head_dim();
     
-    // 1. Pre-attention norm + 2. Q/K/V projections
-    // In decode (seq_len=1), fuse rmsnorm + first matmul when possible
-    // Fusion disabled — current fused kernel is slower due to block-wide
-    // RMSNorm reduction serializing all GEMV warps. Needs redesign.
-    // TODO: pre-pass rmsnorm in separate small kernel, or warp-0-only reduction.
-    bool can_fuse_norm_qkv = false; // was: (seq_len == 1) && !arch.norm_has_bias && arch.has_fused_qkv;
-    
-    std::string norm_w = W(arch, layer_idx, arch.pre_attn_norm + ".weight");
-    
-    if (can_fuse_norm_qkv) {
-        // FUSED: rmsnorm(hidden) + matmul(normed, qkv_weight) → qkv_fused
-        // Eliminates: normed write (K bytes) + normed read (K bytes per GEMV row)
-        auto rmsnorm_gemv_id = OpTypeRegistry::instance().get_id("rmsnorm_gemv");
-        auto& cmd = cb.add_op(rmsnorm_gemv_id, S("qkv_fused"));
-        cmd.in({S("hidden"), norm_w, W(arch, layer_idx, "attn.qkv_proj.weight")});
-        cmd.set("eps", config.rms_norm_eps());
-        cmd.set("seq_len", seq_len);
+    // 1. Q/K/V projections de `normed` (la norma la pone quien compone la capa)
+    if (arch.has_fused_qkv) {
+        cb.add_matmul(S("qkv_fused"), S("normed"), W(arch, layer_idx, "attn.qkv_proj.weight"));
+        cb.commands().back().set("seq_len", seq_len);
         
-        // Still need bias if present (applied after fused kernel)
         if (arch.has_qkv_bias) {
             cb.add_bias(S("qkv_fused"), S("qkv_fused"), W(arch, layer_idx, "attn.qkv_proj.bias"));
         }
         
-        // Split QKV (same as unfused path)
         uint32_t q_size = H * HD;
         uint32_t kv_size = KVH * HD;
         cb.add_split_qkv(S("q"), S("k"), S("v"), S("qkv_fused"), 
                          q_size, kv_size, kv_size);
         cb.commands().back().set("seq_len", seq_len);
-        
-        // Also need to write normed for potential downstream use
-        // Actually no — in this architecture, normed is only used by QKV matmul
-        // which we've fused. But we still need it for the O_proj and MLP paths
-        // that read from "normed". Wait — O_proj reads from attn_out, not normed.
-        // And MLP block reads from "residual" and "hidden". So normed is ONLY
-        // used by the QKV projections. Fusion is clean!
-        
     } else {
-        // UNFUSED: separate rmsnorm + matmul. Con hyper-connections `normed` ya es la
-        // entrada del bloque: la ha dejado su mezclador.
-        if (arch.has_hc()) {
-            // Nada: `normed` ya es la mezcla de las corrientes.
-        } else if (arch.norm_has_bias) {
-            std::string norm_b = W(arch, layer_idx, arch.pre_attn_norm + ".bias");
-            cb.add_layernorm(S("normed"), S("hidden"), norm_w, norm_b, config.rms_norm_eps());
-        } else {
-            cb.add_rmsnorm(S("normed"), S("hidden"), norm_w, config.rms_norm_eps());
+        // Con puerta, q_proj saca el doble: por cabeza, la consulta y después la puerta.
+        cb.add_matmul(arch.attn_output_gate ? S("q_doubled") : S("q"), S("normed"),
+                      W(arch, layer_idx, "attn.q_proj.weight"));
+        cb.commands().back().set("seq_len", seq_len);
+        if (arch.attn_output_gate) {
+            auto& split = cb.add_op(OpTypeRegistry::instance().get_id("split_query_gate"), S("q"));
+            split.in({S("q_doubled"), S("attn_gate")});
+            split.set("seq_len", seq_len);
+            split.set("num_heads", H);
+            split.set("head_dim", HD);
         }
+        cb.add_matmul(S("k"), S("normed"), W(arch, layer_idx, "attn.k_proj.weight"));
+        cb.commands().back().set("seq_len", seq_len);
+        cb.add_matmul(S("v"), S("normed"), W(arch, layer_idx, "attn.v_proj.weight"));
+        cb.commands().back().set("seq_len", seq_len);
         
-        // 2. Q/K/V projections (polimórfico: fused o separado)
-        if (arch.has_fused_qkv) {
-            cb.add_matmul(S("qkv_fused"), S("normed"), W(arch, layer_idx, "attn.qkv_proj.weight"));
-            cb.commands().back().set("seq_len", seq_len);
-            
-            if (arch.has_qkv_bias) {
-                cb.add_bias(S("qkv_fused"), S("qkv_fused"), W(arch, layer_idx, "attn.qkv_proj.bias"));
-            }
-            
-            uint32_t q_size = H * HD;
-            uint32_t kv_size = KVH * HD;
-            cb.add_split_qkv(S("q"), S("k"), S("v"), S("qkv_fused"), 
-                             q_size, kv_size, kv_size);
-            cb.commands().back().set("seq_len", seq_len);
-        } else {
-            // Con puerta, q_proj saca el doble: por cabeza, la consulta y después la puerta.
-            cb.add_matmul(arch.attn_output_gate ? S("q_doubled") : S("q"), S("normed"),
-                          W(arch, layer_idx, "attn.q_proj.weight"));
-        cb.commands().back().set("seq_len", seq_len);
-            if (arch.attn_output_gate) {
-                auto& split = cb.add_op(OpTypeRegistry::instance().get_id("split_query_gate"), S("q"));
-                split.in({S("q_doubled"), S("attn_gate")});
-                split.set("seq_len", seq_len);
-                split.set("num_heads", H);
-                split.set("head_dim", HD);
-            }
-            cb.add_matmul(S("k"), S("normed"), W(arch, layer_idx, "attn.k_proj.weight"));
-        cb.commands().back().set("seq_len", seq_len);
-            cb.add_matmul(S("v"), S("normed"), W(arch, layer_idx, "attn.v_proj.weight"));
-        cb.commands().back().set("seq_len", seq_len);
-            
-            if (arch.has_qkv_bias) {
-                cb.add_bias(S("q"), S("q"), W(arch, layer_idx, "attn.q_proj.bias"));
-                cb.add_bias(S("k"), S("k"), W(arch, layer_idx, "attn.k_proj.bias"));
-                cb.add_bias(S("v"), S("v"), W(arch, layer_idx, "attn.v_proj.bias"));
-            }
+        if (arch.has_qkv_bias) {
+            cb.add_bias(S("q"), S("q"), W(arch, layer_idx, "attn.q_proj.bias"));
+            cb.add_bias(S("k"), S("k"), W(arch, layer_idx, "attn.k_proj.bias"));
+            cb.add_bias(S("v"), S("v"), W(arch, layer_idx, "attn.v_proj.bias"));
         }
     }
     
@@ -303,7 +254,6 @@ void GraphBuilder::build_linear_block(
         throw std::runtime_error("GraphBuilder: una capa de atención lineal necesita el estado de una sesión");
     }
     const float eps = config.rms_norm_eps();
-    if (!arch.has_hc()) cb.add_rmsnorm(S("normed"), S("hidden"), W(arch, layer_idx, arch.pre_attn_norm + ".weight"), eps);
     const auto project = [&](const char* dst, const char* weight) {
         cb.add_matmul(S(dst), S("normed"), W(arch, layer_idx, weight));
         cb.commands().back().set("seq_len", seq_len);
@@ -345,18 +295,7 @@ void GraphBuilder::build_mlp_block(
     uint32_t batch_size,
     uint32_t seq_len
 ) {
-    // 1. Post-attention / Pre-MLP norm
-    std::string norm_w = W(arch, layer_idx, arch.post_attn_norm + ".weight");
-    
-    if (arch.has_hc()) {
-        // Con hyper-connections el residual ya está sumado y `normed` es la mezcla de la MLP.
-    } else if (arch.norm_has_bias) {
-        std::string norm_b = W(arch, layer_idx, arch.post_attn_norm + ".bias");
-        cb.add_layernorm(S("normed"), S("residual"), norm_w, norm_b, config.rms_norm_eps());
-    } else {
-        cb.add_add_rmsnorm(S("residual"), S("normed"), S("hidden"), S("attn_proj"), norm_w, config.rms_norm_eps());
-    }
-    
+    // La norma (y el residual) los pone quien compone la capa: aquí `normed` ya es la entrada.
     // 2. MLP (polimórfico según estructura detectada)
     if (arch.has_fused_gate_up) {
         // Fused gate_up: single matmul then split
@@ -431,9 +370,6 @@ void GraphBuilder::build_mlp_block(
         cb.add_op(ops.get_id("moe_add_gated_shared"), S("mlp_out"))
             .in({S("normed"), W(arch, layer_idx, "moe.shared_gate.weight"), S("moe_out")});
     }
-
-    // 3. Residual (con hyper-connections lo inyecta build_layer)
-    if (!arch.has_hc()) cb.add_add(S("hidden"), S("residual"), S("mlp_out"));
 }
 
 } // namespace helios

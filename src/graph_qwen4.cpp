@@ -14,10 +14,11 @@
 //     de una tabla que vive fuera de la VRAM, que se suma a las corrientes por una puerta y
 //     una convolución dilatada con memoria.
 //
-// Los kernels están en kernels/hyper_conn.cu. La capa que usa todo esto es
-// GraphBuilder::build_layer; la referencia, modeling_qwen4_moe.py de transformers.
+// Los kernels están en kernels/hyper_conn.cu. La capa la compone Qwen4GraphBuilder::build_layer
+// (graph_qwen4.hpp) con los bloques del camino general; la referencia, modeling_qwen4_moe.py de
+// transformers.
 
-#include "graph_builder.hpp"
+#include "graph_qwen4.hpp"
 #include "../kernels/kernels.hpp"
 
 #include <cuda_runtime.h>
@@ -45,14 +46,19 @@ std::vector<int64_t> integer_list(const ModelConfig& config, const std::string& 
 
 } // namespace
 
+Qwen4GraphBuilder GraphBuilder::qwen4() { return Qwen4GraphBuilder(*this); }
+
 // Lo que traen las propiedades del HNF y las formas de los tensores.
-void GraphBuilder::detect_qwen4(const Engine& engine, const std::string& prefix, const ModelConfig& config,
-                                ArchDescriptor& arch) {
+void Qwen4GraphBuilder::detect(const Engine& engine, const std::string& prefix, const ModelConfig& config,
+                               ArchDescriptor& arch) {
     const auto shape = [&](const std::string& name) -> const std::vector<uint32_t>& {
         const TensorInfo* t = engine.tensors().get(prefix + "." + name);
         if (!t) throw std::runtime_error("falta " + prefix + "." + name);
         return t->shape;
     };
+    // Las normas de cada bloque van dentro de sus mezcladores (hc_attn, hc_mlp).
+    arch.pre_attn_norm = "hc_attn.norm";
+    arch.post_attn_norm = "hc_mlp.norm";
     arch.hc_width = config.hidden_size();
     arch.hc_lowrank = shape("layer0.hc_attn.down.weight")[0];
     if (shape("layer0.hc_attn.up.weight")[0] != arch.hc_count * arch.hc_width ||
@@ -94,10 +100,10 @@ void GraphBuilder::detect_qwen4(const Engine& engine, const std::string& prefix,
     }
 }
 
-void GraphBuilder::allocate_qwen4_scratch(Engine& engine, const ArchDescriptor& arch, uint32_t B, uint32_t L) {
+void Qwen4GraphBuilder::allocate_scratch(Engine& engine, const ArchDescriptor& arch, uint32_t B, uint32_t L) {
     const auto alloc = [&](const std::string& name, std::vector<uint32_t> shape, DTypeID type) {
         engine.tensors().allocate_and_register(S(name), shape, type);
-        scratch_names_.push_back(S(name));
+        b_.scratch_names_.push_back(S(name));
     };
     const DTypeID half_type = arch.compute_dtype ? arch.compute_dtype : dtype::FP16();
     const uint32_t D = arch.hc_width, N = arch.hc_count;
@@ -121,8 +127,8 @@ void GraphBuilder::allocate_qwen4_scratch(Engine& engine, const ArchDescriptor& 
     }
 }
 
-void GraphBuilder::build_hc_mixer(CommandBuffer& cb, const ModelConfig& config, const ArchDescriptor& arch,
-                                  const std::string& base, bool inject, uint32_t seq_len) {
+void Qwen4GraphBuilder::build_mixer(CommandBuffer& cb, const ModelConfig& config, const ArchDescriptor& arch,
+                                    const std::string& base, bool inject, uint32_t seq_len) {
     const auto& ops = OpTypeRegistry::instance();
     const float inv_n = 1.0f / float(arch.hc_count);
     auto& norm = cb.add_op(ops.get_id("hc_rmsnorm"), S("hc_normed"));
@@ -152,25 +158,25 @@ void GraphBuilder::build_hc_mixer(CommandBuffer& cb, const ModelConfig& config, 
     weights.set("mode", 1u);
 }
 
-void GraphBuilder::build_hc_inject(CommandBuffer& cb, const ArchDescriptor& arch, const std::string& block) {
+void Qwen4GraphBuilder::build_inject(CommandBuffer& cb, const ArchDescriptor& arch, const std::string& block) {
     auto& inject = cb.add_op(OpTypeRegistry::instance().get_id("hc_inject"), S("hc"));
     inject.in({S("hc_inj"), block});
     inject.set("streams", arch.hc_count);
     inject.set("width", arch.hc_width);
 }
 
-std::string GraphBuilder::ple_conv_name(const std::string& kv_prefix, uint32_t layer) {
+std::string Qwen4GraphBuilder::ple_conv_name(const std::string& kv_prefix, uint32_t layer) {
     return kv_prefix + ".layer" + std::to_string(layer) + ".ple_conv";
 }
-std::string GraphBuilder::ple_history_name(const std::string& kv_prefix, uint32_t layer) {
+std::string Qwen4GraphBuilder::ple_history_name(const std::string& kv_prefix, uint32_t layer) {
     return kv_prefix + ".layer" + std::to_string(layer) + ".ple_hist";
 }
 
-void GraphBuilder::build_ple(CommandBuffer& cb, const ModelConfig& config, const ArchDescriptor& arch,
-                             uint32_t layer_idx, uint32_t batch_size, uint32_t seq_len, const KVCacheParams* cache) {
+void Qwen4GraphBuilder::build_ple(CommandBuffer& cb, const ModelConfig& config, const ArchDescriptor& arch,
+                                  uint32_t layer_idx, uint32_t batch_size, uint32_t seq_len, const KVCacheParams* cache) {
     if (!cache) throw std::runtime_error("GraphBuilder: la PLE necesita el estado de una sesión");
     if (batch_size != 1) throw std::runtime_error("GraphBuilder: la PLE va de una en una conversación");
-    if (input_tokens_.empty()) throw std::runtime_error("GraphBuilder: la PLE necesita los ids del paso");
+    if (b_.input_tokens_.empty()) throw std::runtime_error("GraphBuilder: la PLE necesita los ids del paso");
     const auto& ops = OpTypeRegistry::instance();
     const float eps = config.rms_norm_eps();
     const auto norm = [&](const char* dst, const std::string& src, const char* weight) {
@@ -185,7 +191,7 @@ void GraphBuilder::build_ple(CommandBuffer& cb, const ModelConfig& config, const
     };
     // Las filas de los n-gramas de cada token, y su embedding.
     auto& ids = cb.add_op(ops.get_id("ple_ngram"), S("ple_ids"));
-    ids.in({input_tokens_, ple_history_name(cache->kv_prefix, layer_idx), S("ple_params")});
+    ids.in({b_.input_tokens_, ple_history_name(cache->kv_prefix, layer_idx), S("ple_params")});
     ids.set("seq_len", seq_len);
     cb.add_op(ops.get_id("ple_lookup"), S("ple_emb")).in({W(arch, layer_idx, "ple.ngram_table.weight"), S("ple_ids")});
     // Una clave por corriente contra la corriente misma decide cuánto valor entra en ella.
@@ -205,6 +211,34 @@ void GraphBuilder::build_ple(CommandBuffer& cb, const ModelConfig& config, const
     conv.set("dilation", arch.ple_ngram);
     cb.add_add(S("ple_out"), S("ple_out"), S("ple_gv"));
     cb.add_add(S("hc"), S("hc"), S("ple_out"));
+}
+
+void Qwen4GraphBuilder::build_layer(CommandBuffer& cb, const ModelConfig& config, const ArchDescriptor& arch,
+                                    uint32_t layer_idx, uint32_t batch_size, uint32_t seq_len, uint32_t position_offset,
+                                    const KVCacheParams* cache) {
+    if (layer_idx == 0) {
+        // El embedding (o lo que haya dejado en `hidden` la visión) entra en todas las corrientes.
+        auto& expand = cb.add_op(OpTypeRegistry::instance().get_id("hc_expand"), S("hc"));
+        expand.in({S("hidden")});
+        expand.set("streams", arch.hc_count);
+        expand.set("width", arch.hc_width);
+    }
+    if (int32_t(layer_idx) == arch.ple_layer) build_ple(cb, config, arch, layer_idx, batch_size, seq_len, cache);
+    build_mixer(cb, config, arch, W(arch, layer_idx, "hc_attn."), true, seq_len);
+    if (arch.is_linear(layer_idx)) {
+        b_.build_linear_block(cb, config, arch, layer_idx, seq_len, cache);
+    } else {
+        b_.build_attention_block(cb, config, arch, layer_idx, batch_size, seq_len, position_offset, cache);
+    }
+    build_inject(cb, arch, S("attn_proj"));
+    build_mixer(cb, config, arch, W(arch, layer_idx, "hc_mlp."), true, seq_len);
+    b_.build_mlp_block(cb, config, arch, layer_idx, batch_size, seq_len);
+    build_inject(cb, arch, S("mlp_out"));
+}
+
+void Qwen4GraphBuilder::build_final_mixer(CommandBuffer& cb, const ModelConfig& config, const ArchDescriptor& arch,
+                                          uint32_t seq_len) {
+    build_mixer(cb, config, arch, b_.WG(arch, "hc_out."), false, seq_len);
 }
 
 } // namespace helios

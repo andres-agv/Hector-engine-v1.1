@@ -117,7 +117,7 @@ void GraphBuilder::allocate_scratch(
         }
     }
 
-    if (arch.has_hc()) allocate_qwen4_scratch(engine, arch, B, L);
+    if (arch.has_hc()) qwen4().allocate_scratch(engine, arch, B, L);
 
     // MLP
     alloc("gate",     {B, L, I});

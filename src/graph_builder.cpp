@@ -148,19 +148,8 @@ CommandBuffer GraphBuilder::build_forward(
         build_layer(cb, config, arch, i, batch_size, seq_len, position_offset, cache);
     }
     
-    // 3. Final norm (en el Qwen4, el último mezclador de las corrientes)
-    if (arch.has_hc()) {
-        build_hc_mixer(cb, config, arch, WG(arch, "hc_out."), false, seq_len);
-    } else if (arch.norm_has_bias && !arch.final_norm_bias.empty()) {
-        cb.add_layernorm(S("normed"), S("hidden"), 
-                         WG(arch, arch.final_norm_name),
-                         WG(arch, arch.final_norm_bias),
-                         config.rms_norm_eps());
-    } else {
-        cb.add_rmsnorm(S("normed"), S("hidden"),
-                       WG(arch, arch.final_norm_name),
-                       config.rms_norm_eps());
-    }
+    // 3. Final norm
+    build_final_norm(cb, config, arch, seq_len);
     
     // 4. LM head (logits)
     // En prefill (seq>1) solo importa la ÚLTIMA posición: es de donde sale el
@@ -258,35 +247,50 @@ const CommandBuffer& GraphBuilder::build_forward_reuse(
 }
 
 // ============================================================================
-// UNA CAPA (las piezas del Qwen4 están en graph_qwen4.cpp)
+// UNA CAPA (la del Qwen4 la compone Qwen4GraphBuilder, en graph_qwen4.cpp)
 // ============================================================================
 
 void GraphBuilder::build_layer(CommandBuffer& cb, const ModelConfig& config, const ArchDescriptor& arch,
                                uint32_t layer_idx, uint32_t batch_size, uint32_t seq_len, uint32_t position_offset,
                                const KVCacheParams* cache) {
     if (arch.has_hc()) {
-        const auto& ops = OpTypeRegistry::instance();
-        if (layer_idx == 0) {
-            // El embedding (o lo que haya dejado en `hidden` la visión) entra en todas las corrientes.
-            auto& expand = cb.add_op(ops.get_id("hc_expand"), S("hc"));
-            expand.in({S("hidden")});
-            expand.set("streams", arch.hc_count);
-            expand.set("width", arch.hc_width);
-        }
-        if (int32_t(layer_idx) == arch.ple_layer) build_ple(cb, config, arch, layer_idx, batch_size, seq_len, cache);
-        build_hc_mixer(cb, config, arch, W(arch, layer_idx, "hc_attn."), true, seq_len);
+        qwen4().build_layer(cb, config, arch, layer_idx, batch_size, seq_len, position_offset, cache);
+        return;
+    }
+    const float eps = config.rms_norm_eps();
+    // Norma de entrada: de `hidden` a `normed`.
+    const std::string pre = W(arch, layer_idx, arch.pre_attn_norm + ".weight");
+    if (arch.norm_has_bias) {
+        cb.add_layernorm(S("normed"), S("hidden"), pre, W(arch, layer_idx, arch.pre_attn_norm + ".bias"), eps);
+    } else {
+        cb.add_rmsnorm(S("normed"), S("hidden"), pre, eps);
     }
     if (arch.is_linear(layer_idx)) {
         build_linear_block(cb, config, arch, layer_idx, seq_len, cache);
     } else {
         build_attention_block(cb, config, arch, layer_idx, batch_size, seq_len, position_offset, cache);
     }
-    if (arch.has_hc()) {
-        build_hc_inject(cb, arch, S("attn_proj"));
-        build_hc_mixer(cb, config, arch, W(arch, layer_idx, "hc_mlp."), true, seq_len);
+    // Norma de la MLP; sin sesgo, con el residual (`residual` = `hidden` + `attn_proj`) en el mismo kernel.
+    const std::string post = W(arch, layer_idx, arch.post_attn_norm + ".weight");
+    if (arch.norm_has_bias) {
+        cb.add_layernorm(S("normed"), S("residual"), post, W(arch, layer_idx, arch.post_attn_norm + ".bias"), eps);
+    } else {
+        cb.add_add_rmsnorm(S("residual"), S("normed"), S("hidden"), S("attn_proj"), post, eps);
     }
     build_mlp_block(cb, config, arch, layer_idx, batch_size, seq_len);
-    if (arch.has_hc()) build_hc_inject(cb, arch, S("mlp_out"));
+    cb.add_add(S("hidden"), S("residual"), S("mlp_out"));
+}
+
+void GraphBuilder::build_final_norm(CommandBuffer& cb, const ModelConfig& config, const ArchDescriptor& arch,
+                                    uint32_t seq_len) {
+    if (arch.has_hc()) {
+        qwen4().build_final_mixer(cb, config, arch, seq_len);
+    } else if (arch.norm_has_bias && !arch.final_norm_bias.empty()) {
+        cb.add_layernorm(S("normed"), S("hidden"), WG(arch, arch.final_norm_name), WG(arch, arch.final_norm_bias),
+                         config.rms_norm_eps());
+    } else {
+        cb.add_rmsnorm(S("normed"), S("hidden"), WG(arch, arch.final_norm_name), config.rms_norm_eps());
+    }
 }
 
 // ============================================================================

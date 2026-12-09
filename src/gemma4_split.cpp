@@ -197,7 +197,7 @@ Gemma4Placement gemma4_placement(const HnfLoader& loader, uint32_t max_seq, uint
         const uint64_t experts = uint64_t(config.get<int64_t>("moe_experts", 0));
         const uint64_t top_k = uint64_t(config.get<int64_t>("moe_top_k", 0));
         // Qwen4: la memoria de trabajo de las corrientes de las hyper-connections y de la PLE
-        // (GraphBuilder::allocate_qwen4_scratch), que cada motor reserva para su tanda más
+        // (Qwen4GraphBuilder::allocate_scratch), que cada motor reserva para su tanda más
         // grande y que la reserva fija no cubre: 3 búferes de corrientes, y 3 más con PLE.
         const uint64_t streams = uint64_t(config.get<int64_t>("hc_count", 0));
         const uint64_t hc_scratch = streams > 1

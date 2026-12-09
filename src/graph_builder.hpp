@@ -46,13 +46,15 @@ namespace helios {
 //                           set_active_scratch_shape
 //   graph_blocks.cpp        bloques de atención, lineal (Qwen3.5) y MLP
 //   Gemma 4 va en su clase, Gemma4GraphBuilder (graph_gemma4.hpp).
-//   graph_qwen4.cpp         hyper-connections y PLE de n-gramas del Qwen4
+//   graph_qwen4.cpp         Qwen4GraphBuilder: hyper-connections y PLE de n-gramas del Qwen4
 //   graph_fuse.cpp          fuse_weights
 
 class Gemma4GraphBuilder;
+class Qwen4GraphBuilder;
 
 class GraphBuilder {
     friend class Gemma4GraphBuilder;
+    friend class Qwen4GraphBuilder;
 public:
     GraphBuilder() = default;
     
@@ -137,6 +139,8 @@ public:
 
     // Gemma 4 tiene su propio constructor de grafos (graph_gemma4.hpp) sobre este GraphBuilder.
     Gemma4GraphBuilder gemma4();
+    // El Qwen4 (graph_qwen4.hpp): su capa y su cabeza.
+    Qwen4GraphBuilder qwen4();
     
     // El forward por piezas, para quien necesite mirar entre capas (herramientas de volcado):
     // el embedding, una capa con su residual ya sumado en `hidden`, y la norma final con la
@@ -173,8 +177,7 @@ public:
     }
     CommandBuffer build_head_only(const ModelConfig& config, const ArchDescriptor& arch, uint32_t seq_len) {
         CommandBuffer cb;
-        if (arch.has_hc()) build_hc_mixer(cb, config, arch, WG(arch, "hc_out."), false, seq_len);
-        else cb.add_rmsnorm(S("normed"), S("hidden"), WG(arch, arch.final_norm_name), config.rms_norm_eps());
+        build_final_norm(cb, config, arch, seq_len);
         cb.add_matmul(S("logits"), S("normed"), WG(arch, arch.lm_head_name.empty() ? arch.embedding_name : arch.lm_head_name));
         cb.commands().back().set("seq_len", (uint32_t)1);
         if (seq_len > 1) cb.commands().back().set("row_offset", seq_len - 1);
@@ -189,9 +192,6 @@ public:
     }
     static std::string linear_state_name(const std::string& kv_prefix, uint32_t layer);
     static std::string linear_conv_name(const std::string& kv_prefix, uint32_t layer);
-    // Qwen4: el estado de la PLE de su capa, la convolución y la historia de los n-gramas.
-    static std::string ple_conv_name(const std::string& kv_prefix, uint32_t layer);
-    static std::string ple_history_name(const std::string& kv_prefix, uint32_t layer);
 
     // ========================================================================
     // BACKWARD COMPAT WRAPPER
@@ -250,7 +250,7 @@ private:
     // LAYER BUILDERS (un solo path, polimórfico)
     // ========================================================================
     
-    // Attention block: norm → QKV → RoPE → [cache?] → attention → o_proj → residual
+    // Attention block: QKV (de `normed`) → RoPE → [cache?] → attention → o_proj (`attn_proj`)
     // cache puede ser nullptr (no-cache) o apuntar a KVCacheParams (autoregresivo)
     void build_attention_block(
         CommandBuffer& cb,
@@ -263,7 +263,7 @@ private:
         const KVCacheParams* cache
     );
     
-    // Capa Gated DeltaNet (Qwen3.5): norm → proyecciones → convolución → regla delta → out.
+    // Capa Gated DeltaNet (Qwen3.5): proyecciones de `normed` → convolución → regla delta → out.
     // Deja `attn_proj`, como la de atención. Necesita `cache`: el estado es de la sesión.
     void build_linear_block(
         CommandBuffer& cb,
@@ -274,7 +274,7 @@ private:
         const KVCacheParams* cache
     );
 
-    // MLP block: norm → MLP variant → residual
+    // MLP block: de `normed` a `mlp_out`, según la variante
     void build_mlp_block(
         CommandBuffer& cb,
         const ModelConfig& config,
@@ -284,24 +284,13 @@ private:
         uint32_t seq_len
     );
 
-    // Una capa entera: su bloque (atención o lineal) y la MLP, con el residual sumado. Con
-    // hyper-connections (Qwen4) añade los mezcladores, las inyecciones y la PLE de su capa.
+    // Una capa entera: norma, su bloque (atención o lineal), norma con el residual, la MLP y el
+    // residual. Los bloques no llevan norma ni residual: el Qwen4 los compone a su manera
+    // (Qwen4GraphBuilder::build_layer, que es a quien pasa la capa si el modelo lo es).
     void build_layer(CommandBuffer& cb, const ModelConfig& config, const ArchDescriptor& arch, uint32_t layer_idx,
                      uint32_t batch_size, uint32_t seq_len, uint32_t position_offset, const KVCacheParams* cache);
-    // Qwen4: un mezclador de las corrientes de `hc` con los pesos `base` + norm, down, up (e
-    // inject). Deja la entrada del bloque en `normed` y, con `inject`, el peso de cada
-    // corriente en `hc_inj`.
-    void build_hc_mixer(CommandBuffer& cb, const ModelConfig& config, const ArchDescriptor& arch,
-                        const std::string& base, bool inject, uint32_t seq_len);
-    // Qwen4: suma a cada corriente de `hc` la salida `block` del bloque por su peso.
-    void build_hc_inject(CommandBuffer& cb, const ArchDescriptor& arch, const std::string& block);
-    // Qwen4: la PLE de n-gramas de su capa, sumada a `hc` antes del primer mezclador.
-    void build_ple(CommandBuffer& cb, const ModelConfig& config, const ArchDescriptor& arch, uint32_t layer_idx,
-                   uint32_t batch_size, uint32_t seq_len, const KVCacheParams* cache);
-    // Qwen4 (graph_qwen4.cpp): lo que leen detect_architecture y allocate_scratch.
-    static void detect_qwen4(const Engine& engine, const std::string& prefix, const ModelConfig& config,
-                             ArchDescriptor& arch);
-    void allocate_qwen4_scratch(Engine& engine, const ArchDescriptor& arch, uint32_t batch, uint32_t seq);
+    // La norma final, de `hidden` a `normed` (en el Qwen4, su último mezclador).
+    void build_final_norm(CommandBuffer& cb, const ModelConfig& config, const ArchDescriptor& arch, uint32_t seq_len);
 
     
     // ========================================================================
@@ -357,3 +346,4 @@ private:
 } // namespace helios
 
 #include "graph_gemma4.hpp"
+#include "graph_qwen4.hpp"
