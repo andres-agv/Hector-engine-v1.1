@@ -272,15 +272,18 @@ constexpr int MOE_BLOCK = 256;
 
 int blocks_for(size_t count) { return int((count + MOE_BLOCK - 1) / MOE_BLOCK); }
 
+// Scratch de la referencia, pedido y devuelto en el orden del stream: cudaFree esperaría a toda la
+// GPU en cada capa.
 template <typename T>
 struct DeviceBuffer {
     T* data = nullptr;
-    explicit DeviceBuffer(size_t count) {
-        if (cudaMalloc(&data, count * sizeof(T)) != cudaSuccess) {
+    cudaStream_t stream = nullptr;
+    DeviceBuffer(size_t count, cudaStream_t s) : stream(s) {
+        if (cudaMallocAsync(&data, count * sizeof(T), stream) != cudaSuccess) {
             throw std::runtime_error("MoE: sin memoria de GPU para el scratch de referencia");
         }
     }
-    ~DeviceBuffer() { if (data) cudaFree(data); }
+    ~DeviceBuffer() { if (data) cudaFreeAsync(data, stream); }
     DeviceBuffer(const DeviceBuffer&) = delete;
     DeviceBuffer& operator=(const DeviceBuffer&) = delete;
 };
@@ -576,39 +579,54 @@ void run_moe_experts_reference(const half* input, const int32_t* indices, const 
         check(cudaMemcpy(down_factor.data(), factors.down, size_t(E) * sizeof(float), cudaMemcpyDeviceToHost),
               "leer los factores");
     }
-    std::vector<std::vector<int32_t>> tokens(E);
-    std::vector<std::vector<float>> token_weights(E);
+    // Los tokens y pesos de todos los expertos, agrupados por experto en un solo vector (`start[e]`
+    // marca dónde empieza cada uno) y subidos de una vez: cada experto lee su tramo y ninguno pisa el
+    // del anterior, así que no hay que esperar a la GPU entre expertos.
+    const size_t picks = size_t(L) * K;
+    std::vector<size_t> start(size_t(E) + 1, 0);
+    for (size_t i = 0; i < picks; ++i) {
+        const int32_t expert = host_indices[i];
+        if (expert < 0 || expert >= E) throw std::runtime_error("MoE expertos: índice fuera de rango");
+        ++start[size_t(expert) + 1];
+    }
+    for (int e = 0; e < E; ++e) start[size_t(e) + 1] += start[size_t(e)];
+    std::vector<int32_t> tokens(picks);
+    std::vector<float> token_weights(picks);
+    std::vector<size_t> fill(start.begin(), start.end() - 1);
     for (int token = 0; token < L; ++token) {
         for (int k = 0; k < K; ++k) {
-            const int32_t expert = host_indices[size_t(token) * K + k];
-            if (expert < 0 || expert >= E) throw std::runtime_error("MoE expertos: índice fuera de rango");
-            tokens[expert].push_back(token);
-            token_weights[expert].push_back(host_weights[size_t(token) * K + k]);
+            const size_t i = size_t(token) * K + k;
+            const size_t at = fill[size_t(host_indices[i])]++;
+            tokens[at] = token;
+            token_weights[at] = host_weights[i];
         }
     }
 
     const size_t max_rows = size_t(L);
-    DeviceBuffer<float> sums(size_t(L) * H);
-    DeviceBuffer<half> gathered(max_rows * H), gate_up_out(max_rows * 2 * I), hidden(max_rows * P), rows(max_rows * H);
-    DeviceBuffer<half> dequant(std::max(size_t(2) * I * H, size_t(H) * P));
-    DeviceBuffer<int32_t> device_tokens(max_rows);
-    DeviceBuffer<float> device_weights(max_rows);
-    check(cudaMemset(sums.data, 0, size_t(L) * H * sizeof(float)), "limpiar suma");
+    DeviceBuffer<float> sums(size_t(L) * H, stream);
+    DeviceBuffer<half> gathered(max_rows * H, stream), gate_up_out(max_rows * 2 * I, stream), hidden(max_rows * P, stream),
+        rows(max_rows * H, stream);
+    DeviceBuffer<half> dequant(std::max(size_t(2) * I * H, size_t(H) * P), stream);
+    DeviceBuffer<int32_t> device_tokens(picks, stream);
+    DeviceBuffer<float> device_weights(picks, stream);
+    check(cudaMemsetAsync(sums.data, 0, size_t(L) * H * sizeof(float), stream), "limpiar suma");
+    check(cudaMemcpyAsync(device_tokens.data, tokens.data(), picks * sizeof(int32_t), cudaMemcpyHostToDevice, stream),
+          "subir tokens");
+    check(cudaMemcpyAsync(device_weights.data, token_weights.data(), picks * sizeof(float), cudaMemcpyHostToDevice,
+                          stream), "subir pesos");
 
     // Unidades de cada puntero: bytes en los formatos por bloques, elementos en FP16.
     const size_t gate_up_stride = gate_up_format == MoeWeights::FP16 ? size_t(2) * I * H
                                                                      : packed_stride(gate_up_format, 2 * I, H);
     const size_t down_stride = down_format == MoeWeights::FP16 ? size_t(H) * P : packed_stride(down_format, H, P);
     for (int expert = 0; expert < E; ++expert) {
-        const int M = int(tokens[expert].size());
+        const int M = int(start[size_t(expert) + 1] - start[size_t(expert)]);
         if (M == 0) continue;
-        check(cudaMemcpy(device_tokens.data, tokens[expert].data(), M * sizeof(int32_t),
-                         cudaMemcpyHostToDevice), "subir tokens");
-        check(cudaMemcpy(device_weights.data, token_weights[expert].data(), M * sizeof(float),
-                         cudaMemcpyHostToDevice), "subir pesos");
+        const int32_t* expert_tokens = device_tokens.data + start[size_t(expert)];
+        const float* expert_weights = device_weights.data + start[size_t(expert)];
         const size_t count = size_t(M) * H, inner = size_t(M) * P;
         moe_gather_rows_kernel<<<blocks_for(count), MOE_BLOCK, 0, stream>>>(
-            input, device_tokens.data, gathered.data, M, H);
+            input, expert_tokens, gathered.data, M, H);
         // Con caché, el mapa trae el hueco de VRAM o, en negativo, el sitio en la copia de RAM.
         const bool cached = cache && slot_of[size_t(expert)] >= 0;
         const size_t place = !cache ? size_t(expert)
@@ -620,11 +638,12 @@ void run_moe_experts_reference(const half* input, const int32_t* indices, const 
         expert_matmul(hidden.data, cached ? cache->down : down, down_format, place, down_stride, dequant.data, rows.data,
                       M, P, H, stream, down_factor[size_t(expert)]);
         moe_scatter_add_kernel<<<blocks_for(count), MOE_BLOCK, 0, stream>>>(
-            rows.data, device_tokens.data, device_weights.data, sums.data, M, H);
-        check(cudaStreamSynchronize(stream), "esperar al experto");
+            rows.data, expert_tokens, expert_weights, sums.data, M, H);
     }
     const size_t total = size_t(L) * H;
     moe_narrow_kernel<<<blocks_for(total), MOE_BLOCK, 0, stream>>>(sums.data, output, total);
+    // Una espera por capa, no por experto: la caché de expertos sube a sus huecos desde otro stream y
+    // no debe pisar uno que esta capa aún lee.
     check(cudaStreamSynchronize(stream), "esperar al resultado");
 }
 
