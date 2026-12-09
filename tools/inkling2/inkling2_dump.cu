@@ -171,6 +171,20 @@ int forced(Engine& engine, Inkling2Model& model, ExpertCache* cache, const std::
     put_tokens(engine, seq);
     model.run(engine, model.step(engine, "_ink.tokens", uint32_t(T), 0));
     const std::vector<float> all = logit_rows(engine, 0, T, vocab);
+    // INK_GUARDAR=fichero.npy: los logits de todos los puestos, para tools/quant_bench/compare_forced.py.
+    if (const char* path = std::getenv("INK_GUARDAR")) {
+        std::string header = "{'descr': '<f4', 'fortran_order': False, 'shape': (" + std::to_string(T) + ", " +
+                             std::to_string(vocab) + "), }";
+        while ((10 + header.size() + 1) % 64) header += ' ';
+        header += '\n';
+        std::ofstream f(path, std::ios::binary);
+        f.write("\x93NUMPY\x01\x00", 8);
+        const uint16_t length = uint16_t(header.size());
+        f.write(reinterpret_cast<const char*>(&length), 2);
+        f.write(header.data(), std::streamsize(header.size()));
+        f.write(reinterpret_cast<const char*>(all.data()), std::streamsize(all.size() * sizeof(float)));
+        if (!f) throw std::runtime_error(std::string("no pude escribir ") + path);
+    }
     bool found = false;
     const std::vector<float> want = npy(ref + "logits_todos.npy", &found);
     if (found) {

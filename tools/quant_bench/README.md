@@ -54,6 +54,8 @@ Los programas en C++/CUDA se compilan con el resto del proyecto y quedan en
 | `hqs_sim.py` | Simulador de los formatos HQ4.1 y HQ5.1: permite probar variantes sobre los pesos reales sin tocar el conversor ni los kernels. |
 | `mcnemar_argmax.py` | Compara dos candidatos contra una referencia común con McNemar exacto. Sin numpy. |
 | `compare_logits.py` | Compara dos volcados de logits: error, correlación, KL y solapamiento top-k. |
+| `compare_forced.py` | Fidelidad con el texto forzado: los logits de cada puesto (`.npy`) de uno o dos candidatos contra una referencia, con KL, el más probable, los cinco primeros y McNemar entre los dos. |
+| `llama_logits.cpp` | Los logits de llama.cpp en cada puesto de unos ids, para medir un GGUF con `compare_forced.py`. No entra en el CMake: se compila contra una copia de llama.cpp (la orden va en el fichero). |
 | `dist_compare.py` | Descompone el error de reconstrucción del formato en dos checkpoints, para ver si uno es más difícil de cuantizar que otro. |
 | `ollama_next_token.py` | Pregunta a Ollama el siguiente token y descarta las posiciones donde la tokenización no coincide. |
 

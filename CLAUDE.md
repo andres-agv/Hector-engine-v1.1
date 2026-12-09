@@ -579,9 +579,26 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
       caché con la suya (0,0000): los pasos del decode que se apartaban un 27 % y un 52 % lo hacen igual
       en la pasada forzada, con KL de 0,035 y 0,0004. El error relativo de los logits engaña aquí (lo
       pone la cola de 200.000 tokens): para la fidelidad, la KL y los primeros.
-    - Mejora posible: guardar los expertos tal cual en NVFP4 (códigos E2M1, escala E4M3 por 16 y factor
-      por experto, también 4,5 bits) y descomprimirlos en el kernel, sin los tensor cores FP4: valdría en
-      todas las series RTX y quitaría ese 5,9 %.
+  - **Frente al UD-Q4_K_M de Unsloth** (2026-12-09; `Nuevo vol/gguf-inkling-2-mini`, llama.cpp `master` con
+    `tools/quant_bench/llama_logits.cpp` y `compare_forced.py`): cuatro textos (técnico y narrativo del
+    banco, una ficha en inglés y código Python), 2.997 puestos, referencias en
+    `~/Documentos/ref_inkling2/banco`.
+
+    | | HNF `todo=hq8,experts=hq44` | UD-Q4_K_M |
+    |---|---|---|
+    | Tamaño | 16,8 GB | 16,6 GB |
+    | KL media | 0,0098 | 0,0049 |
+    | El más probable igual | 96,5 % | 97,7 % |
+
+    McNemar p = 0,002 y pierde en los cuatro textos: el HNF se desechó y se borró. El GGUF deja los
+    expertos en NVFP4 tal cual (llama.cpp los calcula sin tensor cores FP4) y lo denso en Q8_0: su
+    ventaja es no recuantizar los expertos.
+  - **Lo siguiente, de una vez** (regla del usuario: un modelo se convierte entero antes de medirlo):
+    expertos en NVFP4 sin pérdida (códigos E2M1, escala E4M3 por 16 y factor por experto, 4,5 bits,
+    descomprimidos en el kernel para que valga en todas las series RTX), la torre de visión, las marcas
+    `chat_*` y lo que haga falta del MTP; luego medirlo contra el mismo GGUF y, si no lo iguala, se
+    desecha. Las velocidades de arriba son con los expertos en HQ44: con otro formato hay que medirlas
+    otra vez.
   - Tokenizer: trocea con la regex de tipo o200k (números de 1 a 3 cifras, marcas dentro de la palabra,
     sin NFC), `pretokenize_o200k`, elegido por `pre_tokenizer_type` 2 del HTF, que el conversor pone al
     ver esa regex. `INK_TOKENS` de `inkling2_dump` lo compara con transformers
