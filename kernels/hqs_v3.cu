@@ -1,7 +1,6 @@
 // Experimental x.3 embedding and prefill. GEMV lives beside the existing tuner.
 #include "kernels.hpp"
 #include "cublas_context.hpp"
-#include "per_device.hpp"
 #include <stdexcept>
 namespace helios { namespace kernels {
 namespace {
@@ -84,16 +83,8 @@ void launch_embedding_hqs_v3(const int32_t* ids,const uint8_t* w,half* y,int bat
     throw std::runtime_error("Unsupported x.3 embedding format");
 }
 void launch_matmul_hqs_v3_cublas(const half* x,const uint8_t* w,half* y,int M,int K,int N,int bits,int group,cudaStream_t s) {
-    struct Scratch{half* data=nullptr;size_t capacity=0;};
-    static PerDevice<Scratch> scratches;
-    Scratch& current=scratches.current();
-    half*& scratch=current.data;size_t& capacity=current.capacity;
-    const size_t count=size_t(N)*K;
-    if(count>capacity) {
-        if(scratch) checked(cudaFree(scratch));
-        scratch=nullptr;capacity=0;
-        checked(cudaMalloc(&scratch,count*sizeof(half)));capacity=count;
-    }
+    // Scratch compartido por todos los formatos (cublas_context.hpp).
+    half* scratch = dequant_scratch(size_t(N) * K);
     const auto handle=cublas_handle_for_stream(s);
     if(!handle) throw std::runtime_error("x.3 cuBLAS handle unavailable");
     launch_dequant_hqs_v3(w,scratch,K,N,bits,group,s);

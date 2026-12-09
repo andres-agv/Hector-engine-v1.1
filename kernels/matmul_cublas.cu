@@ -19,6 +19,8 @@
 #include <cuda_fp16.h>
 #include <cublas_v2.h>
 #include <cstdio>
+#include <stdexcept>
+#include <string>
 
 namespace helios {
 namespace kernels {
@@ -32,6 +34,7 @@ struct CublasState {
     half* dequant_buffer = nullptr;
     size_t dequant_buffer_size = 0;  // in elements
 };
+// Ver dequant_scratch en cublas_context.hpp: este buffer es el de todos los formatos.
 static PerDevice<CublasState> g_cublas;
 
 static void ensure_cublas() {
@@ -51,15 +54,30 @@ cublasHandle_t cublas_handle_for_stream(cudaStream_t stream) {
     return g_cublas.current().handle;
 }
 
-static void ensure_dequant_buffer(size_t num_elements, cudaStream_t stream) {
-    if (num_elements > g_cublas.current().dequant_buffer_size) {
-        if (g_cublas.current().dequant_buffer) cudaFree(g_cublas.current().dequant_buffer);
+half* dequant_scratch(size_t num_elements) {
+    CublasState& state = g_cublas.current();
+    if (num_elements > state.dequant_buffer_size) {
+        if (state.dequant_buffer) cudaFree(state.dequant_buffer);
+        state.dequant_buffer = nullptr;
+        state.dequant_buffer_size = 0;
         // Round up to 1M elements for headroom
-        size_t alloc_elements = ((num_elements + 1048575) / 1048576) * 1048576;
-        cudaMalloc(&g_cublas.current().dequant_buffer, alloc_elements * sizeof(half));
-        g_cublas.current().dequant_buffer_size = alloc_elements;
+        const size_t alloc_elements = ((num_elements + 1048575) / 1048576) * 1048576;
+        const cudaError_t error = cudaMalloc(&state.dequant_buffer, alloc_elements * sizeof(half));
+        if (error != cudaSuccess) {
+            (void)cudaGetLastError();
+            state.dequant_buffer = nullptr;
+            throw std::runtime_error("sin VRAM para descomprimir una matriz de " +
+                                     std::to_string(alloc_elements * sizeof(half) >> 20) + " MiB: " +
+                                     cudaGetErrorString(error));
+        }
+        state.dequant_buffer_size = alloc_elements;
     }
+    return state.dequant_buffer;
 }
+
+size_t dequant_scratch_bytes() { return g_cublas.current().dequant_buffer_size * sizeof(half); }
+
+static void ensure_dequant_buffer(size_t num_elements, cudaStream_t) { dequant_scratch(num_elements); }
 
 // ============================================================================
 // DEQUANT KERNELS — HQ4.1/HQ5.1 (header compacto de 40B) → FP16

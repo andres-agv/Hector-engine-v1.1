@@ -209,23 +209,14 @@ void dequant(const uint8_t* weights, half* output, int K, int N, cudaStream_t st
 template<int GROUP>
 void matmul_cublas(const half* input, const uint8_t* weights, half* output, int M, int K, int N,
                    cudaStream_t stream) {
-    struct Scratch { half* data = nullptr; size_t capacity = 0; };
-    static PerDevice<Scratch> scratches;
-    Scratch& scratch = scratches.current();
-    const size_t count = size_t(N) * K;
-    if (count > scratch.capacity) {
-        if (scratch.data) checked(cudaFree(scratch.data));
-        scratch.data = nullptr;
-        scratch.capacity = 0;
-        checked(cudaMalloc(&scratch.data, count * sizeof(half)));
-        scratch.capacity = count;
-    }
+    // Scratch compartido por todos los formatos (cublas_context.hpp).
+    half* scratch_data = dequant_scratch(size_t(N) * K);
     const auto handle = cublas_handle_for_stream(stream);
     if (!handle) throw std::runtime_error("HQ3.1 cuBLAS handle unavailable");
-    dequant<GROUP>(weights, scratch.data, K, N, stream);
+    dequant<GROUP>(weights, scratch_data, K, N, stream);
     const half alpha = __float2half(1.f), beta = __float2half(0.f);
     const auto result = cublasHgemm(handle, CUBLAS_OP_T, CUBLAS_OP_N, N, M, K, &alpha,
-                                    scratch.data, K, input, K, &beta, output, N);
+                                    scratch_data, K, input, K, &beta, output, N);
     if (result != CUBLAS_STATUS_SUCCESS) throw std::runtime_error("HQ3.1 cublasHgemm failed");
 }
 

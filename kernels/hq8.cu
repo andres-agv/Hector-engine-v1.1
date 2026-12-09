@@ -3,7 +3,6 @@
 #include "kernels.hpp"
 #include "cublas_context.hpp"
 #include "hq8_gemv.cuh"
-#include "per_device.hpp"
 #include <stdexcept>
 namespace helios { namespace kernels {
 namespace {
@@ -54,21 +53,14 @@ void launch_dequant_hq8(const uint8_t* w, half* y, int K, int N, cudaStream_t s)
 
 // Prefill keeps the 8-bit precision: FP32 accumulation, not cublasHgemm.
 void launch_matmul_hq8_cublas(const half* x, const uint8_t* w, half* y, int M, int K, int N, cudaStream_t s) {
-    struct Scratch { half* data = nullptr; size_t capacity = 0; };
-    static PerDevice<Scratch> scratches;
-    Scratch& current = scratches.current();
-    const size_t count = size_t(N) * K;
-    if (count > current.capacity) {
-        if (current.data) checked(cudaFree(current.data));
-        current.data = nullptr; current.capacity = 0;
-        checked(cudaMalloc(&current.data, count * sizeof(half))); current.capacity = count;
-    }
+    // Scratch compartido por todos los formatos (cublas_context.hpp).
+    half* scratch_data = dequant_scratch(size_t(N) * K);
     const auto handle = cublas_handle_for_stream(s);
     if (!handle) throw std::runtime_error("hq8 cuBLAS handle unavailable");
-    launch_dequant_hq8(w, current.data, K, N, s);
+    launch_dequant_hq8(w, scratch_data, K, N, s);
     const float alpha = 1.f, beta = 0.f;
     const auto result = cublasGemmEx(handle, CUBLAS_OP_T, CUBLAS_OP_N, N, M, K, &alpha,
-                                     current.data, CUDA_R_16F, K, x, CUDA_R_16F, K, &beta,
+                                     scratch_data, CUDA_R_16F, K, x, CUDA_R_16F, K, &beta,
                                      y, CUDA_R_16F, N, CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT);
     if (result != CUBLAS_STATUS_SUCCESS) throw std::runtime_error("hq8 cublasGemmEx failed");
 }
