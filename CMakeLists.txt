@@ -116,6 +116,7 @@ set(ENGINE_SOURCES
     src/memory.cpp
     src/command.cpp
     src/engine.cpp
+    src/engine_graph_segments.cpp
     src/hnf_loader.cpp
     src/hnf_loader_blocks.cpp
     src/hnf_loader_placement.cpp

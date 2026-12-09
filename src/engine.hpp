@@ -170,7 +170,9 @@ public:
     // Is graph captured and ready for replay?
     // CUDA guarda la GPU activa por hilo: hay que llamarlo antes de usar este motor.
     void activate() const { if (config_.device >= 0) cudaSetDevice(config_.device); }
-    bool graph_ready(uint32_t slot = 0) const { return graph_slots_.at(slot).valid; }
+    bool graph_ready(uint32_t slot = 0) const {
+        return graph_slots_.at(slot).valid || segments_.at(slot).valid;
+    }
     
     // Reset scratch memory (call between inferences)
     void reset_scratch();
@@ -214,6 +216,16 @@ private:
         bool valid = false;
     };
     std::array<GraphSlot, 2> graph_slots_{};
+    // Decode con comandos que esperan a la CPU (el MoE con expertos en RAM): un grafo por
+    // tramo entre esos comandos, que se ejecutan sueltos (engine_graph_segments.cpp).
+    struct SegmentSet {
+        std::vector<GraphSlot> graphs;
+        bool valid = false;
+    };
+    std::array<SegmentSet, 2> segments_{};
+    void execute_graph_segments(const CommandBuffer& commands, uint32_t slot);
+    bool is_host_synchronized(const Command& cmd, bool fetching) const;
+    bool is_noncapturable(const Command& cmd) const;
     
     // Device-side cache position (for capture-once CUDA Graphs)
     int32_t* d_cache_pos_ = nullptr;    // cache_pos on device

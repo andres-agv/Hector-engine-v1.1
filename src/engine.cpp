@@ -70,23 +70,28 @@ void Engine::execute(const CommandBuffer& commands) {
 // La referencia MoE sincroniza y lee indices en la CPU: capturarla dejaria un
 // grafo con los expertos del primer token para siempre. Con la caché de expertos en
 // modo mapeo, el decode MoE también espera a la CPU en cada capa (expert_cache.hpp).
-static bool has_host_synchronized_op(const CommandBuffer& commands, TensorRegistry& tensors) {
-    const bool fetching = kernels::moe_fetch_any();
-    const OpTypeID ple_lookup = OpTypeRegistry::instance().get_id("ple_lookup");
-    for (const auto& cmd : commands.commands()) {
-        if (cmd.op == op::MOE_EXPERTS()) return true;
-        if (fetching && cmd.op == op::MOE_EXPERTS_DECODE()) return true;
-        // La tabla de n-gramas leída por la CPU (kernels::PleStaging) espera a los ids.
-        if (cmd.op == ple_lookup && !cmd.inputs.empty()) {
-            const TensorInfo* table = tensors.get(cmd.inputs[0]);
-            if (table && table->host_only) return true;
-        }
+bool Engine::is_host_synchronized(const Command& cmd, bool fetching) const {
+    static const OpTypeID ple_lookup = OpTypeRegistry::instance().get_id("ple_lookup");
+    if (cmd.op == op::MOE_EXPERTS()) return true;
+    if (fetching && cmd.op == op::MOE_EXPERTS_DECODE()) return true;
+    // La tabla de n-gramas leída por la CPU (kernels::PleStaging) espera a los ids.
+    if (cmd.op == ple_lookup && !cmd.inputs.empty()) {
+        const TensorInfo* table = const_cast<TensorRegistry&>(tensors_).get(cmd.inputs[0]);
+        if (table && table->host_only) return true;
     }
     return false;
 }
 
+static bool has_host_synchronized_op(const Engine& engine, const CommandBuffer& commands,
+                                     bool (Engine::*pred)(const Command&, bool) const) {
+    const bool fetching = kernels::moe_fetch_any();
+    for (const auto& cmd : commands.commands())
+        if ((engine.*pred)(cmd, fetching)) return true;
+    return false;
+}
+
 void Engine::execute_graphed(const CommandBuffer& commands) {
-    if (has_host_synchronized_op(commands, tensors_)) {
+    if (has_host_synchronized_op(*this, commands, &Engine::is_host_synchronized)) {
         execute(commands);
         return;
     }
@@ -174,26 +179,12 @@ void Engine::update_device_cache_pos(int32_t cache_pos, int32_t seq_len) {
 // ============================================================================
 
 void Engine::execute_graph_replay(const CommandBuffer& commands, uint32_t slot_index) {
-    if (has_host_synchronized_op(commands, tensors_)) {
-        execute(commands);
+    if (has_host_synchronized_op(*this, commands, &Engine::is_host_synchronized)) {
+        execute_graph_segments(commands, slot_index);
         return;
     }
     GraphSlot& slot = graph_slots_.at(slot_index);
-
-    // CUDA Graph cannot capture a kernel that dereferences Linux pageable HMM
-    // (`mmap` embeddings). Execute only those tiny row lookups before the
-    // graph; their outputs feed the captured scale/PLE/decoder commands on the
-    // same stream. Zero-copy splits are CPU pointer mutations and belong to
-    // the same non-capturable prefix.
-    auto is_noncapturable = [&](const Command& cmd) {
-        const std::string name(op_name(cmd.op));
-        if (name == "split_qkv" || name == "split_half") return true;
-        if (cmd.op == op::EMBEDDING() && cmd.inputs.size() >= 2) {
-            const TensorInfo* table = tensors_.get(cmd.inputs[1]);
-            return table && table->file_mapped;
-        }
-        return false;
-    };
+    auto is_noncapturable = [&](const Command& cmd) { return this->is_noncapturable(cmd); };
     auto run_noncapturable = [&](const Command& cmd) {
         auto it = kernels_.find(cmd.op);
         if (it == kernels_.end()) return false;
@@ -302,6 +293,14 @@ void Engine::execute_graph_replay(const CommandBuffer& commands, uint32_t slot_i
 }
 
 void Engine::invalidate_graph() {
+    for (SegmentSet& set : segments_) {
+        for (GraphSlot& g : set.graphs) {
+            if (g.exec) cudaGraphExecDestroy(g.exec);
+            if (g.graph) cudaGraphDestroy(g.graph);
+        }
+        set.graphs.clear();
+        set.valid = false;
+    }
     for (GraphSlot& slot : graph_slots_) {
         if (slot.exec) {
             cudaGraphExecDestroy(slot.exec);
