@@ -710,6 +710,11 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
     sola tarjeta, el camino general sube ahora los que faltan antes de cada capa
     (`ExpertCache::set_upload_before`, como Inkling): 92-100 tok/s, mismo texto. `HELIOS_SUBIDAS_SINCRONAS=1`
     vuelve a lo anterior. Subirlos en segundo plano sin salir del CUDA Graph no ganaba nada (más fallos).
+    Vale también para los demás MoE del camino general. Qwen 3.6 35B (`hex-community/qwen3.6-35b-a3b-sh8-vision`)
+    en la 4070 Ti con `--ctx auto` (109 de 256 huecos), 2026-12-10, mismo texto en los tres casos: el automático
+    elige la reserva (11,6 GB anclados) y no cambia, 71-80 tok/s; con `HELIOS_EXPERTOS_RAM=completa` (19,6 GB
+    anclados de 30), 74,5-83,8 tok/s con las subidas síncronas y 86,0-91,9 con las de antes de cada capa. En
+    este equipo el automático no elige la copia completa (le falta holgura); en uno con más RAM, sí.
   - **Tokenizer arreglado** (2026-12-10): su pretokenizador aparta los números en grupos de hasta tres cifras
     antes de la regex de tipo GPT; el conversor lo tomaba por el de Qwen y el motor los partía cifra a cifra.
     El texto decodificado salía igual, pero el modelo leía mal los números (en HumanEval, «fib(8) → 2» donde
