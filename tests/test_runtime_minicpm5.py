@@ -12,6 +12,8 @@ Que las cuentas coincidan con transformers lo mira qwen35_dump contra tools/mini
 - Reenviar la conversación entera reaprovecha lo que ya está en la caché.
 - Con la caché de expertos forzada (HELIOS_EXPERTOS_CACHE, menos huecos que expertos; la capa 0 es
   densa y no tiene), el mismo texto que con todos en VRAM.
+- Con dos GPUs, repartido entre ellas (HELIOS_REPARTO_FORZADO=2), el mismo texto que en una. La principal
+  solo tiene sus capas: el motor tomaba las de la otra por densas y se saltaba sus expertos (2026-12-10).
 """
 import json
 import os
@@ -68,6 +70,17 @@ class Runtime:
             self.proc.wait(timeout=120)
 
 
+def visible_gpus():
+    listed = os.environ.get("CUDA_VISIBLE_DEVICES")
+    if listed is not None:
+        return len([d for d in listed.split(",") if d.strip()])
+    try:
+        out = subprocess.run(["nvidia-smi", "-L"], capture_output=True, text=True, timeout=30).stdout
+        return len([l for l in out.splitlines() if l.startswith("GPU ")])
+    except Exception:
+        return 1
+
+
 def main():
     exe, model = sys.argv[1], sys.argv[2]
     turn_open, turn_close = "<|im_start|>", "<|im_end|>"
@@ -113,7 +126,18 @@ def main():
               f"con caché de expertos otro texto: {cached['visible_text']!r} / {reference['visible_text']!r}")
     finally:
         rt.close()
-    print("PASS runtime MiniCPM5: marcas, <s>, formato del motor, reaprovechar y caché de expertos")
+
+    split = "sin el reparto en dos GPUs (hay una)"
+    if visible_gpus() >= 2:
+        rt = Runtime(exe, model, dict(os.environ, HELIOS_REPARTO_FORZADO="2"))
+        try:
+            both = rt.turn("d", follow, True)
+            check(both["visible_text"] == reference["visible_text"],
+                  f"repartido en dos GPUs otro texto: {both['visible_text']!r} / {reference['visible_text']!r}")
+        finally:
+            rt.close()
+        split = "y repartido en dos GPUs"
+    print(f"PASS runtime MiniCPM5: marcas, <s>, formato del motor, reaprovechar, caché de expertos {split}")
     return 0
 
 

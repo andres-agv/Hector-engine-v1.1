@@ -715,6 +715,14 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
     elige la reserva (11,6 GB anclados) y no cambia, 71-80 tok/s; con `HELIOS_EXPERTOS_RAM=completa` (19,6 GB
     anclados de 30), 74,5-83,8 tok/s con las subidas síncronas y 86,0-91,9 con las de antes de cada capa. En
     este equipo el automático no elige la copia completa (le falta holgura); en uno con más RAM, sí.
+  - **Fallo en dos GPUs en `engine-2026.12.10.1`** (desde `b4c1fa7`, arreglado el 2026-12-10): para saber qué
+    capas son MoE, `detect_architecture` miraba si cada capa traía enrutador, pero con el modelo repartido se
+    detecta en la principal, que solo tiene sus capas: las de la otra GPU se daban por densas y se saltaban
+    los expertos. El Qwen 3.6 35B en 4070 Ti + 2080 Ti decía basura y MiniCPM5 repartido daba un acceso
+    ilegal a memoria. Ahora una capa solo es densa si trae su MLP y no enrutador. `RuntimeMiniCPM5Test`
+    reparte el sintético si hay dos GPUs (con el código viejo da `<s><s><s>…`). Medido tras el arreglo: el
+    35B en las dos (236 de 256 huecos, reserva de 1,5 GB) a 97-107 tok/s, frente a 71-80 en la 4070 Ti sola
+    y 57 en la 2080 Ti sola; MiniCPM5 repartido a la fuerza, 196 tok/s (208 en la 4070 Ti sola).
   - **Tokenizer arreglado** (2026-12-10): su pretokenizador aparta los números en grupos de hasta tres cifras
     antes de la regex de tipo GPT; el conversor lo tomaba por el de Qwen y el motor los partía cifra a cifra.
     El texto decodificado salía igual, pero el modelo leía mal los números (en HumanEval, «fib(8) → 2» donde

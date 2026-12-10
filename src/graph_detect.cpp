@@ -107,12 +107,18 @@ ArchDescriptor GraphBuilder::detect_architecture(
         if (arch.moe_top_k == 0 || arch.moe_top_k > arch.moe_experts || arch.moe_intermediate == 0) {
             throw std::runtime_error("las dimensiones del MoE en la configuración no son válidas");
         }
-        // Qué capas llevan MoE: las que traen enrutador. En Qwen, todas.
+        // Qué capas llevan MoE. Densa es la que trae su MLP y no enrutador (las primeras de MiniCPM5); en
+        // Qwen, ninguna. Con el modelo repartido en dos GPUs la arquitectura se detecta en la principal, que
+        // solo tiene sus capas: una capa sin nada cargado es de la otra tarjeta y se toma por MoE. Mirar solo
+        // el enrutador las daba por densas y se saltaba sus expertos (el 35B en dos GPUs decía basura).
         arch.moe_layers.assign(arch.num_layers, false);
         int32_t first_moe = -1;
         for (uint32_t l = 0; l < arch.num_layers; ++l) {
-            arch.moe_layers[l] = engine.tensors().exists(prefix + ".layer" + std::to_string(l) + ".moe.router.weight");
-            if (arch.moe_layers[l] && first_moe < 0) first_moe = int32_t(l);
+            const std::string LL = prefix + ".layer" + std::to_string(l) + ".";
+            const bool router = engine.tensors().exists(LL + "moe.router.weight");
+            const bool dense = engine.tensors().exists(LL + "mlp.gate.weight") || engine.tensors().exists(LL + "mlp.up.weight");
+            arch.moe_layers[l] = router || !dense;
+            if (router && first_moe < 0) first_moe = int32_t(l);
         }
         if (first_moe < 0) throw std::runtime_error("moe_experts sin ninguna capa con enrutador");
         const std::string LM = prefix + ".layer" + std::to_string(first_moe) + ".";
