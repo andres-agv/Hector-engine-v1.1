@@ -105,7 +105,7 @@ struct HTFTextConfigBin {
     uint16_t num_added_tokens;
     uint8_t  encoding_type;   // 0=BPE, 1=SP, 2=WP, 3=Unigram
     uint8_t  flags;           // bit0: byte_level, bit1: add_prefix_space
-    uint8_t  pre_tokenizer_type; // 1=split-space, merged with previous
+    uint8_t  pre_tokenizer_type; // 1=split-space, merged with previous; 2=o200k; 3=cifras de 3 en 3 + Qwen (MiniCPM5)
     uint8_t  decoder_type;       // 1=replace U+2581 with ASCII space
     uint8_t  behaviour_flags;    // bit0: add BOS by default
     uint8_t  normalizer_type;    // 1=replace ASCII space with U+2581

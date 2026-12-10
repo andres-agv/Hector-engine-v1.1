@@ -232,7 +232,7 @@ está, CTest las lista como no ejecutadas en vez de darlas por buenas:
 | `HELIOS_TEST_QIMAGE21_HNF` | Qwen-Image-2.1 en HQ44 (en HQ8, la edición a 1024² no cabe en 12 GB) | `QImage21PipelineTest`, `RuntimeImageTest` (este con Python 3) |
 | `HELIOS_TEST_QIMAGE2512_HNF` | Qwen-Image-2512 con Lightning (`hq31_g16`) | `QImage2512PipelineTest` |
 | `HELIOS_TEST_INKLING2_HNF` | Inkling 2 (vale el sintético de `tools/inkling2/`) | `Inkling2CacheTest`, `RuntimeInkling2Test` |
-| `HELIOS_TEST_MINICPM5_HNF` | MiniCPM5 MoE (vale el sintético de `tools/minicpm5/`) | `RuntimeMiniCPM5Test` |
+| `HELIOS_TEST_MINICPM5_HNF` | MiniCPM5 MoE (vale el sintético de `tools/minicpm5/`) | `RuntimeMiniCPM5Test`, `MiniCPM5TokenizerTest` |
 | `HELIOS_26B_VISION_HNF`, `HELIOS_26B_VISION_ORACLE` | 26B con visión y su oráculo FP32 | `Gemma4VisionRunner26BTest` |
 
 ```bash

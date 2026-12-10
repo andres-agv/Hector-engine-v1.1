@@ -705,6 +705,17 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
     de atención y cabeza en HQ52, 9,05 GB, la recomendada) y `minicpm5-15b-a2.5b-hq44-dense8.v10.hnf` (lo
     denso en HQ8, 9,58 GB; 179/172 tok/s en 4070 Ti/2080 Ti). La ficha avisa de que el motor que los carga
     está en la rama `minicpm5` y aún no en una release: Hex no los puede cargar hasta que salga una.
+  - **Tokenizer arreglado** (2026-12-10): su pretokenizador aparta los números en grupos de hasta tres cifras
+    antes de la regex de tipo GPT; el conversor lo tomaba por el de Qwen y el motor los partía cifra a cifra.
+    El texto decodificado salía igual, pero el modelo leía mal los números (en HumanEval, «fib(8) → 2» donde
+    ponía 21). Ahora `pre_tokenizer_type` 3 (`pretokenize_digits3` en `src/htf_pretokenizer.cpp`, sin NFC):
+    mismos ids que transformers en 170 textos (los dos corpus, los enunciados de HumanEval y números raros).
+    `MiniCPM5TokenizerTest` lo vigila. Los dos HNF publicados se reconvirtieron y se volvieron a subir.
+    Las medidas de fidelidad no cambian (sus ids salían del tokenizer de transformers).
+  - HumanEval (164 problemas, pass@1 greedy, `helios_runtime`, el HNF `hq44`; dataset y resultados en
+    `~/Documentos/humaneval/`): con el tokenizer roto 90,2 %; arreglado, 92,7 % sin razonamiento y 97,6 % con
+    razonamiento (tope de 4.096 tokens, 1.533 de media, 30 llegan al tope). El arnés pone siempre el enunciado
+    delante (trae funciones auxiliares, como `encode_cyclic`).
 
 ## Limpieza pendiente, por orden
 

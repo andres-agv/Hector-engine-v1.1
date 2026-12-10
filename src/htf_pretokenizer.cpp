@@ -172,6 +172,30 @@ std::vector<std::string> pretokenize_byte_level(const std::string& text) {
     return pieces;
 }
 
+// MiniCPM5: Split(\p{N}{1,3}, Isolated) y después su regex de tipo GPT en cada trozo. El segundo Split
+// va trozo a trozo, así que `\s+(?!\S)` ve el final del trozo antes de un número, como aquí.
+std::vector<std::string> pretokenize_digits3(const std::string& text) {
+    const std::vector<Codepoint> cps = decode_utf8(text);
+    std::vector<std::string> pieces;
+    size_t i = 0;
+    const auto rest = [&](size_t from, size_t to) {
+        if (from == to) return;
+        const size_t begin = cps[from].begin, end = cps[to - 1].end;
+        for (std::string& piece : pretokenize_byte_level(text.substr(begin, end - begin))) pieces.push_back(std::move(piece));
+    };
+    size_t plain = 0;
+    while (i < cps.size()) {
+        if (!is_number(cps[i].value)) { ++i; continue; }
+        rest(plain, i);
+        size_t end = i;
+        while (end < cps.size() && end - i < 3 && is_number(cps[end].value)) ++end;
+        pieces.emplace_back(text.substr(cps[i].begin, cps[end - 1].end - cps[i].begin));
+        i = plain = end;
+    }
+    rest(plain, cps.size());
+    return pieces;
+}
+
 // Regex de tipo o200k, alternativas en orden como la original:
 //   [^\r\n\p{L}\p{N}]?[U]*[l]+C? | [^\r\n\p{L}\p{N}]?[U]+[l]*C? | \p{N}{1,3}
 //   | ?[^\s\p{L}\p{N}]+[\r\n/]* | \s*[\r\n]+ | \s+(?!\S) | \s+
