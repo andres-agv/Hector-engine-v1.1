@@ -127,10 +127,19 @@ bool Model::finish_graph_model(Impl& s, uint32_t layers, std::string* error) {
                                                                      &s.secondary_loader);
             s.engine->activate();
         }
+        // Con la copia completa y una sola tarjeta, los que faltan suben antes de calcular cada
+        // capa (ExpertCache::set_upload_before): cada fallo cruza el PCIe una vez, por DMA, en vez
+        // de leerse de la RAM dentro del kernel y subirse después. El decode pasa a CUDA Graph por
+        // tramos. MiniCPM5 en una RTX 5070 Laptop (98 de 160 huecos, ~21 fallos por token): de
+        // 73-75 a 95-100 tok/s, mismo texto. Sin caché (todo en VRAM) no cambia nada. Con reserva
+        // o mapeo no se activa. HELIOS_SUBIDAS_SINCRONAS=1 vuelve a lo de antes, para comparar.
+        const char* sincronas = getenv("HELIOS_SUBIDAS_SINCRONAS");
+        const bool antes = !(sincronas && *sincronas && *sincronas != '0') && !s.secondary_expert_cache &&
+                           s.expert_cache->set_upload_before(true);
         const size_t reserva = s.expert_cache->reserve_bytes() +
             (s.secondary_expert_cache ? s.secondary_expert_cache->reserve_bytes() : 0);
         std::cerr << "[modelo] caché de expertos: " << s.arch.moe_cache_slots << " de " << cache_arch.moe_experts
-                  << " por capa en VRAM, el resto se lee de RAM";
+                  << " por capa en VRAM, el resto se lee de RAM" << (antes ? ", subidas antes de cada capa" : "");
         if (reserva) std::cerr << " (reserva anclada de " << reserva / (1024 * 1024) << " MB, uno de los huecos libre)";
         else std::cerr << " (" << expert_memory_name(s.loader.expert_memory()) << ")";
         std::cerr << std::endl;

@@ -703,8 +703,13 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
     el runtime y la plantilla del HNF: llama a la herramienta, recibe el resultado y contesta.
   - Publicado (2026-12-10) en `hex-community/minicpm5-15b-a2.5b`: `minicpm5-15b-a2.5b-hq44.v10.hnf` (la receta
     de atención y cabeza en HQ52, 9,05 GB, la recomendada) y `minicpm5-15b-a2.5b-hq44-dense8.v10.hnf` (lo
-    denso en HQ8, 9,58 GB; 179/172 tok/s en 4070 Ti/2080 Ti). La ficha avisa de que el motor que los carga
-    está en la rama `minicpm5` y aún no en una release: Hex no los puede cargar hasta que salga una.
+    denso en HQ8, 9,58 GB; 179/172 tok/s en 4070 Ti/2080 Ti). La ficha pide el motor de `main` desde
+    `d9c70df` (el tokenizer arreglado); la primera release que lo lleva es `engine-2026.12.10.1`.
+  - En 8 GB (RTX 5070 Laptop, Windows, 2026-12-10): 95-98 de 160 huecos en VRAM y unos 21 fallos por token.
+    Leer los que faltan desde la RAM dentro del kernel daba 71-77 tok/s; con la copia completa en RAM y una
+    sola tarjeta, el camino general sube ahora los que faltan antes de cada capa
+    (`ExpertCache::set_upload_before`, como Inkling): 92-100 tok/s, mismo texto. `HELIOS_SUBIDAS_SINCRONAS=1`
+    vuelve a lo anterior. Subirlos en segundo plano sin salir del CUDA Graph no ganaba nada (más fallos).
   - **Tokenizer arreglado** (2026-12-10): su pretokenizador aparta los números en grupos de hasta tres cifras
     antes de la regex de tipo GPT; el conversor lo tomaba por el de Qwen y el motor los partía cifra a cifra.
     El texto decodificado salía igual, pero el modelo leía mal los números (en HumanEval, «fib(8) → 2» donde
