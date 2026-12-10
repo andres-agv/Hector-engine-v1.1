@@ -448,6 +448,13 @@ rutas mantienen cada operación fusionada.
   máquina local.
 - Cancelar no interrumpe un kernel CUDA a mitad de ejecución ni el interior del
   preprocesado o del codificador visual.
+- Windows: `helios_runtime.exe` y sus DLL no están firmados. Microsoft Defender
+  o SmartScreen pueden bloquearlo o ponerlo en cuarentena, también cuando Hex lo
+  descarga e instala. Si pasa, permítelo en Seguridad de Windows › Protección
+  contra virus y amenazas › Historial de protección, o añade la carpeta del motor
+  a las exclusiones. Con el Control inteligente de aplicaciones activado, Windows
+  no deja ejecutar nada sin firmar y hay que apagarlo; en algunas versiones de
+  Windows no se puede volver a encender sin reinstalar.
 - Las pruebas cubren tarjetas y capacidades concretas, no todos los modelos de
   GPU ni todas las combinaciones de sistema, controlador y CUDA. En portátiles la
   gráfica puede cambiar sola de estado de energía y dar velocidades muy distintas
