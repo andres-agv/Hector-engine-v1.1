@@ -78,6 +78,7 @@ bool Model::finish_graph_model(Impl& s, uint32_t layers, std::string* error) {
         mark("chat_system_no_thinking", s.chat.system_no_thinking);
         mark("chat_image", s.chat.image);
         mark("chat_audio", s.chat.audio);
+        mark("chat_begin", s.chat.begin);
     }
     if (s.chat.turn_open.empty() || s.chat.turn_close.empty() || s.chat.assistant_role.empty()) {
         *error = "el HNF no trae las marcas del chat (chat_turn_open, chat_turn_close, "

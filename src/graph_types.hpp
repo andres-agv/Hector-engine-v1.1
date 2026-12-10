@@ -133,6 +133,18 @@ struct ArchDescriptor {
     // MoE por el camino general (Qwen): la MLP densa de la capa es el experto compartido.
     uint32_t moe_experts = 0, moe_top_k = 0, moe_intermediate = 0;
     bool has_moe() const { return moe_experts != 0; }
+    // MiniCPM5: las primeras capas llevan una MLP densa en vez del MoE (`moe_layers`, una por capa;
+    // vacío = todas MoE), el experto compartido entra sin puerta y es más estrecho que esa MLP (sus
+    // propios búferes, `sh_*`), y el enrutador es el sigmoide con sesgo de Inkling 2.
+    std::vector<bool> moe_layers;
+    bool moe_shared_gate = true;
+    bool moe_shared_scratch = false;
+    uint32_t moe_shared_intermediate = 0;
+    bool moe_sigmoid = false;
+    float moe_route_scale = 1.0f;
+    bool layer_has_moe(uint32_t layer) const {
+        return has_moe() && (moe_layers.empty() || (layer < moe_layers.size() && moe_layers[layer]));
+    }
     // Qwen3.5 con torre visual: la rotación del texto usa posiciones en tres ejes, que la
     // sesión deja en _s.rope3. Con una imagen en el contexto, posición y puesto en la
     // caché dejan de coincidir.

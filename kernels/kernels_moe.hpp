@@ -19,6 +19,10 @@ void launch_moe_logits(const float* input, const half* weights, float* logits, i
                        cudaStream_t stream);
 void launch_moe_route(const float* logits, const half* expert_scale, int32_t* indices, float* weights,
                       int L, int E, int K, cudaStream_t stream);
+// Inkling 2 y MiniCPM5: σ(logit) + sesgo (FP32, uno por experto) elige los top_k; los pesos son las σ
+// elegidas, normalizadas y por `scale`. indices y weights son [filas, top_k]. Hasta 256 expertos.
+void launch_moe_route_sigmoid(const float* logits, const float* bias, int32_t* indices, float* weights, int rows,
+                              int experts, int top_k, float scale, cudaStream_t stream);
 // Solo para comparar con el oráculo: las probabilidades que moe_route descarta.
 void launch_moe_probabilities(const float* logits, float* probabilities, int L, int E, cudaStream_t stream);
 // La activación de los expertos: GELU (Gemma), SiLU (Qwen) o la SwiGLU con softcaps de Inkling 2,

@@ -84,6 +84,7 @@ std::vector<int32_t> InferenceSession::Impl::encode(
     // cualquier otro: es lo que hace su codificador de referencia. Va en el primer turno de
     // la sesión; los siguientes llegan con la historia ya en el KV.
     const auto& chat = M.chat;
+    if (position() == 0 && !chat.begin.empty()) push(chat.begin);
     const std::string& effort = no_thinking ? chat.system_no_thinking : chat.system_thinking;
     if (position() == 0 && !effort.empty()) turn("system", effort);
     for (const auto& m : messages_ref) turn(m.role, m.content);

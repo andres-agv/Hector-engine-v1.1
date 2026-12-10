@@ -84,6 +84,20 @@ void register_qwen35_kernels(Engine& engine) {
                                     static_cast<int>(input->numel() / width), static_cast<int>(width), ctx.stream);
     });
 
+    // logits, sesgo, pesos (se escriben) → índices.
+    engine.register_kernel(id("moe_route_sigmoid"), [](ExecContext& ctx, const Command& cmd) {
+        TensorInfo* logits = ctx.in(0); TensorInfo* bias = ctx.in(1); TensorInfo* weights = ctx.in(2);
+        if (!logits || !bias || !weights || !ctx.output) throw std::runtime_error("MOE_ROUTE_SIGMOID: missing tensors");
+        if (logits->dtype != dtype::FP32() || bias->dtype != dtype::FP32() || weights->dtype != dtype::FP32() ||
+            bias->numel() != logits->shape.back()) {
+            throw std::runtime_error("MOE_ROUTE_SIGMOID: FP32 logits, bias of one per expert and FP32 weights");
+        }
+        launch_moe_route_sigmoid(static_cast<const float*>(logits->ptr), static_cast<const float*>(bias->ptr),
+                                 static_cast<int32_t*>(ctx.output->ptr), static_cast<float*>(weights->ptr),
+                                 static_cast<int>(cmd.get<uint32_t>("rows", 0)), static_cast<int>(logits->shape.back()),
+                                 static_cast<int>(cmd.get<uint32_t>("top_k", 0)), cmd.get<float>("scale", 1.0f), ctx.stream);
+    });
+
     engine.register_kernel(id("sigmoid_mul"), [](ExecContext& ctx, const Command& cmd) {
         TensorInfo* x = ctx.in(0); TensorInfo* gate = ctx.in(1);
         if (!x || !gate) throw std::runtime_error("SIGMOID_MUL: missing tensors");

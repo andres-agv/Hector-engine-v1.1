@@ -45,6 +45,14 @@ safetensors; los convierte [Hector-convert-v10](https://github.com/andres-agv/He
   como en su plantilla. En el prefill, los expertos con pocos tokens se multiplican directamente sobre
   NVFP4/MXFP8 (sin descomprimirlos a FP16) y los trozos son de 1024 tokens: con 63 huecos en la 4070 Ti,
   28 tokens en 0,7 s y 1046 en 3,2 s.
+- **MiniCPM5 MoE, en curso** (`openbmb/MiniCPM5-15B-A2.5B`, Apache 2.0, solo texto). 15B con 2,5B
+  activos: 28 capas de atención con puerta (la de Qwen3.5, sin normas de q y k), la primera con una MLP
+  densa y las demás con 160 expertos, 16 por token más uno compartido. Va por el GraphBuilder; el
+  enrutador (sigmoide con sesgo y escala) es el de Inkling 2 (`kernels/moe_route.cu`). Comprobado contra
+  transformers capa a capa (`tools/minicpm5/`). Con la atención y la cabeza en HQ52 y el resto en HQ44, con
+  importancia (9,05 GB), elige el mismo token que el original en el 89-91 % de los puestos con el texto
+  forzado (KL 0,058-0,071). Decode: 187 tok/s en una 4070 Ti y 163 en una 2080 Ti con todo en VRAM; con 8
+  GB simulados (122 de 160 expertos por capa en VRAM), 133-146; con 6 GB (79), 70-73.
 - **Qwen4 MoE, en curso.** Están las hyper-connections, la PLE de n-gramas y la
   puerta sigmoide de la DeltaNet (`src/graph_qwen4.cpp`, `kernels/hyper_conn.cu`),
   comprobadas capa a capa contra transformers en un modelo sintético pequeño y en
@@ -222,6 +230,7 @@ está, CTest las lista como no ejecutadas en vez de darlas por buenas:
 | `HELIOS_TEST_QIMAGE21_HNF` | Qwen-Image-2.1 en HQ44 (en HQ8, la edición a 1024² no cabe en 12 GB) | `QImage21PipelineTest`, `RuntimeImageTest` (este con Python 3) |
 | `HELIOS_TEST_QIMAGE2512_HNF` | Qwen-Image-2512 con Lightning (`hq31_g16`) | `QImage2512PipelineTest` |
 | `HELIOS_TEST_INKLING2_HNF` | Inkling 2 (vale el sintético de `tools/inkling2/`) | `Inkling2CacheTest`, `RuntimeInkling2Test` |
+| `HELIOS_TEST_MINICPM5_HNF` | MiniCPM5 MoE (vale el sintético de `tools/minicpm5/`) | `RuntimeMiniCPM5Test` |
 | `HELIOS_26B_VISION_HNF`, `HELIOS_26B_VISION_ORACLE` | 26B con visión y su oráculo FP32 | `Gemma4VisionRunner26BTest` |
 
 ```bash

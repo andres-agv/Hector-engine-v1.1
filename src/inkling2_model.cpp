@@ -384,7 +384,7 @@ CommandBuffer Inkling2Model::layer(uint32_t e, uint32_t rows, uint32_t position,
     norm(S("n"), y, "ln_attn_out.weight");
     cb.add_op(ink_op("moe_widen"), S("router")).in({S("n")});
     cb.add_moe_logits(S("router_logits"), S("router"), L(l, "moe.router.weight"));
-    cb.add_op(ink_op("ink_route"), S("idx")).in({S("router_logits"), L(l, "moe.router.bias"), S("wts")}).set("rows", rows)
+    cb.add_op(ink_op("moe_route_sigmoid"), S("idx")).in({S("router_logits"), L(l, "moe.router.bias"), S("wts")}).set("rows", rows)
         .set("top_k", s.top_k).set("scale", s.route_scale);
     if (rows == 1) {
         cb.add_moe_experts_decode(S("moe_out"), S("n"), S("idx"), S("wts"), L(l, "moe.experts.gate_up.weight"),

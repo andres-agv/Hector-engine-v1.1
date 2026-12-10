@@ -107,6 +107,27 @@ ArchDescriptor GraphBuilder::detect_architecture(
         if (arch.moe_top_k == 0 || arch.moe_top_k > arch.moe_experts || arch.moe_intermediate == 0) {
             throw std::runtime_error("las dimensiones del MoE en la configuración no son válidas");
         }
+        // Qué capas llevan MoE: las que traen enrutador. En Qwen, todas.
+        arch.moe_layers.assign(arch.num_layers, false);
+        int32_t first_moe = -1;
+        for (uint32_t l = 0; l < arch.num_layers; ++l) {
+            arch.moe_layers[l] = engine.tensors().exists(prefix + ".layer" + std::to_string(l) + ".moe.router.weight");
+            if (arch.moe_layers[l] && first_moe < 0) first_moe = int32_t(l);
+        }
+        if (first_moe < 0) throw std::runtime_error("moe_experts sin ninguna capa con enrutador");
+        const std::string LM = prefix + ".layer" + std::to_string(first_moe) + ".";
+        arch.moe_shared_gate = engine.tensors().exists(LM + "moe.shared_gate.weight");
+        if (const TensorInfo* gate = engine.tensors().get(LM + "mlp.gate.weight")) {
+            arch.moe_shared_intermediate = gate->shape[0];
+            arch.moe_shared_scratch = gate->shape[0] != config.intermediate_size();
+        }
+        const std::string router = config.get<std::string>("moe_router", "softmax");
+        if (router != "softmax" && router != "sigmoid") throw std::runtime_error("moe_router desconocido: " + router);
+        arch.moe_sigmoid = router == "sigmoid";
+        arch.moe_route_scale = float(config.get<double>("moe_route_scale", 1.0));
+        if (arch.moe_sigmoid && (arch.moe_experts > 256 || !engine.tensors().exists(LM + "moe.router.bias"))) {
+            throw std::runtime_error("el enrutador sigmoide pide sesgo (moe.router.bias) y hasta 256 expertos");
+        }
     }
     const std::string LA = prefix + ".layer" + std::to_string(
         arch.layer_types.empty() ? size_t(0) : arch.layer_types.find('a')) + ".";

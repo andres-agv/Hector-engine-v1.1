@@ -136,7 +136,7 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
 - `tools/helios_server.*`: servidor HTTP local y su página; sus piezas, en `tools/server/`.
   `tools/helios_runtime.cpp`: servicio NDJSON que usa Hexos; sus piezas, en `tools/runtime/`.
 - El resto de `tools/` va en subcarpetas: `hnf/` (inspección y refinado),
-  `gemma4/`, `qwen35/`, `qwen4/`, `flux2/` (volcados y referencias en Python), `bench/` y
+  `gemma4/`, `qwen35/`, `qwen4/`, `flux2/`, `inkling2/`, `minicpm5/` (volcados y referencias en Python), `bench/` y
   `quant_bench/`. En la raíz de `tools/` solo queda lo que sirve modelos.
 - `tests/`: todas las pruebas. `tests/sesiones_test.cpp` (aislamiento entre
   sesiones) está en CTest como `SessionIsolationTest`, con el Gemma 4 pequeño.
@@ -664,6 +664,34 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
     - Falta: dos GPUs, decode en CUDA Graph, caché local en anillo y atención flash.
 
   Plan en `informes/PLAN_INKLING2_MINI_2026-12-09.md` (no se publica).
+
+- **MiniCPM5 MoE, en curso** (empezado el 2026-12-10, rama `minicpm5` en motor y conversor):
+  `openbmb/MiniCPM5-15B-A2.5B`, Apache 2.0, solo texto (no hay visión sobre esta base; si hace falta,
+  Hex la cubre con otro modelo que describa la imagen). Checkpoint en `Nuevo vol/MiniCPM5-15B-A2.5B`.
+  Va por el camino general (GraphBuilder): todas las capas de atención con puerta (la de Qwen3.5, sin
+  normas de q y k), la capa 0 densa (8192) y las demás MoE de 160 expertos, 16 activos, con un compartido
+  sin puerta y más estrecho (512, búferes `sh_*`); el enrutador es el de Inkling 2, ahora común
+  (`kernels/moe_route.cu`, op `moe_route_sigmoid`). El formato propio escribe `<s>` al empezar
+  (`chat_begin`). Conversor: `src/minicpm5.rs` (§24 de su `docs/HNFV10.md`), junta los expertos sueltos.
+  Herramientas en `tools/minicpm5/`: sintético, referencia capa a capa con las clases de transformers (el
+  modelo en BF16 no cabe en 30 GB de RAM; comprobada contra el modelo entero en el sintético, 3e-7) e
+  importancia por experto. Sintético contra la referencia (`qwen35_dump`): 0,1 % por capa, las mismas
+  rutas y los mismos tokens, en decode y en prefill. `RuntimeMiniCPM5Test` (`HELIOS_TEST_MINICPM5_HNF`,
+  el sintético) prueba `<s>`, formato del motor, reaprovechar y caché de expertos. El listón es el Q4_K_M
+  oficial de openbmb (9,12 GB, con imatrix; Unsloth no lo ha publicado), que lleva Q4_K en casi todo y
+  Q6_K en la cabeza, la mitad de `v` y el `down` de los expertos de 13 capas.
+  - Importancia en `~/Documentos/modelos/MiniCPM5-15B-calibracion` (los textos del 9B); referencia FP32 de
+    los dos corpus del banco y logits en `~/Documentos/ref_minicpm5/`. HNF en `Nuevo vol/hnf/minicpm5-*`.
+  - La atención es lo sensible: en HQ44 cada capa de atención se aparta un 7-15 % (entrada forzada), en HQ8
+    un 1-2,5 %, así que las cuentas del motor están limpias. Recetas medidas (texto forzado, técnico/narrativa):
+    `todo=hq44,head=hq8,experts=hq44` 9,05 GB, KL 0,096/0,091; `todo=hq8,experts=hq44` 9,58 GB, KL
+    0,032/0,039; **`todo=hq44,attn=hq52,head=hq52,experts=hq44` 9,05 GB, KL 0,058/0,071, 90,8/89,0 %**, la
+    candidata. Comparación con el GGUF en `informes/` (privado).
+  - Velocidad de la candidata (`helios_runtime`, `--ctx auto`, decode de 256): 187 tok/s en la 4070 Ti
+    (ventana 56k) y 163 en la 2080 Ti; prefill de 693 tokens en 0,59 s. Simulando 8 GB
+    (`HELIOS_VRAM_RESERVA_MB=4300`, 122 de 160 huecos) 133-146 tok/s; 6 GB (79 huecos) 70-73. Mismo texto.
+    Sin probar en Windows. Las herramientas del modelo (`<function name=…><param …>`) no las reconoce
+    `detect_tool_format`: `ready.tools` sale `null`.
 
 ## Limpieza pendiente, por orden
 

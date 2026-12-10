@@ -43,9 +43,6 @@ void launch_inkling_attention(const half* q, const half* k, const half* v, const
 void launch_inkling_gate_input(const float* h, const float* m, half* out, int rows, int width, float eps, cudaStream_t stream);
 void launch_inkling_gate_mix(const float* h, const float* m, const half* f, const half* g, float* out, size_t count,
                              cudaStream_t stream);
-// Enrutador sigmoide con sesgo de corrección: índices [filas, top_k] y pesos normalizados × scale.
-void launch_inkling_route(const float* logits, const float* bias, int32_t* indices, float* weights, int rows, int experts,
-                          int top_k, float scale, cudaStream_t stream);
 // out = a + b (b en FP16 o FP32).
 void launch_inkling_add(const float* a, const void* b, bool b_half, float* out, size_t count, cudaStream_t stream);
 // out = src (FP16 → FP32): los vectores de una imagen sobre los embebidos ya normalizados.

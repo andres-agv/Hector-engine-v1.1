@@ -216,6 +216,7 @@ set(KERNEL_SOURCES
     kernels/gemma4_vision.cu
     kernels/moe.cu
     kernels/moe_fp4.cu
+    kernels/moe_route.cu
     kernels/delta_net.cu
     kernels/hyper_conn.cu
     kernels/flux2.cu
@@ -749,6 +750,7 @@ set(HELIOS_TEST_QIMAGE2512_HNF "" CACHE FILEPATH "HNF de Qwen-Image-2512 con Lig
 add_executable(test_qimage2512_pipeline tests/test_qimage2512_pipeline.cpp)
 target_link_libraries(test_qimage2512_pipeline PRIVATE helios-engine)
 set(HELIOS_TEST_INKLING2_HNF "" CACHE FILEPATH "HNF de Inkling 2 (vale el sintético) para Inkling2CacheTest")
+set(HELIOS_TEST_MINICPM5_HNF "" CACHE FILEPATH "HNF de MiniCPM5 MoE (vale el sintético) para RuntimeMiniCPM5Test")
 add_executable(test_inkling2_cache tests/test_inkling2_cache.cpp)
 target_link_libraries(test_inkling2_cache PRIVATE helios-engine)
 add_executable(test_flux2_pipeline tests/test_flux2_pipeline.cpp)
@@ -796,6 +798,11 @@ if(Python3_Interpreter_FOUND)
              "-DPRE=${CMAKE_CURRENT_SOURCE_DIR}/tests/test_runtime_inkling2.py;$<TARGET_FILE:helios_runtime>"
              "-DMODEL=${HELIOS_TEST_INKLING2_HNF}" -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_with_model.cmake)
     set_tests_properties(RuntimeInkling2Test PROPERTIES SKIP_REGULAR_EXPRESSION "SALTADA:" TIMEOUT 900)
+    # MiniCPM5 MoE por el runtime con el sintético: <s>, formato del motor, reaprovechar y caché de expertos.
+    add_test(NAME RuntimeMiniCPM5Test COMMAND ${CMAKE_COMMAND} -DEXE=${Python3_EXECUTABLE}
+             "-DPRE=${CMAKE_CURRENT_SOURCE_DIR}/tests/test_runtime_minicpm5.py;$<TARGET_FILE:helios_runtime>"
+             "-DMODEL=${HELIOS_TEST_MINICPM5_HNF}" -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_with_model.cmake)
+    set_tests_properties(RuntimeMiniCPM5Test PROPERTIES SKIP_REGULAR_EXPRESSION "SALTADA:" TIMEOUT 900)
     # Expertos en la reserva de RAM con el 26B: mismo texto intercambiando antes de cada capa y después.
     add_test(NAME RuntimeReservaTest COMMAND ${CMAKE_COMMAND} -DEXE=${Python3_EXECUTABLE}
              "-DPRE=${CMAKE_CURRENT_SOURCE_DIR}/tests/test_runtime_reserva.py;$<TARGET_FILE:helios_runtime>"

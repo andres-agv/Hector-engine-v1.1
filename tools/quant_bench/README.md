@@ -42,7 +42,7 @@ Los programas en C++/CUDA se compilan con el resto del proyecto y quedan en
 | Fichero | Qué hace |
 |---|---|
 | `tok_codec.cpp` | Codifica y decodifica con el tokenizer del propio HNF. |
-| `argmax_all_positions.cu` | Token más probable del motor en cada posición, por la ruta genérica del grafo (Qwen3, la familia Qwen3.5 con su estado lineal, Qwen4). Carga el modelo entero en una GPU. |
+| `argmax_all_positions.cu` | Token más probable del motor en cada posición, por la ruta genérica del grafo (Qwen3, la familia Qwen3.5 con su estado lineal, Qwen4, MiniCPM5). Con un cuarto argumento guarda también los logits de cada posición (`.npy`) para `compare_forced.py`. Carga el modelo entero en una GPU. |
 | `argmax_all_positions_gemma4.cu` | Lo mismo por la ruta de Gemma 4, generando de a un token. |
 | `prefill_logits_gemma4.cu` | Prefill por lotes en una sola pasada y volcado de los logits de la última posición. Cubre el camino de prefill, que las dos anteriores no ejercen. |
 | `dump_hidden_gemma4.cu` | Vuelca el estado oculto tras cada capa (`capaNN.bin`), para compararlo con los valores de `ref_gemma4.py`. |

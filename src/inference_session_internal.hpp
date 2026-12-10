@@ -140,6 +140,9 @@ struct Model::Impl {
         std::string system_thinking, system_no_thinking;                 // un `system` al empezar (Qwen4)
         // Lo que el prompt escribe en el sitio de cada adjunto; vacío si no los admite.
         std::string image = "<|vision_start|><|image_pad|><|vision_end|>", audio;
+        // Lo que la plantilla escribe al empezar la conversación, antes del primer turno
+        // (MiniCPM5: `<s>`; chat_begin). Vacío en los demás.
+        std::string begin;
         // Lo que va tras el cierre de un turno (Inkling 2 no pone nada).
         std::string turn_separator = "\n";
     } chat;

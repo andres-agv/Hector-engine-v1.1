@@ -8,6 +8,8 @@
 // atención de cada capa, la salida de cada capa, la norma final y los logits. Comparando los
 // dos volcados se ve en qué capa empieza a apartarse el motor, si se aparta.
 //
+// Vale también para MiniCPM5 MoE (todas sus capas de atención), contra tools/minicpm5/minicpm5_ref.py.
+//
 // Vale también para el Qwen4 MoE, contra tools/qwen4/qwen4_ref.py: entonces la salida de cada
 // capa son sus corrientes (hc_count × el ancho), «final» es el último mezclador y se vuelca
 // además lo que la PLE suma en su capa («pleNN»).
@@ -126,7 +128,8 @@ int main(int argc, char** argv) {
 
         GraphBuilder gb;
         const ArchDescriptor arch = gb.detect_architecture(engine, "text", config);
-        if (!arch.has_linear()) throw std::runtime_error("este HNF no trae capas de atención lineal: no es de la familia Qwen3.5");
+        // La familia Qwen3.5 y los que van por su camino con MoE (MiniCPM5, todo atención).
+        if (!arch.has_linear() && !arch.has_moe()) throw std::runtime_error("este HNF no es de la familia Qwen3.5 ni un MoE del camino general");
         const char* prefill_env = std::getenv("QWEN35_PREFILL");
         const uint32_t prefill = prefill_env ? static_cast<uint32_t>(std::atoi(prefill_env)) : 0;
         if (prefill && (prefill < 2 || prefill > ids.size())) throw std::runtime_error("QWEN35_PREFILL fuera de rango");
@@ -309,7 +312,7 @@ int main(int argc, char** argv) {
                 engine.sync();
                 std::snprintf(name, sizeof(name), "attn%02u", l);
                 grab(engine, "_s.attn_proj", D, dumps[name]);
-                if (arch.has_moe()) {
+                if (arch.layer_has_moe(l)) {
                     // Los expertos elegidos, ordenados por id: la referencia vuelca lo mismo.
                     std::vector<int32_t> chosen(arch.moe_top_k);
                     need(cudaMemcpy(chosen.data(), engine.tensors().get("_s.moe_indices")->ptr,

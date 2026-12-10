@@ -107,14 +107,6 @@ void register_inkling2_kernels(Engine& engine) {
         launch_inkling_gate_mix(as_f32(ctx.in(0), "INK_GATE_MIX"), as_f32(ctx.in(1), "INK_GATE_MIX"), as_fp16_const(ctx.in(2)),
                                 as_fp16_const(ctx.in(3)), as_f32(ctx.output, "INK_GATE_MIX"), count, ctx.stream);
     });
-    // logits, sesgo, pesos (se escriben) → índices.
-    engine.register_kernel(id("ink_route"), [](ExecContext& ctx, const Command& cmd) {
-        TensorInfo* logits = ctx.in(0); TensorInfo* bias = ctx.in(1); TensorInfo* weights = ctx.in(2);
-        if (!logits || !bias || !weights || !ctx.output) throw std::runtime_error("INK_ROUTE: faltan tensores");
-        launch_inkling_route(as_f32(logits, "INK_ROUTE"), as_f32(bias, "INK_ROUTE"), as_i32(ctx.output), as_f32(weights, "INK_ROUTE"),
-                             rows_of(cmd), static_cast<int>(logits->shape.back()), static_cast<int>(cmd.get<uint32_t>("top_k", 0)),
-                             cmd.get<float>("scale", 1.0f), ctx.stream);
-    });
     // Copia de las filas del paso (los estados FP32; COPY es solo FP16).
     engine.register_kernel(id("ink_copy"), [](ExecContext& ctx, const Command& cmd) {
         TensorInfo* src = ctx.in(0); TensorInfo* dst = ctx.output;

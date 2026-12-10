@@ -313,17 +313,21 @@ void GraphBuilder::build_mlp_block(
                       W(arch, layer_idx, "mlp." + arch.mlp_down_name + ".weight"));
     cb.commands().back().set("seq_len", seq_len);
     } else if (arch.has_gate) {
-        // Separate gate and up: gate, up, act(gate) * up, down
-        cb.add_matmul(S("gate"), S("normed"), 
+        // Separate gate and up: gate, up, act(gate) * up, down. El experto compartido de
+        // MiniCPM5, más estrecho que la MLP densa de sus primeras capas, va en sus búferes.
+        const bool shared = arch.moe_shared_scratch && arch.layer_has_moe(layer_idx);
+        const std::string gate = S(shared ? "sh_gate" : "gate"), up = S(shared ? "sh_up" : "up");
+        const std::string hidden = S(shared ? "sh_h" : "mlp_h");
+        cb.add_matmul(gate, S("normed"),
                       W(arch, layer_idx, "mlp." + arch.mlp_gate_name + ".weight"));
     cb.commands().back().set("seq_len", seq_len);
-        cb.add_matmul(S("up"), S("normed"),
+        cb.add_matmul(up, S("normed"),
                       W(arch, layer_idx, "mlp." + arch.mlp_up_name + ".weight"));
     cb.commands().back().set("seq_len", seq_len);
         
         // Gated activation: fused act(gate) * up
-        add_gated_activation(cb, S("mlp_h"), S("gate"), S("up"), arch.activation);
-        cb.add_matmul(S("mlp_out"), S("mlp_h"),
+        add_gated_activation(cb, hidden, gate, up, arch.activation);
+        cb.add_matmul(S("mlp_out"), hidden,
                       W(arch, layer_idx, "mlp." + arch.mlp_down_name + ".weight"));
     cb.commands().back().set("seq_len", seq_len);
     } else {
@@ -341,12 +345,19 @@ void GraphBuilder::build_mlp_block(
 
     // MoE de Qwen: lo anterior ha sido el experto compartido. Se le suman los expertos
     // elegidos y él entra por su puerta. Enrutador y expertos leen la misma `normed`.
-    if (arch.has_moe()) {
+    if (arch.layer_has_moe(layer_idx)) {
         const auto& ops = OpTypeRegistry::instance();
         const uint32_t silu = arch.activation == ActivationType::SILU ? 1 : 0;
         cb.add_op(ops.get_id("moe_widen"), S("moe_router")).in({S("normed")});
         cb.add_moe_logits(S("moe_logits"), S("moe_router"), W(arch, layer_idx, "moe.router.weight"));
-        cb.add_moe_route(S("moe_indices"), S("moe_weights"), S("moe_logits"), S("moe_ones"), arch.moe_top_k);
+        if (arch.moe_sigmoid) {
+            // MiniCPM5: σ + sesgo elige; las σ elegidas, normalizadas y por la escala.
+            cb.add_op(ops.get_id("moe_route_sigmoid"), S("moe_indices"))
+                .in({S("moe_logits"), W(arch, layer_idx, "moe.router.bias"), S("moe_weights")})
+                .set("rows", batch_size * seq_len).set("top_k", arch.moe_top_k).set("scale", arch.moe_route_scale);
+        } else {
+            cb.add_moe_route(S("moe_indices"), S("moe_weights"), S("moe_logits"), S("moe_ones"), arch.moe_top_k);
+        }
         if (batch_size * seq_len == 1) {
             cb.add_moe_experts_decode(S("moe_out"), S("normed"), S("moe_indices"), S("moe_weights"),
                                       W(arch, layer_idx, "moe.experts.gate_up.weight"),
@@ -367,8 +378,12 @@ void GraphBuilder::build_mlp_block(
             if (batch_size * seq_len == 1) inputs.push_back(expert_cache_name(arch, layer_idx, "record"));
         }
         cb.commands().back().set("silu", silu);
-        cb.add_op(ops.get_id("moe_add_gated_shared"), S("mlp_out"))
-            .in({S("normed"), W(arch, layer_idx, "moe.shared_gate.weight"), S("moe_out")});
+        if (arch.moe_shared_gate) {
+            cb.add_op(ops.get_id("moe_add_gated_shared"), S("mlp_out"))
+                .in({S("normed"), W(arch, layer_idx, "moe.shared_gate.weight"), S("moe_out")});
+        } else {
+            cb.add_add(S("mlp_out"), S("mlp_out"), S("moe_out"));
+        }
     }
 }
 

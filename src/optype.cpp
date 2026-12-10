@@ -175,7 +175,6 @@ void OpTypeRegistry::register_builtins() {
             {"ink_attention", 6, 6},   // q, k, v, rel, tabla, sumidero
             {"ink_gate_input", 2, 2},  // h, mensaje
             {"ink_gate_mix", 4, 4},    // h, mensaje, olvido, ganancia
-            {"ink_route", 3, 3},       // logits, sesgo, pesos (se escriben)
             {"ink_add", 2, 2},
             {"ink_copy", 1, 1},
             {"ink_put_rows", 1, 1}}) {  // filas FP16 (una imagen) sobre el estado FP32
@@ -210,6 +209,11 @@ void OpTypeRegistry::register_builtins() {
     register_op(info);
     info = OpTypeInfo{}; info.name = "moe_add_gated_shared"; info.category = "moe";
     info.min_inputs = 3; info.max_inputs = 3;      // entrada de la MLP, puerta, salida de los expertos
+    register_op(info);
+    // Inkling 2 y MiniCPM5: enrutador sigmoide. Salida: índices [filas, K]. Entradas: logits, sesgo y
+    // pesos [filas, K], que el kernel también escribe. `rows`, `top_k` y `scale` van en el comando.
+    info = OpTypeInfo{}; info.name = "moe_route_sigmoid"; info.category = "moe";
+    info.min_inputs = 3; info.max_inputs = 3;
     register_op(info);
     
     // Quantization

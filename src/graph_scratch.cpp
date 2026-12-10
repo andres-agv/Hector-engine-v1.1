@@ -110,6 +110,14 @@ void GraphBuilder::allocate_scratch(
         other("moe_rows", {K, D}, dtype::FP16());
         // moe_route multiplica por una escala por experto que Qwen no tiene: unos.
         other("moe_ones", {E}, dtype::FP16());
+        if (arch.moe_shared_scratch) {
+            // MiniCPM5: el experto compartido es más estrecho que la MLP densa y la matmul toma
+            // K de la forma de su entrada.
+            const uint32_t Is = arch.moe_shared_intermediate;
+            alloc("sh_gate", {B, L, Is});
+            alloc("sh_up", {B, L, Is});
+            alloc("sh_h", {B, L, Is});
+        }
         const std::vector<uint16_t> ones(E, 0x3C00);
         if (cudaMemcpy(engine.tensors().get(S("moe_ones"))->ptr, ones.data(), E * sizeof(uint16_t),
                        cudaMemcpyHostToDevice) != cudaSuccess) {
