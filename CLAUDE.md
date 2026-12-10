@@ -738,6 +738,18 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
     reparte el sintético si hay dos GPUs (con el código viejo da `<s><s><s>…`). Medido tras el arreglo: el
     35B en las dos (236 de 256 huecos, reserva de 1,5 GB) a 97-107 tok/s, frente a 71-80 en la 4070 Ti sola
     y 57 en la 2080 Ti sola; MiniCPM5 repartido a la fuerza, 196 tok/s (208 en la 4070 Ti sola).
+  - **Detección sobre las dos tarjetas** (2026-12-10, después de `engine-2026.12.10.2`): repartido, el
+    camino general detecta sobre los dos motores juntos (`TensorLookup` en `graph_builder.hpp`), no solo en
+    la principal. Así ve cada capa entera: MoE vuelve a ser «trae enrutador», y una capa sin enrutador ni MLP
+    para la carga en vez de adivinar. Cubre también lo que aún no había fallado: la tabla PLE del Qwen4 se
+    buscaba en la principal (si su capa caía en la segunda, no cargaba) y las capas se contaban solo allí.
+    La fusión opcional (`HELIOS_FUSE_QKV`, `HELIOS_FUSE_GATE_UP`) no se aplica repartido: paraba en la primera
+    capa que faltaba y la segunda tarjeta quedaba sin fusionar. `RuntimeMiniCPM5Test` reparte siempre, con
+    una sola GPU también (los dos motores en ella), así que el fallo lo coge cualquier equipo. Con el MiniCPM5
+    real en la RTX 5070 Laptop (`HELIOS_EXPERTOS_CACHE=40`), cortes 2 y 16: mismo texto que sin repartir; el
+    binario de `engine-2026.12.10.1` con el corte 16 da `<s><s><s>…`. Qwen4 35B en una GPU: mismo texto. Sigue
+    exigiéndose que la principal llegue a la primera capa de atención: la detección ya no lo necesita, pero
+    repartir con menos no se ha probado.
   - **Tokenizer arreglado** (2026-12-10): su pretokenizador aparta los números en grupos de hasta tres cifras
     antes de la regex de tipo GPT; el conversor lo tomaba por el de Qwen y el motor los partía cifra a cifra.
     El texto decodificado salía igual, pero el modelo leía mal los números (en HumanEval, «fib(8) → 2» donde

@@ -79,7 +79,7 @@ Gemma4Placement gemma4_placement(const HnfLoader& loader, uint32_t max_seq, uint
 bool gemma4_tensor_in_span(const TensorEntry& tensor, uint32_t first_layer, uint32_t end_layer,
                            bool common);
 
-// detect_architecture necesita ver todas las capas, y aquí cada motor tiene las suyas.
+// Gemma 4 repartido: lo poco que su grafo toma del ArchDescriptor (su forma la lleva Gemma4Config).
 ArchDescriptor gemma4_split_arch(uint32_t layers);
 
 class Gemma4SplitForward {

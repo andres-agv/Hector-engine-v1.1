@@ -19,7 +19,7 @@ public:
     explicit Qwen4GraphBuilder(GraphBuilder& base) : b_(base) {}
 
     // Lo que traen las propiedades del HNF y las formas de los tensores (en detect_architecture).
-    static void detect(const Engine& engine, const std::string& prefix, const ModelConfig& config,
+    static void detect(const TensorLookup& tensors, const std::string& prefix, const ModelConfig& config,
                        ArchDescriptor& arch);
     // Las corrientes y la PLE (en allocate_scratch).
     void allocate_scratch(Engine& engine, const ArchDescriptor& arch, uint32_t batch, uint32_t seq);

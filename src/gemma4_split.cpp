@@ -229,8 +229,9 @@ Gemma4Placement gemma4_placement(const HnfLoader& loader, uint32_t max_seq, uint
             }
             for (size_t i = 0; i < layer_bytes.size(); ++i) layer_bytes[i] += types[i] == 'a' ? cache : state;
             Gemma4Placement out = plan_gemma4_placement(layer_bytes, common_bytes, 0, primary_free, secondary_free, true);
-            // La arquitectura se detecta en la principal, que tiene que tener la capa 0 y la
-            // primera de atención. Con menos capas que eso allí, este modelo no se reparte.
+            // La principal se queda al menos hasta la primera capa de atención. La detección ya
+            // mira las dos tarjetas y no lo necesita, pero repartir con menos capas en la
+            // principal no se ha probado: hasta entonces, este modelo no se reparte así.
             if (out.fit == Gemma4Fit::Split && out.boundary <= first_attention) out.fit = Gemma4Fit::NoFit;
             if (out.fit != Gemma4Fit::NoFit && experts && slots < experts) out.expert_cache_slots = uint32_t(slots);
             if (report) {

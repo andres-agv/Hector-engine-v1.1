@@ -52,6 +52,22 @@ namespace helios {
 class Gemma4GraphBuilder;
 class Qwen4GraphBuilder;
 
+// Los tensores que mira la detección: los de un motor o, con el modelo repartido entre dos
+// GPUs, los de los dos juntos. Cada motor solo carga sus capas; mirar solo la principal daba
+// por densas las MoE de la otra tarjeta (2026-12-10) y no veía las capas que caen allí.
+class TensorLookup {
+public:
+    explicit TensorLookup(const Engine& primary, const Engine* secondary = nullptr)
+        : primary_(primary), secondary_(secondary) {}
+    const TensorInfo* get(const std::string& name) const;
+    bool exists(const std::string& name) const { return get(name) != nullptr; }
+    // Si hay algún tensor cuyo nombre empiece por `prefix`.
+    bool any_with_prefix(const std::string& prefix) const;
+private:
+    const Engine& primary_;
+    const Engine* secondary_;
+};
+
 class GraphBuilder {
     friend class Gemma4GraphBuilder;
     friend class Qwen4GraphBuilder;
@@ -64,13 +80,13 @@ public:
     
     // Detectar arquitectura desde tensores cargados + enriquecer con config
     // Llamar DESPUÉS de load_block()
-    // Con el modelo repartido entre GPUs el motor solo tiene las primeras capas: se le
-    // dice cuántas son en total con `known_layers`, en vez de contarlas.
+    // Con el modelo repartido entre dos GPUs se le pasa también el motor de la segunda
+    // (`secondary`): cada uno tiene solo sus capas y se detecta sobre los dos juntos.
     ArchDescriptor detect_architecture(
         const Engine& engine,
         const std::string& prefix,
         const ModelConfig& config = ModelConfig{},
-        uint32_t known_layers = 0
+        const Engine* secondary = nullptr
     ) const;
     
     // ========================================================================

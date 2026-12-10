@@ -49,10 +49,10 @@ std::vector<int64_t> integer_list(const ModelConfig& config, const std::string& 
 Qwen4GraphBuilder GraphBuilder::qwen4() { return Qwen4GraphBuilder(*this); }
 
 // Lo que traen las propiedades del HNF y las formas de los tensores.
-void Qwen4GraphBuilder::detect(const Engine& engine, const std::string& prefix, const ModelConfig& config,
+void Qwen4GraphBuilder::detect(const TensorLookup& tensors, const std::string& prefix, const ModelConfig& config,
                                ArchDescriptor& arch) {
     const auto shape = [&](const std::string& name) -> const std::vector<uint32_t>& {
-        const TensorInfo* t = engine.tensors().get(prefix + "." + name);
+        const TensorInfo* t = tensors.get(prefix + "." + name);
         if (!t) throw std::runtime_error("falta " + prefix + "." + name);
         return t->shape;
     };

@@ -103,12 +103,10 @@ bool Model::finish_graph_model(Impl& s, uint32_t layers, std::string* error) {
     // El grafo y sus buffers de trabajo son del MODELO: los comparten
     // todas las sesiones, y por eso los turnos van en serie.
     // Repartido, cada motor solo ve sus capas. Gemma no necesita detectar nada; el
-    // camino general detecta en la principal, que tiene la capa 0 y la primera de
-    // atención (gemma4_placement lo garantiza), y se le dice cuántas son en total.
+    // camino general detecta sobre los dos motores juntos.
     s.arch = !s.split_active() ? s.gb.detect_architecture(*s.engine, "text", s.model_config)
            : s.is_gemma4 ? gemma4_split_arch(s.model_config.num_hidden_layers())
-           : s.gb.detect_architecture(*s.engine, "text", s.model_config,
-                                      s.model_config.num_hidden_layers());
+           : s.gb.detect_architecture(*s.engine, "text", s.model_config, s.secondary_engine.get());
     // Gemma lleva sus datos de MoE en su propia configuración: la caché los recibe en una
     // copia de la arquitectura, para no cambiar por qué camino se construye el grafo.
     ArchDescriptor cache_arch = s.arch;

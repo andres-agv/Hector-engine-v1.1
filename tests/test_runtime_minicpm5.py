@@ -12,8 +12,10 @@ Que las cuentas coincidan con transformers lo mira qwen35_dump contra tools/mini
 - Reenviar la conversación entera reaprovecha lo que ya está en la caché.
 - Con la caché de expertos forzada (HELIOS_EXPERTOS_CACHE, menos huecos que expertos; la capa 0 es
   densa y no tiene), el mismo texto que con todos en VRAM.
-- Con dos GPUs, repartido entre ellas (HELIOS_REPARTO_FORZADO=2), el mismo texto que en una. La principal
-  solo tiene sus capas: el motor tomaba las de la otra por densas y se saltaba sus expertos (2026-12-10).
+- Repartido (HELIOS_REPARTO_FORZADO=2), el mismo texto que sin repartir: entre dos GPUs si las hay y, si
+  no, con los dos motores en la misma. Cada motor solo tiene sus capas: el motor tomaba las de la otra
+  tarjeta por densas y se saltaba sus expertos (2026-12-10). Como también pasa en una sola GPU, la prueba
+  lo coge en cualquier equipo.
 """
 import json
 import os
@@ -127,16 +129,14 @@ def main():
     finally:
         rt.close()
 
-    split = "sin el reparto en dos GPUs (hay una)"
-    if visible_gpus() >= 2:
-        rt = Runtime(exe, model, dict(os.environ, HELIOS_REPARTO_FORZADO="2"))
-        try:
-            both = rt.turn("d", follow, True)
-            check(both["visible_text"] == reference["visible_text"],
-                  f"repartido en dos GPUs otro texto: {both['visible_text']!r} / {reference['visible_text']!r}")
-        finally:
-            rt.close()
-        split = "y repartido en dos GPUs"
+    split = "y repartido en dos GPUs" if visible_gpus() >= 2 else "y repartido en una GPU (dos motores en ella)"
+    rt = Runtime(exe, model, dict(os.environ, HELIOS_REPARTO_FORZADO="2"))
+    try:
+        both = rt.turn("d", follow, True)
+        check(both["visible_text"] == reference["visible_text"],
+              f"repartido otro texto: {both['visible_text']!r} / {reference['visible_text']!r}")
+    finally:
+        rt.close()
     print(f"PASS runtime MiniCPM5: marcas, <s>, formato del motor, reaprovechar, caché de expertos {split}")
     return 0
 

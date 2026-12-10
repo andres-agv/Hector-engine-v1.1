@@ -97,6 +97,13 @@ void HnfLoader::fuse_qkv_weights(Engine& engine, BlockState& state) {
         ? gate_up_env[0] == '1'
         : fuse_qkv;
 
+    // Con el texto repartido en dos GPUs no se fusiona: el recorrido para en la primera capa
+    // que falta, así que la segunda tarjeta (que empieza a mitad) quedaría sin fusionar y la
+    // principal fusionada, y el grafo de las dos sale de la misma arquitectura.
+    if ((fuse_qkv || fuse_gate_up) && tensor_filter_) {
+        std::cerr << "  [FUSE] con el modelo repartido no se fusiona q/k/v ni gate/up" << std::endl;
+        return;
+    }
     uint32_t qkv_fusionadas = 0;
     uint32_t gate_up_fusionadas = 0;
     for (uint32_t layer = 0;; ++layer) {
