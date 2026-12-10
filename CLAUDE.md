@@ -701,6 +701,10 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
   - Herramientas: `detect_tool_format` reconoce `minicpm_xml` (`<function name="x"><param name="k">v</param>
     </function>`, sin envoltorio; `<function`, `</function>` y `<tool_response>` son tokens). Con el real, por
     el runtime y la plantilla del HNF: llama a la herramienta, recibe el resultado y contesta.
+  - Publicado (2026-12-10) en `hex-community/minicpm5-15b-a2.5b`: `minicpm5-15b-a2.5b-hq44.v10.hnf` (la receta
+    de atención y cabeza en HQ52, 9,05 GB, la recomendada) y `minicpm5-15b-a2.5b-hq44-dense8.v10.hnf` (lo
+    denso en HQ8, 9,58 GB; 179/172 tok/s en 4070 Ti/2080 Ti). La ficha avisa de que el motor que los carga
+    está en la rama `minicpm5` y aún no en una release: Hex no los puede cargar hasta que salga una.
 
 ## Limpieza pendiente, por orden
 
