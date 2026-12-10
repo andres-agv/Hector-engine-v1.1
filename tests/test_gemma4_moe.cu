@@ -256,8 +256,12 @@ void test_nan_logits_keep_valid_ids() {
     std::cout << "  logits NaN: ids validos" << std::endl;
 }
 
+// I = 176 (P = 256: down de un superbloque por fila) y el de Qwen 3.6 y MiniCPM5, I = P = 512. Con
+// H = 512, gate_up (dos superbloques) y down van por el GEMV de filas cortas (hqs_v4_short.cuh), que
+// suma los superbloques de una fila en otro orden que el de un warp por fila: se compara con tolerancia.
+template <int I, int P>
 void test_hq44_decode_follows_the_indices() {
-    constexpr int E = 12, K = 4, H = 512, I = 176, P = 256;
+    constexpr int E = 12, K = 4, H = 512;
     constexpr int warps = 1, rows_per_block = 8, unroll = 4;
     std::mt19937 rng(11);
     const size_t gate_up_stride = size_t(2) * I * (H / 256) * hqs_v4::BLOCK_BYTES;
@@ -313,12 +317,12 @@ void test_hq44_decode_follows_the_indices() {
                 activated, ddown + ids[k] * down_stride, expert_row, P, H, stream);
             const auto got_row = floats(download(s3 + size_t(k) * H, H));
             const auto want_row = floats(download(expert_row, H));
-            require(got_row == want_row, "fila del experto " + std::to_string(ids[k]));
+            require(relative_error(got_row, want_row) < 2e-3, "fila del experto " + std::to_string(ids[k]));
             for (int c = 0; c < H; ++c) want[c] += want_row[c] * weights[k];
         }
         require(relative_error(floats(download(doutput, H)), want) < 1e-3, "suma ponderada HQ44");
     }
-    std::cout << "  HQ44: " << choices.size() << " repeticiones identicas al GEMV por experto" << std::endl;
+    std::cout << "  HQ44, I = " << I << ": " << choices.size() << " repeticiones iguales al GEMV por experto" << std::endl;
     cudaGraphExecDestroy(exec);
     cudaGraphDestroy(graph);
     cudaStreamDestroy(capture);
@@ -435,7 +439,8 @@ int main(int argc, char** argv) {
     test_reference(argv[1]);
     test_graph_replay_follows_the_router(argv[1]);
     test_nan_logits_keep_valid_ids();
-    test_hq44_decode_follows_the_indices();
+    test_hq44_decode_follows_the_indices<176, 256>();
+    test_hq44_decode_follows_the_indices<512, 512>();
     test_hq52_down_next_to_hq44();
     std::cout << "Gemma 4 MoE OK" << std::endl;
     return 0;

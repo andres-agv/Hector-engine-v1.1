@@ -10,6 +10,8 @@
 #include <cmath>
 #include <vector>
 #include <random>
+#include <cstdlib>
+#include <string>
 #include "platform.hpp"
 
 using namespace helios;
@@ -373,6 +375,86 @@ void test_engine_forward_simulation() {
     std::cout << "PASSED" << std::endl;
 }
 
+// El argmax del muestreo a temperatura 0 contra la CPU: el vocabulario de MiniCPM5 (130.560), uno
+// impar (la cola que no llena un float4), la entrada desalineada (camino escalar), empates (gana el
+// índice más bajo) y NaN (no gana). Comprobaciones explícitas: assert no hace nada en Release.
+void test_argmax_kernel() {
+    std::cout << "Test: ARGMAX kernel... ";
+    const auto fail = [](const std::string& why) { std::cerr << "FAILED: " << why << std::endl; std::exit(1); };
+    std::mt19937 rng(7);
+    std::uniform_real_distribution<float> dist(-30.0f, 30.0f);
+    half* dinput = nullptr;
+    int32_t* dout = nullptr;
+    cudaMalloc(&dinput, (130560 + 8) * sizeof(half));
+    cudaMalloc(&dout, sizeof(int32_t));
+    struct Case { int vocab, offset; std::vector<int> ties; bool nans; };
+    for (const Case& c : {Case{130560, 0, {}, false}, Case{1001, 0, {}, false}, Case{130560, 1, {}, false},
+                          Case{130560, 0, {90001, 7, 4000}, false}, Case{4096, 0, {}, true}}) {
+        std::vector<half> host(c.vocab);
+        for (auto& h : host) h = __float2half(dist(rng));
+        for (int i : c.ties) host[i] = __float2half(40.0f);
+        if (c.nans) for (int i = 0; i < c.vocab; i += 3) host[i] = __float2half(std::nanf(""));
+        int want = 0;
+        float best = -1e30f;
+        for (int i = 0; i < c.vocab; ++i) {
+            const float v = __half2float(host[i]);
+            if (v > best) { best = v; want = i; }
+        }
+        cudaMemcpy(dinput + c.offset, host.data(), host.size() * sizeof(half), cudaMemcpyHostToDevice);
+        kernels::launch_argmax_fp16(dinput + c.offset, dout, c.vocab, nullptr);
+        int32_t got = -1;
+        cudaMemcpy(&got, dout, sizeof(got), cudaMemcpyDeviceToHost);
+        if (got != want) fail("vocabulario " + std::to_string(c.vocab) + ": " + std::to_string(got) + " en vez de " + std::to_string(want));
+    }
+    cudaFree(dinput);
+    cudaFree(dout);
+    std::cout << "PASSED" << std::endl;
+}
+
+// Suma + RMSNorm contra la CPU: el camino vectorizado (2048, el ancho de MiniCPM5, y 5376) y el de uno
+// en uno (un ancho impar), también con el residuo escrito encima de la entrada, como lo usa el grafo.
+void test_fused_add_rmsnorm_kernel() {
+    std::cout << "Test: FUSED_ADD_RMSNORM kernel... ";
+    const auto fail = [](const std::string& why) { std::cerr << "FAILED: " << why << std::endl; std::exit(1); };
+    std::mt19937 rng(3);
+    std::uniform_real_distribution<float> dist(-4.0f, 4.0f);
+    for (const int dim : {2048, 5376, 1001}) {
+        for (const bool in_place : {false, true}) {
+            const int rows = 3;
+            const size_t n = size_t(rows) * dim;
+            std::vector<half> ha(n), hb(n), hw(dim);
+            for (auto& v : ha) v = __float2half(dist(rng));
+            for (auto& v : hb) v = __float2half(dist(rng));
+            for (auto& v : hw) v = __float2half(0.5f + dist(rng) * 0.1f);
+            half *da, *db, *dw, *dres, *dnorm;
+            cudaMalloc(&da, n * 2); cudaMalloc(&db, n * 2); cudaMalloc(&dw, dim * 2);
+            cudaMalloc(&dres, n * 2); cudaMalloc(&dnorm, n * 2);
+            cudaMemcpy(da, ha.data(), n * 2, cudaMemcpyHostToDevice);
+            cudaMemcpy(db, hb.data(), n * 2, cudaMemcpyHostToDevice);
+            cudaMemcpy(dw, hw.data(), dim * 2, cudaMemcpyHostToDevice);
+            half* out_res = in_place ? da : dres;
+            kernels::launch_fused_add_rmsnorm_fp16(da, db, dw, out_res, dnorm, rows, dim, 1e-6f, nullptr);
+            const auto res = to_host(out_res, n), norm = to_host(dnorm, n);
+            for (int r = 0; r < rows; ++r) {
+                double sum_sq = 0.0;
+                for (int i = 0; i < dim; ++i) {
+                    const float s = __half2float(ha[size_t(r) * dim + i]) + __half2float(hb[size_t(r) * dim + i]);
+                    sum_sq += double(s) * s;
+                    if (res[size_t(r) * dim + i] != __half2float(__float2half(s))) fail("residuo " + std::to_string(dim));
+                }
+                const float inv = float(1.0 / std::sqrt(sum_sq / dim + 1e-6));
+                for (int i = 0; i < dim; ++i) {
+                    const float want = res[size_t(r) * dim + i] * inv * __half2float(hw[i]);
+                    if (std::abs(norm[size_t(r) * dim + i] - want) > 2e-3f + 2e-3f * std::abs(want))
+                        fail("norma " + std::to_string(dim) + " en " + std::to_string(i));
+                }
+            }
+            cudaFree(da); cudaFree(db); cudaFree(dw); cudaFree(dres); cudaFree(dnorm);
+        }
+    }
+    std::cout << "PASSED" << std::endl;
+}
+
 int main() {
     std::cout << "==================================" << std::endl;
     std::cout << "HELIOS ENGINE - Kernel Test" << std::endl;
@@ -398,6 +480,8 @@ int main() {
     test_embedding_pageable_mmap();
     test_matmul_fp16_kernel();
     test_softmax_kernel();
+    test_argmax_kernel();
+    test_fused_add_rmsnorm_kernel();
     test_engine_forward_simulation();
     
     std::cout << std::endl;

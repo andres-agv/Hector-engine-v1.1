@@ -33,6 +33,14 @@ const std::string kQwenXml =
     "{%- endfor %}</tools>{{- '<tool_call>\\n<function=' + tool_call.name + '>\\n' }}"
     "{{- '<parameter=' + args_name + '>\\n' }}{{- '</tool_call>' }}{{- '<tool_response>\\n' }}";
 
+// MiniCPM5: <tools> en el system, la llamada sin envoltorio y la respuesta en un turno user.
+const std::string kMiniCpm5 =
+    "{%- if tools %}{{- '\\n</tools>\\n\\nTool usage guidelines:\\n' }}{%- endif %}"
+    "{{- '<function name=\"' ~ tool_call.name ~ '\">' }}{{- '<param name=\"' ~ param_name ~ '\">' }}"
+    "{{- '</param>' }}{{- '</function>' }}{{- '\\n<tool_response>\\n' }}{{- '\\n</tool_response>' }}";
+const std::set<std::string> kMiniCpmTokens{"<function", "</function>", "<param", "</param>", "<tool_response>",
+                                           "</tool_response>", "<tools>", "</tools>"};
+
 const std::set<std::string> kGemmaTokens{"<|tool_call>", "<tool_call|>", "<|tool_response>", "<tool_response|>"};
 const std::set<std::string> kQwenTokens{"<tool_call>", "</tool_call>", "<tool_response>", "</tool_response>"};
 
@@ -52,6 +60,12 @@ int main() {
 
     f = detect(kQwenXml, kQwenTokens);
     require(f.syntax == "qwen_xml", "qwen xml syntax");
+
+    f = detect(kMiniCpm5, kMiniCpmTokens);
+    require(f.syntax == "minicpm_xml", "minicpm xml syntax");
+    require(f.call_open == "<function" && f.call_close == "</function>", "minicpm call marks");
+    require(f.response_open == "<tool_response>" && f.response_close == "</tool_response>", "minicpm response marks");
+    require(detect(kMiniCpm5, {"<tool_response>", "</tool_response>"}).syntax.empty(), "minicpm without its call tokens");
 
     // Las marcas de la respuesta solo se anuncian si son tokens.
     f = detect(kQwenXml, {"<tool_call>", "</tool_call>"});

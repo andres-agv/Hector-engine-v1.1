@@ -9,6 +9,7 @@
 #include <cuda_fp16.h>
 #include <cstdint>
 #include <cfloat>
+#include <climits>
 
 namespace helios {
 namespace kernels {
@@ -17,52 +18,65 @@ namespace kernels {
 // ARGMAX - Find index of maximum value
 // ============================================================================
 // input: [vocab_size] FP16
-// output: single int32 (token ID)
+// output: single int32 (token ID); con empate, el índice más bajo (como torch.argmax). Un NaN no gana.
 //
-// Usa reducción paralela en shared memory
+// Un bloque de 1024 hilos que lee de 8 en 8 (float4) con varias lecturas en vuelo. Antes eran 256
+// hilos leyendo de uno en uno: 111 µs por token con los 130.560 logits de MiniCPM5 (2026-12-10).
+
+namespace {
+__device__ __forceinline__ void keep_best(float v, int32_t i, float& best, int32_t& at) {
+    if (v > best || (v == best && i < at)) { best = v; at = i; }
+}
+}
 
 __global__ void argmax_fp16_kernel(
     const half* __restrict__ input,
     int32_t* __restrict__ output,
-    int vocab_size
+    int vocab_size,
+    bool vectorized
 ) {
-    extern __shared__ char smem[];
-    float* smax = (float*)smem;
-    int32_t* sidx = (int32_t*)(smem + blockDim.x * sizeof(float));
-    
-    int tid = threadIdx.x;
-    int stride = blockDim.x;
-    
-    // Cada thread encuentra su máximo local
-    float local_max = -FLT_MAX;
-    int32_t local_idx = 0;
-    
-    for (int i = tid; i < vocab_size; i += stride) {
-        float val = __half2float(input[i]);
-        if (val > local_max) {
-            local_max = val;
-            local_idx = i;
-        }
-    }
-    
-    smax[tid] = local_max;
-    sidx[tid] = local_idx;
-    __syncthreads();
-    
-    // Reducción en shared memory
-    for (int s = blockDim.x / 2; s > 0; s >>= 1) {
-        if (tid < s) {
-            if (smax[tid + s] > smax[tid]) {
-                smax[tid] = smax[tid + s];
-                sidx[tid] = sidx[tid + s];
+    __shared__ float smax[32];
+    __shared__ int32_t sidx[32];
+    const int tid = threadIdx.x;
+    float best = -FLT_MAX;
+    int32_t at = INT32_MAX;
+    int done = 0;
+    if (vectorized) {
+        const int chunks = vocab_size / 8;
+        const float4* rows = reinterpret_cast<const float4*>(input);
+        #pragma unroll 4
+        for (int c = tid; c < chunks; c += blockDim.x) {
+            const float4 raw = rows[c];
+            const half2* h = reinterpret_cast<const half2*>(&raw);
+            #pragma unroll
+            for (int j = 0; j < 4; ++j) {
+                const float2 v = __half22float2(h[j]);
+                keep_best(v.x, c * 8 + 2 * j, best, at);
+                keep_best(v.y, c * 8 + 2 * j + 1, best, at);
             }
         }
-        __syncthreads();
+        done = chunks * 8;
     }
-    
-    // Thread 0 escribe resultado
-    if (tid == 0) {
-        output[0] = sidx[0];
+    for (int i = done + tid; i < vocab_size; i += blockDim.x) keep_best(__half2float(input[i]), i, best, at);
+    #pragma unroll
+    for (int offset = 16; offset > 0; offset >>= 1) {
+        const float other = __shfl_down_sync(0xffffffffu, best, offset);
+        const int32_t other_at = __shfl_down_sync(0xffffffffu, at, offset);
+        keep_best(other, other_at, best, at);
+    }
+    const int warp = tid >> 5, lane = tid & 31, warps = blockDim.x >> 5;
+    if (lane == 0) { smax[warp] = best; sidx[warp] = at; }
+    __syncthreads();
+    if (warp == 0) {
+        best = lane < warps ? smax[lane] : -FLT_MAX;
+        at = lane < warps ? sidx[lane] : INT32_MAX;
+        #pragma unroll
+        for (int offset = 16; offset > 0; offset >>= 1) {
+            const float other = __shfl_down_sync(0xffffffffu, best, offset);
+            const int32_t other_at = __shfl_down_sync(0xffffffffu, at, offset);
+            keep_best(other, other_at, best, at);
+        }
+        if (lane == 0) output[0] = at == INT32_MAX ? 0 : at;
     }
 }
 
@@ -72,12 +86,8 @@ void launch_argmax_fp16(
     int vocab_size,
     cudaStream_t stream
 ) {
-    int block_size = 256;
-    size_t smem_size = block_size * (sizeof(float) + sizeof(int32_t));
-    
-    argmax_fp16_kernel<<<1, block_size, smem_size, stream>>>(
-        input, output, vocab_size
-    );
+    const bool vectorized = (reinterpret_cast<uintptr_t>(input) & 15u) == 0;
+    argmax_fp16_kernel<<<1, 1024, 0, stream>>>(input, output, vocab_size, vectorized);
 }
 
 // ============================================================================

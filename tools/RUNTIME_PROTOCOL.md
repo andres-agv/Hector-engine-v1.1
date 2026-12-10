@@ -38,7 +38,10 @@ del HNF, o `null` si su plantilla no sabe ofrecérselas (2026-12-05):
 `gemma4` (`call:nombre{clave:<|"|>texto<|"|>,n:3}`), `json`
 (`{"name": "nombre", "arguments": {…}}`, Qwen 2.5 y 3) o `qwen_xml`
 (`<function=nombre><parameter=clave>valor</parameter></function>`, Qwen 3.5 y
-Qwen3-Coder y Qwen4). Las marcas de `call` son tokens del modelo; `response` es `null`
+Qwen3-Coder y Qwen4) o `minicpm_xml` (MiniCPM5: `call` es `<function` … `</function>` y la
+llamada entera, `<function name="nombre"><param name="clave">valor</param></function>`, sin
+envoltorio; varias van una tras otra y un valor con `<`, `&` o saltos de línea va en
+`<![CDATA[…]]>`). Las marcas de `call` son tokens del modelo; `response` es `null`
 si las suyas no lo son o la plantilla no las escribe (el Qwen4 pone los resultados en
 un turno `tool`). Las herramientas se declaran con el campo `tools` de la propia
 plantilla, el prompt se envía preformateado y, si el modelo escribe la marca de

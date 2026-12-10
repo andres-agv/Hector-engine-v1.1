@@ -20,10 +20,17 @@
 
 #include <cuda_runtime.h>
 #include <cuda_fp16.h>
+#include <algorithm>
+#include <cstdint>
 
 namespace helios {
 namespace kernels {
 
+// La suma redondeada a FP16 es el residuo y es lo que se normaliza (como antes); la suma de cuadrados
+// va en FP32 sin redondear. Con VEC cada hilo lee de 8 en 8 (16 bytes) y la reducción va por warps:
+// antes, de uno en uno y en árbol por memoria compartida, tardaba 4,1 µs con 2048 valores (MiniCPM5,
+// 2026-12-10).
+template <bool VEC>
 __global__ void fused_add_rmsnorm_kernel(
     const half* __restrict__ a,          // [batch, dim]
     const half* __restrict__ b,          // [batch, dim]
@@ -34,50 +41,68 @@ __global__ void fused_add_rmsnorm_kernel(
     int dim,
     float eps
 ) {
-    int row = blockIdx.x;
+    const int row = blockIdx.x;
     if (row >= batch_size) return;
-    
-    extern __shared__ float smem[];
-    
-    const half* row_a = a + row * dim;
-    const half* row_b = b + row * dim;
-    half* row_res = residual_out + row * dim;
-    half* row_norm = normed_out + row * dim;
-    
-    // Pass 1: Compute a + b, write residual, accumulate sum of squares
-    float thread_sum_sq = 0.0f;
-    
-    for (int i = threadIdx.x; i < dim; i += blockDim.x) {
-        float va = __half2float(row_a[i]);
-        float vb = __half2float(row_b[i]);
-        float sum = va + vb;
-        
-        // Write residual (needed for next residual connection)
-        row_res[i] = __float2half(sum);
-        
-        thread_sum_sq += sum * sum;
-    }
-    
-    // Reduce sum_sq across threads
-    smem[threadIdx.x] = thread_sum_sq;
-    __syncthreads();
-    
-    for (int s = blockDim.x / 2; s > 0; s >>= 1) {
-        if (threadIdx.x < s) {
-            smem[threadIdx.x] += smem[threadIdx.x + s];
+    __shared__ float warp_sums[32];
+    const half* row_a = a + size_t(row) * dim;
+    const half* row_b = b + size_t(row) * dim;
+    half* row_res = residual_out + size_t(row) * dim;
+    half* row_norm = normed_out + size_t(row) * dim;
+
+    float sum_sq = 0.0f;
+    if constexpr (VEC) {
+        for (int i = threadIdx.x * 8; i < dim; i += blockDim.x * 8) {
+            const float4 ra = *reinterpret_cast<const float4*>(row_a + i);
+            const float4 rb = *reinterpret_cast<const float4*>(row_b + i);
+            const half2* ha = reinterpret_cast<const half2*>(&ra);
+            const half2* hb = reinterpret_cast<const half2*>(&rb);
+            float4 out;
+            half2* ho = reinterpret_cast<half2*>(&out);
+            #pragma unroll
+            for (int j = 0; j < 4; ++j) {
+                const float2 fa = __half22float2(ha[j]), fb = __half22float2(hb[j]);
+                const float s0 = fa.x + fb.x, s1 = fa.y + fb.y;
+                ho[j] = __floats2half2_rn(s0, s1);
+                sum_sq += s0 * s0 + s1 * s1;
+            }
+            *reinterpret_cast<float4*>(row_res + i) = out;
         }
-        __syncthreads();
+    } else {
+        for (int i = threadIdx.x; i < dim; i += blockDim.x) {
+            const float sum = __half2float(row_a[i]) + __half2float(row_b[i]);
+            row_res[i] = __float2half(sum);
+            sum_sq += sum * sum;
+        }
     }
-    
-    float mean_sq = smem[0] / float(dim);
-    float rms_inv = rsqrtf(mean_sq + eps);
-    
-    // Pass 2: Read residual back, normalize, apply weight
-    // Note: residual is hot in L1/L2 cache from the write in pass 1
-    for (int i = threadIdx.x; i < dim; i += blockDim.x) {
-        float val = __half2float(row_res[i]);  // L1 cache hit
-        float w = __half2float(weight[i]);
-        row_norm[i] = __float2half(val * rms_inv * w);
+    #pragma unroll
+    for (int offset = 16; offset > 0; offset >>= 1) sum_sq += __shfl_down_sync(0xffffffffu, sum_sq, offset);
+    const int warp = threadIdx.x / 32, lane = threadIdx.x % 32, warps = (blockDim.x + 31) / 32;
+    if (lane == 0) warp_sums[warp] = sum_sq;
+    __syncthreads();
+    float total = 0.0f;
+    for (int w = 0; w < warps; ++w) total += warp_sums[w];
+    const float rms_inv = rsqrtf(total / float(dim) + eps);
+
+    // Pass 2: the residual just written (L1 hit), normalized and weighted.
+    if constexpr (VEC) {
+        for (int i = threadIdx.x * 8; i < dim; i += blockDim.x * 8) {
+            const float4 rr = *reinterpret_cast<const float4*>(row_res + i);
+            const float4 rw = *reinterpret_cast<const float4*>(weight + i);
+            const half2* hr = reinterpret_cast<const half2*>(&rr);
+            const half2* hw = reinterpret_cast<const half2*>(&rw);
+            float4 out;
+            half2* ho = reinterpret_cast<half2*>(&out);
+            #pragma unroll
+            for (int j = 0; j < 4; ++j) {
+                const float2 fr = __half22float2(hr[j]), fw = __half22float2(hw[j]);
+                ho[j] = __floats2half2_rn(fr.x * rms_inv * fw.x, fr.y * rms_inv * fw.y);
+            }
+            *reinterpret_cast<float4*>(row_norm + i) = out;
+        }
+    } else {
+        for (int i = threadIdx.x; i < dim; i += blockDim.x) {
+            row_norm[i] = __float2half(__half2float(row_res[i]) * rms_inv * __half2float(weight[i]));
+        }
     }
 }
 
@@ -93,15 +118,18 @@ void launch_fused_add_rmsnorm_fp16(
     cudaStream_t stream
 ) {
     if (batch_size == 0 || dim == 0) return;
-    
-    int block_size = min(256, dim);
-    block_size = max(32, block_size);
-    
-    size_t smem_size = block_size * sizeof(float);
-    
-    fused_add_rmsnorm_kernel<<<batch_size, block_size, smem_size, stream>>>(
-        a, b, weight, residual_out, normed_out, batch_size, dim, eps
-    );
+    const auto aligned = [](const void* p) { return (reinterpret_cast<uintptr_t>(p) & 15u) == 0; };
+    const bool vec = dim % 8 == 0 && aligned(a) && aligned(b) && aligned(weight) && aligned(residual_out) &&
+                     aligned(normed_out);
+    if (vec) {
+        const int block_size = std::max(32, std::min(256, (dim / 8 + 31) / 32 * 32));
+        fused_add_rmsnorm_kernel<true><<<batch_size, block_size, 0, stream>>>(
+            a, b, weight, residual_out, normed_out, batch_size, dim, eps);
+    } else {
+        const int block_size = std::max(32, std::min(256, dim));
+        fused_add_rmsnorm_kernel<false><<<batch_size, block_size, 0, stream>>>(
+            a, b, weight, residual_out, normed_out, batch_size, dim, eps);
+    }
 }
 
 } // namespace kernels

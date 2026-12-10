@@ -51,8 +51,10 @@ safetensors; los convierte [Hector-convert-v10](https://github.com/andres-agv/He
   enrutador (sigmoide con sesgo y escala) es el de Inkling 2 (`kernels/moe_route.cu`). Comprobado contra
   transformers capa a capa (`tools/minicpm5/`). Con la atención y la cabeza en HQ52 y el resto en HQ44, con
   importancia (9,05 GB), elige el mismo token que el original en el 89-91 % de los puestos con el texto
-  forzado (KL 0,058-0,071). Decode: 187 tok/s en una 4070 Ti y 163 en una 2080 Ti con todo en VRAM; con 8
-  GB simulados (122 de 160 expertos por capa en VRAM), 133-146; con 6 GB (79), 70-73.
+  forzado (KL 0,058-0,071). Decode: 208 tok/s en una 4070 Ti y 192 en una 2080 Ti con todo en VRAM; con 8
+  GB simulados (122 de 160 expertos por capa en VRAM), 133-146; con 6 GB (79), 70-73 (medidos antes de
+  afinar el decode). Prefill de 682 tokens en 0,17 s en la 4070 Ti. Llama a herramientas con su propia
+  sintaxis (`ready.tools.syntax = minicpm_xml`).
 - **Qwen4 MoE, en curso.** Están las hyper-connections, la PLE de n-gramas y la
   puerta sigmoide de la DeltaNet (`src/graph_qwen4.cpp`, `kernels/hyper_conn.cu`),
   comprobadas capa a capa contra transformers en un modelo sintético pequeño y en

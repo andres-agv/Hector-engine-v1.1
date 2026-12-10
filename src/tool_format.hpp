@@ -16,6 +16,9 @@ struct ToolFormat {
     //   "gemma4"    <|tool_call>call:nombre{clave:<|"|>texto<|"|>,n:3}<tool_call|>
     //   "json"      <tool_call>{"name": "nombre", "arguments": {...}}</tool_call>
     //   "qwen_xml"  <tool_call><function=nombre><parameter=clave>valor</parameter></function></tool_call>
+    //   "minicpm_xml" <function name="nombre"><param name="clave">valor</param></function>
+    //               (MiniCPM5: sin envoltorio, una llamada tras otra; un valor con <, & o saltos de
+    //               línea va en <![CDATA[...]]>). Las marcas son `<function` y `</function>`.
     std::string syntax;
     // Las marcas que encierran la llamada. Son tokens del modelo.
     std::string call_open;

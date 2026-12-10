@@ -22,6 +22,19 @@ ToolFormat detect_tool_format(const std::string& chat_template,
         return format;
     }
 
+    // MiniCPM5: la llamada es el propio `<function name="…">…</function>`, sin envoltorio, y
+    // `<function` es un token (el nombre va detrás como texto).
+    if (mentions("<function name=\"") && mentions("<param name=\"") && tokens("<function", "</function>")) {
+        format.syntax = "minicpm_xml";
+        format.call_open = "<function";
+        format.call_close = "</function>";
+        if (mentions("<tool_response>") && tokens("<tool_response>", "</tool_response>")) {
+            format.response_open = "<tool_response>";
+            format.response_close = "</tool_response>";
+        }
+        return format;
+    }
+
     if (mentions("<tool_call>") && tokens("<tool_call>", "</tool_call>")) {
         // Qwen 3.5 y Qwen3-Coder escriben etiquetas; Qwen 2.5 y 3, JSON.
         if (mentions("<function="))

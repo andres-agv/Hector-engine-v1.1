@@ -687,11 +687,20 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
     `todo=hq44,head=hq8,experts=hq44` 9,05 GB, KL 0,096/0,091; `todo=hq8,experts=hq44` 9,58 GB, KL
     0,032/0,039; **`todo=hq44,attn=hq52,head=hq52,experts=hq44` 9,05 GB, KL 0,058/0,071, 90,8/89,0 %**, la
     candidata. Comparación con el GGUF en `informes/` (privado).
-  - Velocidad de la candidata (`helios_runtime`, `--ctx auto`, decode de 256): 187 tok/s en la 4070 Ti
-    (ventana 56k) y 163 en la 2080 Ti; prefill de 693 tokens en 0,59 s. Simulando 8 GB
-    (`HELIOS_VRAM_RESERVA_MB=4300`, 122 de 160 huecos) 133-146 tok/s; 6 GB (79 huecos) 70-73. Mismo texto.
-    Sin probar en Windows. Las herramientas del modelo (`<function name=…><param …>`) no las reconoce
-    `detect_tool_format`: `ready.tools` sale `null`.
+  - Velocidad de la candidata (`helios_runtime`, `--ctx auto`, decode de 256): al convertirla, 187 tok/s en
+    la 4070 Ti (ventana 56k) y 163 en la 2080 Ti. Simulando 8 GB (`HELIOS_VRAM_RESERVA_MB=4300`, 122 de 160
+    huecos) 133-146 tok/s; 6 GB (79 huecos) 70-73. Mismo texto. Sin probar en Windows.
+  - Decode afinado (2026-12-10, perfil con nsys y ncu): 208 tok/s en la 4070 Ti y 192 en la 2080 Ti, misma
+    fidelidad (McNemar p = 1 y 0,65). El `down` de los expertos (filas de 512, dos superbloques) iba al 47 %
+    del ancho de banda: ahora un GEMV de filas cortas (`kernels/hqs_v4_short.cuh`, cada warp dos filas con
+    sus cuatro superbloques en vuelo) va al 83 %; sirve también al Qwen 3.6. Además `argmax` (1024 hilos
+    con float4: de 111 µs a unos pocos), `moe_logits` (un warp por experto) y `fused_add_rmsnorm`
+    (vectorizado), comunes a todos los modelos. Pruebas en `KernelTest` y `Gemma4MoeTest`.
+  - Prefill caliente: 682 tokens en 0,17 s en la 4070 Ti y 0,28 en la 2080 Ti (igual con la atención en HQ44).
+    El primer turno tras cargar tarda el doble (sintonizador y cuBLAS): no confundirlo con el prefill.
+  - Herramientas: `detect_tool_format` reconoce `minicpm_xml` (`<function name="x"><param name="k">v</param>
+    </function>`, sin envoltorio; `<function`, `</function>` y `<tool_response>` son tokens). Con el real, por
+    el runtime y la plantilla del HNF: llama a la herramienta, recibe el resultado y contesta.
 
 ## Limpieza pendiente, por orden
 

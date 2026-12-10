@@ -9,11 +9,13 @@
 
 #include "kernels.hpp"
 #include "hqs_v4_gemv.cuh"
+#include "hqs_v4_short.cuh"
 #include <cuda_fp16.h>
 #include <algorithm>
 #include <cmath>
 #include <mutex>
 #include <stdexcept>
+#include <type_traits>
 #include <unordered_map>
 #include <vector>
 
@@ -52,23 +54,37 @@ __global__ void moe_router_input_kernel(
 // Todo el router va en FP32 con un árbol de suma fijo: el octavo experto puede quedar
 // casi empatado con el noveno, y redondear a FP16 elegía distinto según el camino
 // del GEMM. Así un token da los mismos ids en decode, en lote y en cualquier GPU.
+// Un warp por experto y token, 8 por bloque. Con VEC lee la entrada de 4 en 4 (float4) y los pesos de
+// 4 en 4 (8 bytes): antes, un bloque de 128 hilos por experto leyendo de uno en uno tardaba 5,5 µs
+// por capa con los 160 expertos de MiniCPM5 (2026-12-10).
+template <bool VEC>
 __global__ void moe_logits_kernel(
     const float* __restrict__ input, const half* __restrict__ weights,
     float* __restrict__ logits, int L, int E, int H
 ) {
-    extern __shared__ float partial[];
-    const int token = blockIdx.x / E, expert = blockIdx.x % E;
+    const int warp = blockIdx.x * 8 + threadIdx.x / 32, lane = threadIdx.x % 32;
+    if (warp >= L * E) return;
+    const int token = warp / E, expert = warp % E;
     const float* x = input + size_t(token) * H;
     const half* w = weights + size_t(expert) * H;
     float sum = 0.0f;
-    for (int c = threadIdx.x; c < H; c += blockDim.x) sum += x[c] * __half2float(w[c]);
-    partial[threadIdx.x] = sum;
-    __syncthreads();
-    for (int s = blockDim.x / 2; s > 0; s >>= 1) {
-        if (threadIdx.x < s) partial[threadIdx.x] += partial[threadIdx.x + s];
-        __syncthreads();
+    if constexpr (VEC) {
+        for (int c = lane * 4; c < H; c += 128) {
+            const float4 xv = *reinterpret_cast<const float4*>(x + c);
+            const uint2 raw = *reinterpret_cast<const uint2*>(w + c);
+            const float2 w01 = __half22float2(*reinterpret_cast<const half2*>(&raw.x));
+            const float2 w23 = __half22float2(*reinterpret_cast<const half2*>(&raw.y));
+            sum = fmaf(xv.x, w01.x, sum);
+            sum = fmaf(xv.y, w01.y, sum);
+            sum = fmaf(xv.z, w23.x, sum);
+            sum = fmaf(xv.w, w23.y, sum);
+        }
+    } else {
+        for (int c = lane; c < H; c += 32) sum = fmaf(x[c], __half2float(w[c]), sum);
     }
-    if (threadIdx.x == 0) logits[size_t(token) * E + expert] = partial[0];
+    #pragma unroll
+    for (int offset = 16; offset > 0; offset >>= 1) sum += __shfl_down_sync(0xffffffffu, sum, offset);
+    if (lane == 0) logits[size_t(token) * E + expert] = sum;
 }
 
 // Un hilo por token: con 128 expertos y top-8 son ~1000 operaciones, y un empate
@@ -322,10 +338,25 @@ void indexed_gemv(const half* input, const int32_t* indices, const void* matrix,
     }
     if (format == MoeWeights::HQ44) {
         if (columns % 256) throw std::invalid_argument("MoE decode: HQ44 exige columnas múltiplo de 256");
-        hqs_v4::launch_gemv2_indexed<1, 8, 4>(
-            input, indices, static_cast<const uint8_t*>(matrix), output,
-            packed_stride(format, rows, columns), input_stride, K, columns, rows, stream,
-            slot_map, static_cast<const uint8_t*>(cache));
+        // Cuántos superbloques pide cada warp de golpe: 4 si la fila los tiene. El `down` de los
+        // expertos de 512 (Qwen 3.6, MiniCPM5) tiene dos, y con 4 caía al camino de uno en uno:
+        // leía al 47 % del ancho de banda (2026-12-10, MiniCPM5 en la 4070 Ti).
+        const int superblocks = columns / 256;
+        if (hqs_v4::short_rows_fit(input, input_stride, columns, rows)) {
+            hqs_v4::launch_gemv2_indexed_short(input, indices, static_cast<const uint8_t*>(matrix), output,
+                                               packed_stride(format, rows, columns), input_stride, K, columns, rows,
+                                               stream, slot_map, static_cast<const uint8_t*>(cache));
+            return;
+        }
+        const auto launch = [&](auto u) {
+            hqs_v4::launch_gemv2_indexed<1, 8, decltype(u)::value>(
+                input, indices, static_cast<const uint8_t*>(matrix), output,
+                packed_stride(format, rows, columns), input_stride, K, columns, rows, stream,
+                slot_map, static_cast<const uint8_t*>(cache));
+        };
+        if (superblocks >= 4) launch(std::integral_constant<int, 4>{});
+        else if (superblocks >= 2) launch(std::integral_constant<int, 2>{});
+        else launch(std::integral_constant<int, 1>{});
         return;
     }
     const int threads = 128;
@@ -426,8 +457,11 @@ void launch_moe_router_input(const half* hidden, const half* scale, float* outpu
 void launch_moe_logits(const float* input, const half* weights, float* logits, int L, int E, int H,
                        cudaStream_t stream) {
     if (L <= 0 || E <= 0 || H <= 0) throw std::invalid_argument("MoE logits: dimensiones inválidas");
-    const int threads = 128;
-    moe_logits_kernel<<<L * E, threads, threads * sizeof(float), stream>>>(input, weights, logits, L, E, H);
+    const int blocks = (L * E + 7) / 8;
+    const bool vec = H % 4 == 0 && (reinterpret_cast<uintptr_t>(input) & 15u) == 0 &&
+                     (reinterpret_cast<uintptr_t>(weights) & 7u) == 0;
+    if (vec) moe_logits_kernel<true><<<blocks, 256, 0, stream>>>(input, weights, logits, L, E, H);
+    else moe_logits_kernel<false><<<blocks, 256, 0, stream>>>(input, weights, logits, L, E, H);
 }
 
 void launch_moe_route(const float* logits, const half* expert_scale, int32_t* indices, float* weights,
