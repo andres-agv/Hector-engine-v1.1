@@ -360,6 +360,13 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
   xhigh) a la plantilla del Qwen4 en vez de `enable_thinking`.
   Visión y modelo repartido en dos GPUs: el reparto funciona (35B en 2080 Ti + 4070 Ti,
   214 de 256 expertos por capa en VRAM); la visión está escrita pero sin probar.
+  Probado el 2026-12-10 con el HNF publicado (`hex-community/qwen4-35b-a3b-vision`,
+  `qwen4-35b-a3b-hq4-vision.v10.hnf`, 36 GB) y `main` en `3d24424`, `--ctx auto`, decode de 256:
+  - 4070 Ti sola: reserva (13,8 GB anclados, 91 de 256 huecos), 62 tok/s en caliente. Los primeros turnos
+    tras cargar leen la tabla de n-gramas y los expertos del disco: 25 s de prefill para 614 tokens y
+    20 tok/s, hasta que están en la caché de disco;
+  - 4070 Ti + 2080 Ti: 209 de 256 huecos, 4,8 GB anclados, 65-81 tok/s, el mismo texto que en una;
+  - visión, repartido en las dos: lee bien una pizarra con tres productos y sus precios.
   Las proyecciones de los mezcladores van sin fusionar (siete operaciones por
   mezclador); fusionarlas es trabajo de velocidad pendiente, no de corrección.
 - **Los formatos se llaman sin K** (2026-12-06): `hq44`, `hq52`, `hq8`, `hq31`…, en el motor,
