@@ -90,6 +90,7 @@ void ExpertCache::fetch_hook(void* owner, const int32_t* slot_map, const int32_t
     ExpertCache& cache = *static_cast<ExpertCache*>(owner);
     const size_t layer = size_t(slot_map - cache.maps_) / cache.E_;
     if (cache.reserve_) cache.fetch_reserve(layer, indices, count);
+    else if (cache.complete_before_) cache.fetch_complete(layer, indices, count);
     else cache.fetch(layer, indices, count);
 }
 
@@ -111,6 +112,34 @@ void ExpertCache::fetch_reserve(size_t i, const int32_t* indices, size_t count) 
         const int32_t expert = indices[c];
         if (expert < 0 || uint32_t(expert) >= E_ || layer.slot_of[size_t(expert)] >= 0) continue;
         swap_in(layer, expert, stamp);
+        ++misses_;
+        ++uploads_;
+        changed = true;
+    }
+    if (changed) {
+        push_map(i);
+        ++fetch_calls_;
+    }
+    fetch_s_ += seconds_since(t);
+}
+
+void ExpertCache::fetch_complete(size_t i, const int32_t* indices, size_t count) {
+    if (count > K_) return;   // el prefill lee de la RAM y no mueve la caché
+    const auto t = std::chrono::steady_clock::now();
+    Layer& layer = layers_.at(i);
+    const uint64_t stamp = clock_ + 1;
+    for (size_t c = 0; c < count; ++c) {
+        const int32_t expert = indices[c];
+        if (expert < 0 || uint32_t(expert) >= E_) continue;
+        const int32_t slot = layer.slot_of[size_t(expert)];
+        if (slot >= 0) layer.last_used[size_t(slot)] = stamp;
+    }
+    bool changed = false;
+    for (size_t c = 0; c < count; ++c) {
+        const int32_t expert = indices[c];
+        if (expert < 0 || uint32_t(expert) >= E_ || layer.slot_of[size_t(expert)] >= 0) continue;
+        replace(layer, expert, true);
+        layer.last_used[size_t(layer.slot_of[size_t(expert)])] = stamp;
         ++misses_;
         ++uploads_;
         changed = true;

@@ -190,9 +190,16 @@ bool Model::finish_inkling2(Impl& s, std::string* error) {
         // Un registro por pasada del bucle: la misma capa corre varias veces por token.
         s.expert_cache = std::make_unique<ExpertCache>(*s.engine, s.inkling->expert_arch(), slots, &s.loader,
                                                        s.inkling->shape().passes);
-        const bool async = s.expert_cache->set_async_uploads(true);
+        // Con la copia completa, los que faltan suben antes de calcular cada capa: cruzan el PCIe una
+        // vez (ver ExpertCache::set_upload_before). HELIOS_INKLING_SUBIDAS=fondo vuelve a las subidas en
+        // segundo plano, para comparar.
+        const char* uploads = getenv("HELIOS_INKLING_SUBIDAS");
+        const bool background = uploads && std::string(uploads) == "fondo";
+        const bool before = !background && s.expert_cache->set_upload_before(true);
+        const bool async = !before && s.expert_cache->set_async_uploads(true);
         std::cerr << "[modelo] caché de expertos: " << slots << " de " << s.inkling->shape().experts
-                  << " por capa en VRAM, subidas " << (async ? "en segundo plano" : "síncronas") << " ("
+                  << " por capa en VRAM, subidas "
+                  << (before ? "antes de cada capa" : async ? "en segundo plano" : "síncronas") << " ("
                   << expert_memory_name(s.loader.expert_memory()) << ")" << std::endl;
     }
     if (Inkling2VisionConfig vision; vision.read(s.loader.config())) {

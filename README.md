@@ -354,9 +354,13 @@ Python; su lanzador está en `hexos-core/runtime/run-helios-native`.
   Con la copia completa, un modelo que no va en CUDA Graph puede pedir que los
   expertos que faltaron suban en segundo plano mientras se calcula el token
   siguiente (`ExpertCache::set_async_uploads`): el mapa de cada capa se pone al
-  día justo antes de que esa capa calcule. Hoy lo usa Inkling 2, que además
-  recorre varias capas tres veces por token y apunta lo elegido en un registro por
-  pasada. Con 64 de 128 expertos en VRAM pasa de 30 a 35 tok/s.
+  día justo antes de que esa capa calcule. O que suban antes de calcular cada capa
+  (`ExpertCache::set_upload_before`): la CPU espera al enrutador, pero cada fallo
+  cruza el PCIe una vez en vez de dos (leído por el kernel y subido después), y en
+  las pasadas siguientes del bucle ya está en VRAM. Inkling 2 usa esto último:
+  con 63 de 128 expertos en VRAM, 38,6 tok/s frente a 34,9 en segundo plano; con
+  32, 22,6 frente a 15,4 (4070 Ti en PCIe x8, mismo texto).
+  `HELIOS_INKLING_SUBIDAS=fondo` vuelve a las subidas en segundo plano.
 
   Medido el 2026-12-04 en Linux con una RTX 4070 Ti de 12 GB y 30 GB de RAM (dos
   turnos de 256 tokens, el texto generado es idéntico en los tres modos):

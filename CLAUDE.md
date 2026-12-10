@@ -655,6 +655,12 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
       (11,7 GB anclados, 14,7 tok/s); la copia completa con subidas en segundo plano daría 16,2, poca
       ganancia para tocar la reserva. Con 16 GB de RAM carga en fichero mapeado (Linux, 0,9 GB anclados) o en
       mapeo (Windows, 1,6 GB anclados; 6-16 tok/s de decode).
+    - Subida antes de calcular (`ExpertCache::set_upload_before`, por defecto en Inkling con la copia
+      completa): el decode estaba atado al PCIe (GPU ocupada el 88 %, la mitad en los GEMV de expertos
+      leyendo de la RAM) y cada fallo cruzaba dos veces. Ahora una: 34,9 → 38,6 tok/s con 63 huecos y
+      15,4 → 22,6 con 32, texto idéntico. No llega a la reserva: el portátil (anclable 15 GB, la copia
+      completa no cabe) sigue en la reserva con intercambio previo, a ~14,7 simulado. `HELIOS_INKLING_SUBIDAS=fondo`
+      vuelve a las de segundo plano; `Inkling2CacheTest` compara los logits de los cuatro caminos.
     - Falta: dos GPUs, decode en CUDA Graph, caché local en anillo y atención flash.
 
   Plan en `informes/PLAN_INKLING2_MINI_2026-12-09.md` (no se publica).

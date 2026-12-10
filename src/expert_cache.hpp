@@ -111,6 +111,14 @@ public:
     // false si el modo no lo permite (reserva o mapeo), y entonces todo sigue como antes.
     bool set_async_uploads(bool on);
 
+    // Subida antes de calcular (solo con la copia completa): en cada capa del decode, los elegidos
+    // que no están en VRAM suben encima de los más antiguos y el kernel los lee de la VRAM. Cada fallo
+    // cruza el PCIe una vez, en vez de leerse de la RAM y subirse después; a cambio la CPU espera al
+    // enrutador en cada capa (no cabe en un CUDA Graph). En Inkling 2 (4070 Ti, PCIe x8) el decode va
+    // de 34,9 a 38,6 tok/s con 63 de 128 huecos y de 15,4 a 22,6 con 32, con los mismos logits. Apaga
+    // las subidas en segundo plano. false si el modo no lo permite (reserva o mapeo).
+    bool set_upload_before(bool on);
+
     // Tras un token de decode ya terminado, con el motor activo: apunta qué se usó y sube
     // lo que hubo que leer de la RAM.
     void after_token();
@@ -179,6 +187,8 @@ private:
     // capa. El anillo es de todas las capas: lo que dejó la anterior no vale, y por eso todo
     // experto con sitio negativo se vuelve a copiar.
     void fetch(size_t i, const int32_t* indices, size_t count);
+    // La subida antes de calcular (set_upload_before) de una capa.
+    void fetch_complete(size_t i, const int32_t* indices, size_t count);
     void fill(Part& p, const TensorInfo& all, const std::string& source, const std::string& cached,
               void* reserve, bool from_file);
 
@@ -212,6 +222,7 @@ private:
     size_t reserve_bytes_ = 0;
     bool mapeo_ = false;
     bool reserve_before_ = false;    // con reserva: intercambio en cada capa (fetch_reserve)
+    bool complete_before_ = false;   // con la copia completa: subida en cada capa (fetch_complete)
     uint32_t ring_experts_ = 0;      // en mapeo: cuántos expertos caben en el anillo
     uint8_t* ring_gate_up_ = nullptr;
     uint8_t* ring_down_ = nullptr;

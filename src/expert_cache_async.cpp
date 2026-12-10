@@ -24,13 +24,23 @@
 
 namespace helios {
 
+bool ExpertCache::set_upload_before(bool on) {
+    if (layers_.empty() || reserve_ || mapeo_) return false;
+    if (on) stop_async();
+    complete_before_ = on;
+    for (size_t i = 0; i < layers_.size(); ++i) {
+        kernels::set_moe_fetch_hook(maps_ + i * E_, on ? &ExpertCache::fetch_hook : nullptr, on ? this : nullptr);
+    }
+    return true;
+}
+
 bool ExpertCache::set_async_uploads(bool on) {
     if (!on) {
         stop_async();
         return true;
     }
     if (async_) return true;
-    if (layers_.empty() || reserve_ || mapeo_ || reserve_before_) return false;
+    if (layers_.empty() || reserve_ || mapeo_ || reserve_before_ || complete_before_) return false;
     engine_.activate();
     check(cudaStreamCreateWithFlags(&upload_stream_, cudaStreamNonBlocking), "crear el stream de subidas");
     upload_done_.assign(layers_.size(), nullptr);

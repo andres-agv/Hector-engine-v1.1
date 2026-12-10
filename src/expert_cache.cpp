@@ -140,6 +140,9 @@ ExpertCache::~ExpertCache() {
     if (fetch_calls_ && reserve_) {
         std::cerr << "[caché de expertos] reserva: " << fetch_calls_ << " capas con fallos, intercambio antes de calcular en "
                   << fetch_s_ << " s" << std::endl;
+    } else if (fetch_calls_ && complete_before_) {
+        std::cerr << "[caché de expertos] copia completa: " << fetch_calls_ << " capas con fallos, subida antes de calcular en "
+                  << fetch_s_ << " s" << std::endl;
     } else if (fetch_calls_) {
         std::cerr << "[caché de expertos] mapeo: " << fetch_calls_ << " capas con fallos, " << fetched_
                   << " expertos copiados al anillo (" << (fetched_bytes_ >> 20) << " MiB) en " << fetch_s_ << " s" << std::endl;

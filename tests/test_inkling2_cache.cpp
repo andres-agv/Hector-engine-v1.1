@@ -1,9 +1,10 @@
 // Inkling 2 con la caché de expertos (Inkling2CacheTest): un prompt y unos tokens a temperatura 0,
-// con las subidas síncronas y en segundo plano (ExpertCache::set_async_uploads), y sin caché si el
-// modelo cabe entero. La caché solo cambia de dónde se leen los mismos bytes, así que los logits de
+// con las subidas síncronas, en segundo plano (ExpertCache::set_async_uploads) y antes de cada capa
+// (set_upload_before), y sin caché si el modelo cabe entero. La caché solo cambia de dónde se leen los mismos bytes, así que los logits de
 // cada paso tienen que salir idénticos bit a bit. Además, los fallos por token tienen que ser los
 // mismos en los dos modos: si el mapa de una capa no se pusiera al día antes de calcularla, el
-// experto recién subido volvería a fallar.
+// experto recién subido volvería a fallar. Subiendo antes de cada capa fallan menos o los mismos: lo
+// que falta en la primera pasada del bucle ya está en VRAM en las siguientes.
 //
 // Las capas del bucle se recorren varias veces por token y cada pasada apunta en su propio
 // registro de la caché (`record`, `record1`…); con uno compartido, los fallos de las primeras
@@ -39,7 +40,7 @@ void require(bool ok, const std::string& why) {
     if (!ok) throw std::runtime_error(why);
 }
 
-enum class Mode { NoCache, Sync, Async };
+enum class Mode { NoCache, Sync, Async, Before };
 
 struct Run {
     std::vector<std::vector<uint16_t>> logits;   // los bits FP16 de cada paso
@@ -69,6 +70,7 @@ Run generate(const std::string& path, Mode mode) {
         model.use_expert_cache(slots);
         cache = std::make_unique<ExpertCache>(engine, model.expert_arch(), slots, &loader, model.shape().passes);
         if (mode == Mode::Async) require(cache->set_async_uploads(true), "la copia completa tenía que admitir subidas en segundo plano");
+        if (mode == Mode::Before) require(cache->set_upload_before(true), "la copia completa tenía que admitir subidas antes de calcular");
     }
     const auto put = [&](const std::vector<int32_t>& ids) {
         require(cudaMemcpy(engine.tensors().get("_ink.tokens@")->ptr, ids.data(), ids.size() * 4, cudaMemcpyHostToDevice) ==
@@ -123,6 +125,11 @@ int main(int argc, char** argv) {
         require(async.misses == sync.misses, "en segundo plano fallan " + std::to_string(async.misses) + " en vez de " +
                                                  std::to_string(sync.misses) + ": algún mapa no se puso al día a tiempo");
         std::printf("en segundo plano: los mismos logits y los mismos fallos\n");
+        const Run before = generate(argv[1], Mode::Before);
+        same(sync, before, "antes de cada capa");
+        require(before.misses > 0 && before.misses <= sync.misses, "antes de cada capa fallan " +
+                std::to_string(before.misses) + " y síncronas " + std::to_string(sync.misses));
+        std::printf("antes de cada capa: los mismos logits, %llu fallos\n", static_cast<unsigned long long>(before.misses));
         // Sin caché, solo si el modelo cabe holgado en la tarjeta.
         size_t free_bytes = 0, total_bytes = 0;
         require(cudaMemGetInfo(&free_bytes, &total_bytes) == cudaSuccess, "mirar la VRAM");
