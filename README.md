@@ -9,11 +9,15 @@ Héctor solo genera: no lleva agente, memoria ni herramientas propias. Esa capa
 es del cliente: [Hex-core](https://github.com/andres-agv/Hex-core), la aplicación
 de escritorio, o el agente Python de `hexos-core`, que es anterior.
 
-**Estado a 2026-12-04.** En Windows 11 con una RTX 5070 de 8 GB, la suite pasa
-entera y se han ejecutado a mano el Gemma 4 E4B y el 26B MoE, los dos con texto e
-imagen. En Linux (Ubuntu 26.04, CUDA 13.1, RTX 4070 Ti de 12 GB y RTX 2080 Ti de
-11 GB) la suite pasa entera, también con el Qwen 3.6 35B, y el 26B y el 35B
-cargan en una sola tarjeta o repartidos entre las dos.
+**Estado a 2026-12-10.** Probado en Windows y Linux con tarjetas RTX de las
+series 2000, 3000, 4000 y 5000, en configuraciones de 8, 11, 12 y 16 GB de
+VRAM. En Windows 11 con una RTX 5070 de 8 GB, la suite pasa entera y se han
+ejecutado a mano Gemma 4 E4B y 26B MoE, ambos con texto e imagen. También se ha
+probado en Windows con una RTX 3060 Ti de 8 GB y una RTX 5070 Ti de 16 GB. En
+Linux (Ubuntu 26.04, CUDA 13.1), la suite pasa entera en una RTX 4070 Ti de
+12 GB; también se ha probado una RTX 2080 Ti de 11 GB. El Qwen 3.6 35B y el 26B
+cargan en una sola tarjeta o repartidos entre dos GPU; el reparto se ha probado
+en configuraciones concretas y no implica aceleración por paralelismo tensorial.
 
 ## Empezar
 
@@ -207,7 +211,9 @@ Para repartirlo en Windows van junto al ejecutable `cublas64_13.dll` y
 `cublasLt64_13.dll` (de `bin\x64` del CUDA Toolkit) y el runtime de Visual C++
 (`msvcp140.dll`, `vcruntime140.dll`, `vcruntime140_1.dll`). El equipo de destino
 solo necesita un driver de NVIDIA que admita CUDA 13. Compilado y probado así en
-una RTX 5070; en las series 2000, 3000 y 4000 está sin probar.
+una RTX 5070. El mismo binario portátil, descargado por Hex desde la release,
+funciona también en una RTX 3060 Ti de 8 GB y una RTX 5070 Ti de 16 GB, en
+otros equipos.
 
 `tools/package_engine_windows.py` reúne esos ficheros y escribe el manifiesto que
 Hex usa para descargar el motor. Hex solo ve las releases de GitHub, no los
@@ -442,9 +448,10 @@ rutas mantienen cada operación fusionada.
   máquina local.
 - Cancelar no interrumpe un kernel CUDA a mitad de ejecución ni el interior del
   preprocesado o del codificador visual.
-- Windows: funciona y pasa la suite en un equipo; no está probado en otras
-  series de RTX. En portátiles la gráfica puede cambiar sola de estado de energía
-  y dar velocidades muy distintas con el mismo modelo.
+- Las pruebas cubren tarjetas y capacidades concretas, no todos los modelos de
+  GPU ni todas las combinaciones de sistema, controlador y CUDA. En portátiles la
+  gráfica puede cambiar sola de estado de energía y dar velocidades muy distintas
+  con el mismo modelo.
 
 ## Estructura del repositorio
 
