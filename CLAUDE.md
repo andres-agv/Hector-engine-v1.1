@@ -735,7 +735,7 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
     detecta en la principal, que solo tiene sus capas: las de la otra GPU se daban por densas y se saltaban
     los expertos. El Qwen 3.6 35B en 4070 Ti + 2080 Ti decía basura y MiniCPM5 repartido daba un acceso
     ilegal a memoria. Ahora una capa solo es densa si trae su MLP y no enrutador. `RuntimeMiniCPM5Test`
-    reparte el sintético si hay dos GPUs (con el código viejo da `<s><s><s>…`). Medido tras el arreglo: el
+    reparte el sintético (con el código viejo da `<s><s><s>…`). Medido tras el arreglo: el
     35B en las dos (236 de 256 huecos, reserva de 1,5 GB) a 97-107 tok/s, frente a 71-80 en la 4070 Ti sola
     y 57 en la 2080 Ti sola; MiniCPM5 repartido a la fuerza, 196 tok/s (208 en la 4070 Ti sola).
   - **Detección sobre las dos tarjetas** (2026-12-10, después de `engine-2026.12.10.2`): repartido, el
@@ -750,6 +750,15 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
     binario de `engine-2026.12.10.1` con el corte 16 da `<s><s><s>…`. Qwen4 35B en una GPU: mismo texto. Sigue
     exigiéndose que la principal llegue a la primera capa de atención: la detección ya no lo necesita, pero
     repartir con menos no se ha probado.
+    Verificado en 4070 Ti + 2080 Ti (Linux, 2026-12-10): el Qwen 3.6 repartido da el texto de la 4070 Ti sola,
+    a 110-122 tok/s; el Qwen4, 90 tok/s. En el Qwen4 la capa PLE es la 1 y la primera de atención la 3, así
+    que su capa PLE cae siempre en la principal: el corte en 1 se rechaza («fuera de rango»).
+  - **GPUs de distinta generación redondean distinto**: el Qwen4 en 4070 Ti + 2080 Ti no da el texto de la
+    4070 Ti sola (sus mezcladores van por cuBLAS, que elige otros kernels en Turing; la 2080 Ti sola también
+    da otro), y el reparto no tiene nada que ver: forzado con los dos motores en la misma 4070 Ti, el texto es
+    el de sin repartir. Para comprobar un reparto, fórzalo sobre una sola GPU. `RuntimeMiniCPM5Test` exige el
+    mismo texto así; entre dos GPUs, solo si son de la misma generación (`compute_cap` de nvidia-smi), y si no,
+    solo que no salga roto, para no fallar en equipos mixtos sin haber nada mal.
   - **Tokenizer arreglado** (2026-12-10): su pretokenizador aparta los números en grupos de hasta tres cifras
     antes de la regex de tipo GPT; el conversor lo tomaba por el de Qwen y el motor los partía cifra a cifra.
     El texto decodificado salía igual, pero el modelo leía mal los números (en HumanEval, «fib(8) → 2» donde

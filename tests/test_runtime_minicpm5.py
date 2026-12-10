@@ -12,13 +12,17 @@ Que las cuentas coincidan con transformers lo mira qwen35_dump contra tools/mini
 - Reenviar la conversación entera reaprovecha lo que ya está en la caché.
 - Con la caché de expertos forzada (HELIOS_EXPERTOS_CACHE, menos huecos que expertos; la capa 0 es
   densa y no tiene), el mismo texto que con todos en VRAM.
-- Repartido (HELIOS_REPARTO_FORZADO=2), el mismo texto que sin repartir: entre dos GPUs si las hay y, si
-  no, con los dos motores en la misma. Cada motor solo tiene sus capas: el motor tomaba las de la otra
-  tarjeta por densas y se saltaba sus expertos (2026-12-10). Como también pasa en una sola GPU, la prueba
-  lo coge en cualquier equipo.
+- Repartido (HELIOS_REPARTO_FORZADO=2) con los dos motores en la misma GPU, el mismo texto que sin
+  repartir. Cada motor solo tiene sus capas: el motor tomaba las de la otra tarjeta por densas y se
+  saltaba sus expertos (2026-12-10). Como también pasa en una sola GPU, la prueba lo coge en cualquier
+  equipo.
+- Con dos GPUs, además repartido entre ellas. Si son de la misma generación, el mismo texto; si no, solo
+  que no salga roto (el fallo daba `<s><s><s>…`): dos tarjetas de distinta generación redondean distinto
+  y a temperatura 0 algún token puede cambiar sin que haya nada mal (el Qwen4 en 4070 Ti + 2080 Ti).
 """
 import json
 import os
+import re
 import subprocess
 import sys
 
@@ -83,6 +87,33 @@ def visible_gpus():
         return 1
 
 
+def compute_capabilities():
+    """Las generaciones de las GPUs visibles, o None si no se sabe cuáles son (nvidia-smi no sigue
+    CUDA_VISIBLE_DEVICES y numera distinto que CUDA)."""
+    try:
+        out = subprocess.run(["nvidia-smi", "--query-gpu=compute_cap", "--format=csv,noheader"],
+                             capture_output=True, text=True, timeout=30).stdout.split()
+    except Exception:
+        return None
+    if not out:
+        return None
+    # Si se ven todas, son esas; si CUDA_VISIBLE_DEVICES deja menos, solo vale si todas son iguales.
+    if len(out) == visible_gpus() or len(set(out)) == 1:
+        return set(out)
+    return None
+
+
+def first_visible_gpu():
+    listed = os.environ.get("CUDA_VISIBLE_DEVICES")
+    return listed.split(",")[0].strip() if listed and listed.strip() else "0"
+
+
+def broken(text):
+    """Lo que dejaba el fallo del reparto: un mismo token repetido (`<s><s><s>…`) o nada."""
+    pieces = re.findall(r"<[^>]+>|\S", text)
+    return len(set(pieces)) <= 1
+
+
 def main():
     exe, model = sys.argv[1], sys.argv[2]
     turn_open, turn_close = "<|im_start|>", "<|im_end|>"
@@ -129,14 +160,31 @@ def main():
     finally:
         rt.close()
 
-    split = "y repartido en dos GPUs" if visible_gpus() >= 2 else "y repartido en una GPU (dos motores en ella)"
-    rt = Runtime(exe, model, dict(os.environ, HELIOS_REPARTO_FORZADO="2"))
+    # Los dos motores en la misma GPU: mismas cuentas que sin repartir, mismo texto en cualquier equipo.
+    one = dict(os.environ, HELIOS_REPARTO_FORZADO="2", CUDA_VISIBLE_DEVICES=first_visible_gpu())
+    rt = Runtime(exe, model, one)
     try:
-        both = rt.turn("d", follow, True)
-        check(both["visible_text"] == reference["visible_text"],
-              f"repartido otro texto: {both['visible_text']!r} / {reference['visible_text']!r}")
+        same = rt.turn("d", follow, True)
+        check(same["visible_text"] == reference["visible_text"],
+              f"repartido en una GPU otro texto: {same['visible_text']!r} / {reference['visible_text']!r}")
     finally:
         rt.close()
+    split = "y repartido en una GPU (dos motores en ella)"
+    if visible_gpus() >= 2:
+        rt = Runtime(exe, model, dict(os.environ, HELIOS_REPARTO_FORZADO="2"))
+        try:
+            both = rt.turn("e", follow, True)
+            check(both["usage"]["prefill_tokens"] == reference["usage"]["prefill_tokens"], "repartido: otro prefill")
+            check(not broken(both["visible_text"]), f"repartido en dos GPUs sale roto: {both['visible_text']!r}")
+            caps = compute_capabilities()
+            if caps is not None and len(caps) == 1:
+                check(both["visible_text"] == reference["visible_text"],
+                      f"repartido en dos GPUs iguales otro texto: {both['visible_text']!r} / {reference['visible_text']!r}")
+                split += " y en dos GPUs iguales"
+            else:
+                split += " y en dos GPUs de distinta generación (sin exigir el mismo texto)"
+        finally:
+            rt.close()
     print(f"PASS runtime MiniCPM5: marcas, <s>, formato del motor, reaprovechar, caché de expertos {split}")
     return 0
 
