@@ -193,29 +193,6 @@ __global__ void moe_widen_kernel(const half* __restrict__ input, float* __restri
     if (i < count) output[i] = __half2float(input[i]);
 }
 
-// Qwen3.5 MoE: dense trae la salida del experto compartido y sale con
-// expertos + sigmoide(puerta · x) · compartido. Un bloque por token.
-__global__ void moe_add_gated_shared_kernel(
-    const half* __restrict__ input, const half* __restrict__ gate, const half* __restrict__ experts,
-    half* __restrict__ dense, int H
-) {
-    extern __shared__ float partial[];
-    const half* x = input + size_t(blockIdx.x) * H;
-    const half* e = experts + size_t(blockIdx.x) * H;
-    half* d = dense + size_t(blockIdx.x) * H;
-    float sum = 0.0f;
-    for (int c = threadIdx.x; c < H; c += blockDim.x) sum += __half2float(x[c]) * __half2float(gate[c]);
-    partial[threadIdx.x] = sum;
-    __syncthreads();
-    for (int s = blockDim.x / 2; s > 0; s >>= 1) {
-        if (threadIdx.x < s) partial[threadIdx.x] += partial[threadIdx.x + s];
-        __syncthreads();
-    }
-    const float open = 1.0f / (1.0f + expf(-partial[0]));
-    for (int c = threadIdx.x; c < H; c += blockDim.x) {
-        d[c] = __float2half(__half2float(e[c]) + open * __half2float(d[c]));
-    }
-}
 
 __global__ void moe_scatter_add_kernel(
     const half* __restrict__ rows, const int32_t* __restrict__ tokens,
@@ -469,7 +446,8 @@ void launch_moe_route(const float* logits, const half* expert_scale, int32_t* in
     if (L <= 0 || E <= 0 || K <= 0 || K > E || K > MOE_MAX_TOP_K) {
         throw std::invalid_argument("MoE route: dimensiones inválidas");
     }
-    moe_route_kernel<<<L, 1, 0, stream>>>(logits, expert_scale, indices, weights, L, E, K);
+    if (E <= 256) launch_moe_route_softmax(logits, expert_scale, indices, weights, L, E, K, stream);
+    else moe_route_kernel<<<L, 1, 0, stream>>>(logits, expert_scale, indices, weights, L, E, K);
 }
 
 void launch_moe_experts_decode(const half* input, const int32_t* indices, const float* weights,
@@ -565,13 +543,6 @@ void launch_moe_gate_up_mul(const half* gate_up, half* output, int M, int I, int
 void launch_moe_widen(const half* input, float* output, size_t count, cudaStream_t stream) {
     if (count == 0) return;
     moe_widen_kernel<<<blocks_for(count), MOE_BLOCK, 0, stream>>>(input, output, count);
-}
-
-void launch_moe_add_gated_shared(const half* input, const half* gate, const half* experts, half* dense,
-                                 int L, int H, cudaStream_t stream) {
-    if (L <= 0 || H <= 0) throw std::invalid_argument("MoE experto compartido: dimensiones inválidas");
-    const int threads = 128;
-    moe_add_gated_shared_kernel<<<L, threads, threads * sizeof(float), stream>>>(input, gate, experts, dense, H);
 }
 
 void launch_pad_columns_fp16(const half* input, half* output, int M, int logical, int physical,

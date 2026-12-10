@@ -217,6 +217,7 @@ set(KERNEL_SOURCES
     kernels/moe.cu
     kernels/moe_fp4.cu
     kernels/moe_route.cu
+    kernels/moe_shared.cu
     kernels/delta_net.cu
     kernels/hyper_conn.cu
     kernels/flux2.cu

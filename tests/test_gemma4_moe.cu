@@ -243,6 +243,74 @@ std::vector<uint8_t> random_hq44(std::mt19937& rng, size_t blocks) {
     return bytes;
 }
 
+// El enrutador softmax con los 256 expertos y top-8 del Qwen (un warp por token) contra la CPU: los
+// mismos ids, en el mismo orden, y los mismos pesos salvo el redondeo de la suma. Con empates sembrados.
+void test_route_256_matches_the_cpu() {
+    constexpr int L = 5, E = 256, K = 8;
+    std::mt19937 rng(5);
+    std::vector<float> logits(size_t(L) * E), scale(E);
+    for (float& v : logits) v = float(int(rng() % 4001) - 2000) * 1.0e-3f;
+    for (float& v : scale) v = 0.5f + float(rng() % 100) * 0.01f;
+    for (int t = 0; t < L; ++t) logits[size_t(t) * E + 200] = logits[size_t(t) * E + 17] = 3.0f;   // empate
+    float* dlogits = upload(logits);
+    half* dscale = upload(halves(scale));
+    int32_t* dindices = device_array<int32_t>(size_t(L) * K);
+    float* dweights = device_array<float>(size_t(L) * K);
+    launch_moe_route(dlogits, dscale, dindices, dweights, L, E, K, nullptr);
+    const auto ids = download(dindices, size_t(L) * K);
+    const auto got = download(dweights, size_t(L) * K);
+    const auto scales = floats(halves(scale));
+    for (int t = 0; t < L; ++t) {
+        const float* row = logits.data() + size_t(t) * E;
+        const float top = *std::max_element(row, row + E);
+        std::vector<std::pair<float, int>> p(E);
+        double sum = 0.0;
+        for (int e = 0; e < E; ++e) { p[e] = {std::exp(row[e] - top), e}; sum += p[e].first; }
+        std::stable_sort(p.begin(), p.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+        double kept = 0.0;
+        for (int k = 0; k < K; ++k) kept += p[k].first / sum;
+        for (int k = 0; k < K; ++k) {
+            require(ids[size_t(t) * K + k] == p[k].second, "id del puesto " + std::to_string(k));
+            const double want = p[k].first / sum / kept * scales[p[k].second];
+            require(std::abs(got[size_t(t) * K + k] - want) < 1e-5 * std::max(1.0, std::abs(want)), "peso del puesto " + std::to_string(k));
+        }
+    }
+    std::cout << "  enrutador de 256 expertos y top-8: igual que la CPU" << std::endl;
+}
+
+// El experto compartido de Qwen con su puerta: dense = expertos + σ(puerta · x) · dense, contra la CPU,
+// con el ancho del Qwen4 (2048, camino vectorizado) y uno impar (de uno en uno).
+void test_gated_shared_matches_the_cpu() {
+    for (const int H : {2048, 1001}) {
+        constexpr int L = 3;
+        std::mt19937 rng(H);
+        std::uniform_real_distribution<float> dist(-1.0f, 1.0f);
+        std::vector<float> x(size_t(L) * H), gate(H), experts(size_t(L) * H), dense(size_t(L) * H);
+        for (float& v : x) v = dist(rng);
+        for (float& v : gate) v = dist(rng) * 0.05f;
+        for (float& v : experts) v = dist(rng);
+        for (float& v : dense) v = dist(rng);
+        half* dx = upload(halves(x));
+        half* dg = upload(halves(gate));
+        half* de = upload(halves(experts));
+        half* dd = upload(halves(dense));
+        launch_moe_add_gated_shared(dx, dg, de, dd, L, H, nullptr);
+        const auto got = floats(download(dd, size_t(L) * H));
+        const auto hx = floats(halves(x)), hg = floats(halves(gate)), he = floats(halves(experts)), hd = floats(halves(dense));
+        for (int t = 0; t < L; ++t) {
+            double dot = 0.0;
+            for (int c = 0; c < H; ++c) dot += double(hx[size_t(t) * H + c]) * hg[c];
+            const double open = 1.0 / (1.0 + std::exp(-dot));
+            for (int c = 0; c < H; ++c) {
+                const double want = he[size_t(t) * H + c] + open * hd[size_t(t) * H + c];
+                require(std::abs(got[size_t(t) * H + c] - want) < 2e-3 + 2e-3 * std::abs(want),
+                        "compartido con puerta, H = " + std::to_string(H));
+            }
+        }
+    }
+    std::cout << "  experto compartido con puerta: igual que la CPU" << std::endl;
+}
+
 void test_nan_logits_keep_valid_ids() {
     constexpr int E = 16, K = 4;
     const std::vector<float> nans(E, std::nanf(""));
@@ -439,6 +507,8 @@ int main(int argc, char** argv) {
     test_reference(argv[1]);
     test_graph_replay_follows_the_router(argv[1]);
     test_nan_logits_keep_valid_ids();
+    test_route_256_matches_the_cpu();
+    test_gated_shared_matches_the_cpu();
     test_hq44_decode_follows_the_indices<176, 256>();
     test_hq44_decode_follows_the_indices<512, 512>();
     test_hq52_down_next_to_hq44();

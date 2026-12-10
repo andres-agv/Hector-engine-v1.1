@@ -367,6 +367,14 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
     20 tok/s, hasta que están en la caché de disco;
   - 4070 Ti + 2080 Ti: 209 de 256 huecos, 4,8 GB anclados, 65-81 tok/s, el mismo texto que en una;
   - visión, repartido en las dos: lee bien una pizarra con tres productos y sus precios.
+  Decode perfilado (nsys, las dos GPUs, unos 12 ms por token): el enrutador softmax lo hacía un solo hilo
+  (25,8 µs por capa, 1 ms por token) y la suma del experto compartido leía de uno en uno (8,9 µs por
+  capa). Ahora un warp por token (`launch_moe_route_softmax`, `kernels/moe_route.cu`, hasta 256 expertos)
+  y vectorizada (`kernels/moe_shared.cu`): de 81 a 90 tok/s en las dos GPUs; el Qwen 3.6 35B en la 4070 Ti
+  sola, de 71-80 a 75-85. Comunes al Gemma 26B (enrutador). Pruebas en `Gemma4MoeTest`. Lo que queda: los
+  81 mezcladores de las hyper-connections (~2,7 ms por token) leen 650 MB de pesos FP16 por token
+  (`down` y `up` de 256×8192); cuBLAS ya va al 67-72 %, así que lo grande sería guardarlos en HQ8 (pide
+  reconvertir). La tabla de n-gramas cuesta ~0,55 ms por token, igual leyéndola la GPU o la CPU.
   Las proyecciones de los mezcladores van sin fusionar (siete operaciones por
   mezclador); fusionarlas es trabajo de velocidad pendiente, no de corrección.
 - **Los formatos se llaman sin K** (2026-12-06): `hq44`, `hq52`, `hq8`, `hq31`…, en el motor,

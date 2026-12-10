@@ -19,6 +19,9 @@ void launch_moe_logits(const float* input, const half* weights, float* logits, i
                        cudaStream_t stream);
 void launch_moe_route(const float* logits, const half* expert_scale, int32_t* indices, float* weights,
                       int L, int E, int K, cudaStream_t stream);
+// El enrutador de Gemma 4 y Qwen con un warp por fila (hasta 256 expertos); launch_moe_route lo usa.
+void launch_moe_route_softmax(const float* logits, const half* expert_scale, int32_t* indices, float* weights,
+                              int rows, int experts, int top_k, cudaStream_t stream);
 // Inkling 2 y MiniCPM5: σ(logit) + sesgo (FP32, uno por experto) elige los top_k; los pesos son las σ
 // elegidas, normalizadas y por `scale`. indices y weights son [filas, top_k]. Hasta 256 expertos.
 void launch_moe_route_sigmoid(const float* logits, const float* bias, int32_t* indices, float* weights, int rows,
