@@ -770,8 +770,8 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
   - **Expertos en 3 bits** (2026-12-12, para que quepa entero en 8 GB): el MoE lee `hq31_g16`
     (`launch_gemv_hq31_g16_indexed` en `kernels/matmul_hq31.cu`; en el prefill, el GEMV de siempre o
     descomprimir + cuBLAS; caso nuevo en `HQ31G16Test`) y el conversor lo acepta en `experts`. Receta: la de
-    la candidata con `experts=hq31_g16` e importancia, 7,35 GB (`~/Documentos/hnf/minicpm5-15b-a2.5b-hq31e.v10.hnf`,
-    sin publicar). Con el texto forzado pierde 6 puntos frente a la de HQ44 (85,2/83,1 % el mismo token, KL
+    la candidata con `experts=hq31_g16` e importancia, 7,35 GB, publicada el 2026-12-12 en `hex-community/minicpm5-15b-a2.5b`
+    como `minicpm5-15b-a2.5b-hq31e.v10.hnf` (la ficha avisa de que pide el motor desde `b7b8ffa`, aún sin release). Con el texto forzado pierde 6 puntos frente a la de HQ44 (85,2/83,1 % el mismo token, KL
     0,119/0,149; McNemar p < 1e-4), pero HumanEval da 93,9 % sin razonar y 95,7 % razonando (la de HQ44, 92,7 y
     96,3 % con el mismo arnés) y el banco de herramientas, 16 de 19 las dos. En la 2080 Ti, 187-190 tok/s con todo en VRAM, igual
     que la de HQ44: el decode no está atado al ancho de banda (los expertos leen ~120-150 GB/s de 616), y el
