@@ -384,9 +384,17 @@ bool InferenceSession::run_turn(const std::vector<ChatMessage>& messages,
         // Cierra el razonamiento por presupuesto: la marca de cierre y, en los modelos que la
         // tienen, la cabecera de la respuesta (Inkling 2: sin ella vuelve a abrir el razonamiento).
         // En esos, si el token que tocaba era la propia apertura, entra antes: razonamiento vacío.
+        // Antes del cierre, una frase que le dice al modelo que se acabó el tiempo de
+        // pensar: con el cierre a secas, MiniCPM5 seguía razonando fuera del
+        // razonamiento, a media frase y en inglés, y eso salía como respuesta
+        // (2026-12-12). Es lo que recomienda Qwen para el presupuesto de razonamiento.
+        static const std::string kWrapUp =
+            "\n\nI have reached my thinking limit, so I will act now with what I have.\n";
+        const std::vector<int32_t> wrap_up = s.tokenizer->encode(kWrapUp, false, false);
         const auto cut_thinking = [&](int32_t sampled) {
             const std::vector<int32_t>& tail = s.M.think_cut_tail;
             if (!tail.empty() && s.think_open && sampled == *s.think_open) (void)s.forward_one(sampled, stream);
+            for (int32_t t : wrap_up) (void)s.forward_one(t, stream);
             int32_t out = s.forward_one(*s.think_close, stream);
             for (int32_t t : tail) out = s.forward_one(t, stream);
             return out;
@@ -425,7 +433,7 @@ bool InferenceSession::run_turn(const std::vector<ChatMessage>& messages,
                     // Presupuesto agotado: el token muestreado se descarta y en su lugar
                     // entra «</think>», en el KV y en el texto. Si el adaptador pidió
                     // greedy a partir del cierre, vale igual cuando lo cierra el motor.
-                    pending += s.tokenizer->decode({*s.think_close});
+                    pending += kWrapUp + s.tokenizer->decode({*s.think_close});
                     if (std::find(greedy_after.begin(), greedy_after.end(), *s.think_close) != greedy_after.end())
                         s.sample_config = s.build_sampling(0.0f);
                     next = cut_thinking(next);
