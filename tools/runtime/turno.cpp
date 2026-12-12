@@ -205,7 +205,7 @@ void atender_turno(const Peticion& p, const std::string& sid, InferenceSession& 
          std::to_string(st.decode_ms > 0
              ? st.generated_tokens * 1000.0 / st.decode_ms : 0.0) +
          "}," + state_json(st.cache_position_before, st.cache_position,
-                           session_capacity) + "}");
+                           session_capacity) + "," + vram_json() + "}");
 
     // AHORA sí está pausada: run_turn ha vuelto y su terminal ya salió.
     // El orden que ve quien lee la traza es el orden de lo que pasó:

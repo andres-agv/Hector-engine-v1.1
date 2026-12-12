@@ -107,6 +107,8 @@ int main(int argc, char** argv) {
         ",\"model_limit\":" + std::to_string(plan.model_limit) +
         ",\"cap\":" + std::to_string(plan.cap) + "}";
 
+    // Con todo cargado: lo que crezca desde aquí la memoria compartida es VRAM perdida.
+    marcar_vram_base();
     emit("{\"type\":\"ready\",\"protocol\":2,\"model\":{\"kind\":\"text\",\"architecture\":\"" +
          json_escape(info.architecture) + "\",\"max_seq_len\":" +
          std::to_string(info.max_seq_len) +

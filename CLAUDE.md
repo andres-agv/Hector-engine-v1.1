@@ -805,6 +805,16 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
   búfer de descompresión del prefill (`dequant_scratch`) se pide en el primer prefill, no al cargar: si
   otro programa llena la VRAM entre la carga y el primer turno, ese turno da error (sin caerse). Sin
   reproducir: otro programa ocupando VRAM que CUDA no vea (en ese portátil la tarjeta está vacía).
+- **La VRAM se mira en cada turno** (2026-12-12): `completed` lleva `vram` (`free_mib`, `others_mib`,
+  `spilled_mib`; `tools/runtime/salida.cpp`), para el caso de quien abre un juego con el modelo ya cargado:
+  el motor no puede impedirlo, pero el cliente puede enterarse. `spilled_mib` es lo que crece la memoria
+  compartida del proceso desde `ready`. Medido en el portátil de 8 GB (Windows) con el MiniCPM5 cargado y
+  otro proceso que pide 3 GB con `cudaMalloc`: libre pasa de 1.093 a 0 MiB, los demás de 4 a 1.845 y lo
+  desalojado de 2 a 66, y al cerrarlo todo vuelve; el decode siguió a 110-117 tok/s porque WDDM desalojó
+  al otro proceso, que estaba parado. Con un juego dibujando no se ha medido. Un segundo `helios_runtime`
+  no sirve para probarlo: se niega a cargar él solo. Pendiente: pedir el búfer de descompresión del
+  prefill al cargar (hay que saber qué matrices se descomprimen; un tamaño mal calculado desperdicia
+  cientos de MiB en una tarjeta de 8 GB).
 
 ## Limpieza pendiente, por orden
 

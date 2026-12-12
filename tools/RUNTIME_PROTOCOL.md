@@ -182,6 +182,14 @@ texto listo para mostrar por el mero nombre del evento.
 - `timings`: `prefill_ms`, `queue_ms`, `first_token_ms`, `decode_ms`, `tokens_per_second`.
   `first_token_ms=-1` si no hubo fragmento; incluye espera desde la llamada.
 - `model_state`: `cache_position_before`, `cache_position`, `max_seq_len`.
+- `vram`: la tarjeta al acabar el turno, en MiB, para saber si otro programa le ha quitado
+  sitio al modelo después de cargarlo. `free_mib`, lo que no usa nadie; `others_mib`, lo que
+  ocupan otros procesos (0 en Linux o si no se sabe); `spilled_mib`, lo que la memoria
+  compartida de este proceso ha crecido desde `ready`. En Windows un `spilled_mib` de cientos
+  de MiB quiere decir que WDDM ha pasado parte del modelo a la RAM y que va mucho más lento
+  de lo normal sin dar error: se arregla cerrando el otro programa o recargando el modelo,
+  que se planifica otra vez con la VRAM que quede. En Linux es siempre 0: allí la VRAM que
+  falta da un error. Un runtime anterior al 2026-12-12 no lo manda.
 
 Un error posterior a texto incluye también el parcial y métricas. Errores de
 lector, como `not_active`, pueden usar estado cero porque no inspeccionan el KV.

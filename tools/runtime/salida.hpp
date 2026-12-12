@@ -48,6 +48,13 @@ std::string marcas_chat(const Info& info) {
 }
 
 std::string state_json(uint32_t before, uint32_t now, uint32_t max_seq);
+// La VRAM al acabar un turno, para que el cliente sepa si otro programa le ha quitado
+// sitio al modelo después de cargarlo: `"vram":{"free_mib":…,"others_mib":…,"spilled_mib":…}`.
+// `spilled_mib` es lo que la memoria compartida del proceso ha crecido desde
+// `marcar_vram_base` (en Windows, lo que WDDM ha pasado a la RAM: el modelo va lento);
+// en Linux, 0. Se llama a `marcar_vram_base` con el modelo ya cargado.
+void marcar_vram_base();
+std::string vram_json();
 void emit_result(const std::string& rid, bool ok, uint32_t before,
                  uint32_t now, uint32_t max_seq);
 void emit_error(const std::string& rid, const std::string& code,

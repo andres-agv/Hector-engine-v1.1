@@ -1,6 +1,9 @@
 #include "salida.hpp"
 
+#include <atomic>
 #include <cstdio>
+
+#include "vram_budget.hpp"
 
 namespace helios::runtime {
 
@@ -58,6 +61,20 @@ std::string state_json(uint32_t before, uint32_t now, uint32_t max_seq) {
     return "\"model_state\":{\"cache_position_before\":" + std::to_string(before) +
            ",\"cache_position\":" + std::to_string(now) +
            ",\"max_seq_len\":" + std::to_string(max_seq) + "}";
+}
+
+namespace {
+std::atomic<uint64_t> g_vram_base{0};
+}
+
+void marcar_vram_base() { g_vram_base = process_shared_gpu_bytes(); }
+
+std::string vram_json() {
+    const auto mib = [](uint64_t b) { return std::to_string(b >> 20); };
+    const uint64_t shared = process_shared_gpu_bytes(), base = g_vram_base.load();
+    return "\"vram\":{\"free_mib\":" + mib(free_vram_bytes()) +
+           ",\"others_mib\":" + mib(vram_used_by_other_processes()) +
+           ",\"spilled_mib\":" + mib(shared > base ? shared - base : 0) + "}";
 }
 
 void emit_result(const std::string& rid, bool ok, uint32_t before,

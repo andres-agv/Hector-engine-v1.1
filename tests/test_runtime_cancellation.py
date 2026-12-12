@@ -150,6 +150,9 @@ def main():
         check(kinds.index("prefill") < kinds.index("text_delta") < kinds.index("completed"), "event order")
         check(first["timings"]["first_token_ms"] >= 0, "missing first token timing")
         check("queue_ms" in first["timings"], "missing queue timing")
+        # The card after the turn, so a client can tell when another program took VRAM.
+        check(all(isinstance(first.get("vram", {}).get(key), int) and first["vram"][key] >= 0
+                  for key in ("free_mib", "others_mib", "spilled_mib")), "vram missing from completed")
         check(first["model_state"]["cache_position"] ==
               first["usage"]["prefill_tokens"] + first["usage"]["generated_tokens"],
               "runtime ignored close_turn=false")
