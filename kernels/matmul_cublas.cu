@@ -398,7 +398,13 @@ void launch_matmul_fp16_cublas_scaled(
     // comentario de ahi y el commit ece66b2.
     float beta = 0.0f;
 
-    cublasGemmEx(g_cublas.current().handle,
+    // Sin esto cuBLAS puede partir K (split-K) y juntar los trozos en el tipo de la salida, FP16, antes
+    // de aplicar alpha. Con los expertos NVFP4 descomprimidos sin su factor (pesos hasta 6·448 y alpha
+    // ~1e-4) esos parciales pasan de 65.504 y la salida sale infinita: lo hacía en Turing (2080 Ti, el
+    // `down` de un experto del Inkling 2 con 47 tokens), no en Ada, por cómo elige cada una el reparto.
+    const auto handle = g_cublas.current().handle;
+    cublasSetMathMode(handle, cublasMath_t(CUBLAS_DEFAULT_MATH | CUBLAS_MATH_DISALLOW_REDUCED_PRECISION_REDUCTION));
+    cublasGemmEx(handle,
         CUBLAS_OP_T, CUBLAS_OP_N,
         N, M, K,
         &alpha,
@@ -409,6 +415,7 @@ void launch_matmul_fp16_cublas_scaled(
         CUBLAS_COMPUTE_32F,
         CUBLAS_GEMM_DEFAULT
     );
+    cublasSetMathMode(handle, CUBLAS_DEFAULT_MATH);
 }
 
 } // namespace kernels

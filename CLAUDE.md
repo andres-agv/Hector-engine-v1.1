@@ -677,6 +677,22 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
       15,4 → 22,6 con 32, texto idéntico. No llega a la reserva: el portátil (anclable 15 GB, la copia
       completa no cabe) sigue en la reserva con intercambio previo, a ~14,7 simulado. `HELIOS_INKLING_SUBIDAS=fondo`
       vuelve a las de segundo plano; `Inkling2CacheTest` compara los logits de los cuatro caminos.
+    - **Prefill roto en Turing hasta el 2026-12-13**: con más de ~16 tokens por experto, el `down` NVFP4 va
+      por descomprimir + `launch_matmul_fp16_cublas_scaled` (pesos sin su factor, hasta 6·448, y el factor
+      ~1e-4 como alpha). En la 2080 Ti cuBLAS partía K y juntaba los trozos en FP16 antes de aplicar alpha:
+      salía infinito, el enrutador sigmoide recibía NaN y daba «MoE expertos: índice fuera de rango». Con
+      cualquier prompt largo, siempre (el de 64 tokens del banco, uno de 1.600 por `helios_runtime`); en la
+      4070 Ti cuBLAS no elegía ese reparto. Ahora esa función pide la reducción en FP32
+      (`CUBLAS_MATH_DISALLOW_REDUCED_PRECISION_REDUCTION`); `MoeFp4Test` lo vigila (falla con el código
+      viejo en Turing). La usan también el prefill de los expertos HQ44/HQ52 y las matrices FP16: el
+      MiniCPM5 tarda un 1,4 % más en el prefill (1.783 tokens, 843 frente a 831 ms), mismo texto. Lo vio Hex
+      en remoto (motor de Linux prestado) con un prompt de 10 tokens según su registro, que por ese camino no
+      pasa: esa cifra no cuadra y no se ha reproducido.
+    - Velocidad en la 2080 Ti (2026-12-13, decode de ~250 con 8k de contexto, 49 de 128 huecos): 22-25 tok/s.
+      Perfil (`nsys`): ~19 ms por token subiendo expertos (39 por token, PCIe 3.0 a 12-13 GB/s), ~8 ms en el GEMV
+      NVFP4 (al ~25 % del ancho de banda en Turing), ~5 ms en lo denso HQ8 y ~8 ms en el resto. Con 30k de
+      contexto (lo que le daba Hex) el KV ocupa 5,6 GB, quedan 10 huecos para los 12 expertos que pide una capa
+      por token (tres pasadas de cuatro) y baja a 4-7 tok/s.
     - Falta: dos GPUs, decode en CUDA Graph, caché local en anillo y atención flash.
 
   Plan en `informes/PLAN_INKLING2_MINI_2026-12-09.md` (no se publica).

@@ -235,6 +235,42 @@ void check_moe(MoeWeights format, const char* name) {
 
 }  // namespace
 
+// El prefill de un experto NVFP4: pesos descomprimidos sin su factor (hasta 6·448) y el factor como alpha
+// del GEMM. Con el `down` del Inkling 2 (47 tokens, 1152 → 2304) cuBLAS partía K en Turing y juntaba
+// los trozos en FP16 antes de aplicar alpha: salía infinito («MoE expertos: índice fuera de rango» en la
+// capa siguiente). La suma tiene que hacerse en FP32 (launch_matmul_fp16_cublas_scaled).
+void check_scaled_gemm() {
+    constexpr int M = 47, K = 1152, N = 2304;
+    constexpr float alpha = 1.4e-4f;
+    std::mt19937 rng(7);
+    std::uniform_real_distribution<float> weight(-2688.0f, 2688.0f), input(0.0f, 30.0f);
+    std::vector<half> w(size_t(N) * K), x(size_t(M) * K);
+    for (auto& v : w) v = __float2half(weight(rng));
+    for (auto& v : x) v = __float2half(input(rng));
+    // Las filas de pesos con el mismo signo: sumas de ~1e8 antes de alpha, como las de verdad.
+    for (int n = 0; n < N; n += 7)
+        for (int k = 0; k < K; ++k) w[size_t(n) * K + k] = __float2half(fabsf(__half2float(w[size_t(n) * K + k])));
+    std::vector<double> expect(size_t(M) * N);
+    for (int m = 0; m < M; ++m)
+        for (int n = 0; n < N; ++n) {
+            double acc = 0;
+            for (int k = 0; k < K; ++k)
+                acc += double(__half2float(x[size_t(m) * K + k])) * double(__half2float(w[size_t(n) * K + k]));
+            expect[size_t(m) * N + n] = acc * alpha;
+        }
+    half* d_w = upload(w);
+    half* d_x = upload(x);
+    half* d_out = nullptr;
+    require(cudaMalloc(&d_out, size_t(M) * N * 2) == cudaSuccess, "cudaMalloc");
+    launch_matmul_fp16_cublas_scaled(d_x, d_w, d_out, M, K, N, alpha, nullptr);
+    const std::vector<float> got = to_float(d_out, size_t(M) * N);
+    for (float v : got) require(std::isfinite(v), "GEMM escalado: salida no finita (la suma no se hizo en FP32)");
+    const double e = rel(got, expect);
+    require(e < 2e-3, "GEMM escalado: error " + std::to_string(e));
+    std::printf("GEMM escalado con pesos sin factor (%dx%dx%d): error %.2e\n", M, K, N, e);
+    for (void* p : std::initializer_list<void*>{d_w, d_x, d_out}) cudaFree(p);
+}
+
 int main() {
     try {
         for (int cols : {288, 384}) {
@@ -243,6 +279,7 @@ int main() {
         }
         check_moe(MoeWeights::NVFP4, "NVFP4");
         check_moe(MoeWeights::MXFP8, "MXFP8");
+        check_scaled_gemm();
         std::printf("MoeFp4Test: bien\n");
         return 0;
     } catch (const std::exception& e) {
