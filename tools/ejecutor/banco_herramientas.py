@@ -166,8 +166,11 @@ def tojson(x, ensure_ascii=False, indent=None, separators=None, sort_keys=False)
 
 def numeros_inventados(respuesta, resultados):
     """Números de tres cifras o más que no salen de ningún resultado (ni del sistema: la fecha). El 100 no
-    cuenta (`100 %`). No ve nombres inventados ni horas: para eso, mirar las trazas."""
+    cuenta (`100 %`), ni un decimal de los resultados redondeado o truncado (8353.7 → 8354 o 8353). No ve
+    nombres inventados ni horas: para eso, mirar las trazas."""
     vistos = ' '.join(resultados)
+    for x in re.findall(r'\d+\.\d+', vistos):
+        vistos += f' {round(float(x))} {int(float(x))}'
     return sorted({n for n in re.findall(r'(?<![\d.,])\d{3,}(?![\d])', respuesta) if n not in vistos and n != '100'})
 
 
