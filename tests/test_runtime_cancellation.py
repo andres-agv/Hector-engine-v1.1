@@ -160,6 +160,21 @@ def main():
         check(usage["prefill_reused"] > 0 and 1 <= usage["prefill_tokens"] <= 8 and
               usage["prefill_tokens"] + usage["prefill_reused"] == first["usage"]["prefill_tokens"],
               "runtime did not honor preformatted/reuse_prefix")
+        # Sampling per turn: with one candidate a hot temperature picks what greedy
+        # picks, and a top_k over the cap is clamped instead of breaking the turn.
+        def sampled(rid, **options):
+            send({"type": "turn", "request_id": rid, "messages": [{"role": "user", "content": prompt(short)}],
+                  "generation": dict(gen, temperature=0.8, **options)})
+            return until("completed", rid)[0]
+        check(sampled("top-k-one", top_k=1)["visible_text"] == first["visible_text"],
+              "top_k=1 did not pick the most likely tokens")
+        check(sampled("top-p-tiny", top_p=0.000001)["visible_text"] == first["visible_text"],
+              "a tiny top_p did not pick the most likely tokens")
+        check(sampled("top-k-over", top_k=500, top_p=0.95, repetition_penalty=1.05)["visible_text"],
+              "a top_k over the cap gave no text")
+        turn("after-sampling", short)
+        check(until("completed", "after-sampling")[0]["visible_text"] == first["visible_text"],
+              "sampling options leaked into the next turn")
         gen["stop_tokens"] = ["<|not_a_real_stop_token_for_this_test|>"]
         turn("invalid-stop", short)
         invalid, _ = until("error", "invalid-stop")

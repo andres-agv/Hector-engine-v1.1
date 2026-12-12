@@ -23,9 +23,19 @@ namespace helios {
 // SAMPLING CONFIG - Parámetros flexibles
 // ============================================================================
 
+// Lo más que vale top_k. El muestreo trabaja sobre una lista de candidatos de este
+// tamaño (kernels/sampling.cu): un valor mayor se recorta aquí, y 0 o menos es
+// kDefaultTopK. Por encima de 64 el top-k caía en un kernel de un solo hilo (13 ms
+// por token en vez de 1) y el que elige el token escribía fuera de su tabla.
+constexpr int kMaxTopK = 64;
+constexpr int kDefaultTopK = 50;
+inline int effective_top_k(int top_k) {
+    return top_k <= 0 ? kDefaultTopK : (top_k > kMaxTopK ? kMaxTopK : top_k);
+}
+
 struct SamplingConfig {
     float temperature = 1.0f;   // 1.0 = no change, <1 = sharper, >1 = flatter
-    int top_k = 0;              // 0 = disabled
+    int top_k = 0;              // 0 = kDefaultTopK; más de kMaxTopK se recorta
     float top_p = 1.0f;         // 1.0 = disabled (nucleus sampling)
     float repetition_penalty = 1.0f;  // 1.0 = disabled, >1 = penalize repeats
     float frequency_penalty = 0.0f;   // 0.0 = disabled, penalize by count

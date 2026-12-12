@@ -69,6 +69,12 @@ void atender_turno(const Peticion& p, const std::string& sid, InferenceSession& 
     if (const auto* g = p.doc.get("generation")) {
         if (const auto* v = g->get("temperature"))
             gen.temperature = (float)v->num(gen.temperature);
+        if (const auto* v = g->get("top_k"))
+            gen.top_k = (int)v->num(gen.top_k);
+        if (const auto* v = g->get("top_p"))
+            gen.top_p = (float)v->num(gen.top_p);
+        if (const auto* v = g->get("repetition_penalty"))
+            gen.repetition_penalty = (float)v->num(gen.repetition_penalty);
         if (const auto* v = g->get("max_visible_tokens"))
             gen.max_visible_tokens = (int)v->num(gen.max_visible_tokens);
         if (const auto* v = g->get("max_thinking_tokens"))

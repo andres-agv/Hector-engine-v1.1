@@ -771,6 +771,16 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
     `~/Documentos/humaneval/`): con el tokenizer roto 90,2 %; arreglado, 92,7 % sin razonamiento y 97,6 % con
     razonamiento (tope de 4.096 tokens, 1.533 de media, 30 llegan al tope). El arnés pone siempre el enunciado
     delante (trae funciones auxiliares, como `encode_cyclic`).
+- **Muestreo por turno** (2026-12-12): `generation` admite `top_k`, `top_p` y `repetition_penalty`
+  además de `temperature` (`GenConfig`, `tools/runtime/turno.cpp`, y el servidor); 0 o ausente, lo del
+  modelo (`HELIOS_TOPK`, `HELIOS_TOPP`, `HELIOS_REP`), y valen solo para ese turno. Hex los necesita
+  para dar a cada modelo el muestreo que pide su fabricante. `top_k` se recorta a 64 (`kMaxTopK`,
+  `effective_top_k` en `src/sampler.hpp`): por encima el top-k caía en el kernel de un solo hilo
+  (13 ms por token frente a 1) y `sample_topk_gpu_kernel` escribía fuera de su tabla de 64; `top_k` 0
+  es 50, no «sin límite». Subir el tope es ampliar esa tabla y la memoria compartida del top-k
+  paralelo, y medirlo. `SamplerTest` lo vigila sin modelo y `test_runtime_cancellation.py` por el
+  protocolo (con un candidato, la temperatura alta da lo mismo que greedy). Comprobado en Windows con
+  el Qwen3.5 9B: 71 pruebas, 52 pasan y 19 se saltan por modelos que no están en este equipo.
 
 ## Limpieza pendiente, por orden
 

@@ -153,6 +153,13 @@ public:
 
     struct GenConfig {
         float temperature = 0.7f;
+        // El resto del muestreo de este turno. 0 en cualquiera: el del modelo (el que
+        // se fijó al cargar: 64 y 0,95 en Gemma 4, 50 y 0,9 en los demás, sin
+        // penalización). top_k se recorta a 64. Con temperatura 0 no cuentan top_k ni
+        // top_p; la penalización sí.
+        int top_k = 0;
+        float top_p = 0.0f;
+        float repetition_penalty = 0.0f;
         int max_visible_tokens = 512;
         int max_thinking_tokens = 400;
         // Opt-in para adaptadores externos: prompt ya formateado y paradas token.

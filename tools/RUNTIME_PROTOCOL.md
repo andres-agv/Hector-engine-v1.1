@@ -116,6 +116,21 @@ marcas deja que el modelo lo abra, y el Qwen4 lo deja abierto y el turno empieza
 pensando. El Qwen4 empieza además la conversación con un `system` que dice cuánto razonar
 («Reasoning effort is set to off.» sin presupuesto, «… high.» con él), como su codificador
 de referencia.
+El muestreo de un turno va en `generation`, todo opcional:
+
+| Campo | Qué es | Si falta o vale 0 |
+|---|---|---|
+| `temperature` | 0 elige siempre lo más probable | la del runtime (`--temp`) |
+| `top_k` | solo se elige entre los `top_k` más probables; de 1 a 64 | el del modelo: 64 en Gemma 4 y 50 en los demás |
+| `top_p` | de esos, los que suman esa probabilidad; de 0 a 1 | el del modelo: 0,95 en Gemma 4 y 0,9 en los demás |
+| `repetition_penalty` | más de 1 frena lo ya dicho en la ventana reciente | el del modelo: 1, sin penalización |
+
+Un `top_k` mayor que 64 se recorta a 64: es el tamaño de la lista de candidatos del
+muestreador. Con `temperature` 0 no cuentan `top_k` ni `top_p`. Los valores «del modelo»
+son los que se fijan al cargar (`HELIOS_TOPK`, `HELIOS_TOPP`, `HELIOS_REP`). Valen para
+ese turno: el siguiente que no los mande vuelve a los del modelo. Un runtime anterior al
+2026-12-12 los ignora sin dar error.
+
 `generation.greedy_after_tokens` es una lista de tokens: en cuanto la generación emite
 uno, el resto del turno se muestrea a temperatura 0. Sirve para conversar con temperatura
 y que una llamada a herramienta salga exacta. Un token que el modelo no tiene es un error

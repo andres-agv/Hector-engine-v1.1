@@ -318,6 +318,8 @@ __global__ void sample_topk_gpu_kernel(
 ) {
     if (threadIdx.x != 0) return;
 
+    // La tabla es de 64: el muestreador ya recorta (kMaxTopK), esto es el seguro.
+    if (k > 64) k = 64;
     float probs[64];
     float maxv = top_values[0];
     float sum = 0.0f;

@@ -214,6 +214,9 @@ struct InferenceSession::Impl {
     std::unique_ptr<SessionState> state;
     Sampler sampler;
     SamplingConfig sample_config;
+    // Lo que pidió el turno en curso para su muestreo; 0, lo del modelo.
+    int turn_topk = 0;
+    float turn_topp = 0.0f, turn_rep = 0.0f;
 
     // Los tokens que hay AHORA MISMO en el KV, en orden. Sirve para saber qué
     // parte de un prompt nuevo ya está procesada. Se mantiene junto a position():
@@ -347,8 +350,9 @@ struct InferenceSession::Impl {
     SamplingConfig build_sampling(float temperature) const {
         SamplingConfig c = temperature < 0.01f
             ? SamplingConfig::greedy()
-            : SamplingConfig::creative(temperature, M.cfg_topk, M.cfg_topp);
-        c.repetition_penalty = M.cfg_rep;
+            : SamplingConfig::creative(temperature, turn_topk > 0 ? turn_topk : M.cfg_topk,
+                                       turn_topp > 0.0f ? turn_topp : M.cfg_topp);
+        c.repetition_penalty = turn_rep > 0.0f ? turn_rep : M.cfg_rep;
         c.frequency_penalty = M.cfg_freq;
         return c;
     }

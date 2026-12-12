@@ -128,6 +128,9 @@ void chat_completions(Server& server, const http::Request& request, http::Connec
     gen.max_visible_tokens = 1024;
     gen.max_thinking_tokens = 0;
     if (const auto* v = doc.get("temperature")) gen.temperature = static_cast<float>(v->num(gen.temperature));
+    if (const auto* v = doc.get("top_k")) gen.top_k = static_cast<int>(v->num(0));
+    if (const auto* v = doc.get("top_p")) gen.top_p = static_cast<float>(v->num(0));
+    if (const auto* v = doc.get("repetition_penalty")) gen.repetition_penalty = static_cast<float>(v->num(0));
     if (const auto* v = doc.get("max_tokens")) gen.max_visible_tokens = static_cast<int>(v->num(1024));
     if (const auto* v = doc.get("max_completion_tokens")) gen.max_visible_tokens = static_cast<int>(v->num(1024));
     if (const auto* v = doc.get("max_thinking_tokens")) gen.max_thinking_tokens = static_cast<int>(v->num(0));

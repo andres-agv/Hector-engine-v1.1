@@ -120,7 +120,7 @@ int32_t Sampler::sample(
     
     // If we need to modify logits, work on a copy
     if (needs_penalties) {
-        int top_k_eff = config.top_k > 0 ? config.top_k : 50;
+        int top_k_eff = effective_top_k(config.top_k);
         ensure_scratch(vocab_size, top_k_eff);
         
         // Logits copy is at the end of scratch buffer
@@ -165,9 +165,7 @@ int32_t Sampler::sample_with_temperature(
     float top_p,
     cudaStream_t stream
 ) {
-    if (top_k <= 0) {
-        top_k = 50;
-    }
+    top_k = effective_top_k(top_k);
 
     ensure_scratch(vocab_size, top_k);
 

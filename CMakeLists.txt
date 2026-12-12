@@ -399,6 +399,9 @@ add_executable(test_gemma4_moe tests/test_gemma4_moe.cu)
 target_link_libraries(test_gemma4_moe PRIVATE helios-engine)
 add_executable(test_moe_fp4 tests/test_moe_fp4.cu)
 target_link_libraries(test_moe_fp4 PRIVATE helios-engine)
+# El muestreador: top_k recortado a su tope, top_k 0 y top_p, sin modelo
+add_executable(test_sampler tests/test_sampler.cu)
+target_link_libraries(test_sampler PRIVATE helios-engine)
 
 # Gated DeltaNet (Qwen3.5) contra un cálculo en CPU, de golpe y por partes
 add_executable(test_delta_net tests/test_delta_net.cu)
@@ -549,6 +552,7 @@ add_test(NAME Gemma4PrimitivesTest COMMAND test_gemma4_primitives)
 add_test(NAME Gemma4SplitTest COMMAND test_gemma4_split)
 add_test(NAME Gemma4MoeTest COMMAND test_gemma4_moe ${CMAKE_SOURCE_DIR}/tests/data/gemma4_moe_small.bin)
 add_test(NAME MoeFp4Test COMMAND test_moe_fp4)
+add_test(NAME SamplerTest COMMAND test_sampler)
 add_test(NAME DeltaNetTest COMMAND test_delta_net)
 add_test(NAME HyperConnTest COMMAND test_hyper_conn)
 add_test(NAME Flux2KernelsTest COMMAND test_flux2_kernels)
