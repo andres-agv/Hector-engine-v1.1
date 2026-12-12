@@ -47,9 +47,9 @@ def main():
         proc.stdin.write(json.dumps(value, ensure_ascii=False) + "\n")
         proc.stdin.flush()
 
-    def until(kind, rid=None):
+    def until(kind, rid=None, seconds=60):
         observed = []
-        deadline = time.monotonic() + 60
+        deadline = time.monotonic() + seconds
         while True:
             event = receive(max(.01, deadline-time.monotonic()))
             observed.append(event)
@@ -73,7 +73,9 @@ def main():
               "messages": [{"role": "user", "content": prompt(body)}], "generation": gen})
 
     try:
-        ready, _ = until("ready")
+        # Loading a big MoE with its experts pinned in RAM from a slow disk takes over a minute
+        # (Qwen 3.6 35B on a lone 2080 Ti from a USB disk: 67 s); the CTest TIMEOUT still bounds it.
+        ready, _ = until("ready", seconds=600)
         until("session_opened")
         # The Jinja template stored in the HNF reaches the client byte for byte,
         # so the adapter can format prompts without a separate file.
