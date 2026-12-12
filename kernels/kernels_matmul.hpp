@@ -31,6 +31,11 @@ void launch_matmul_hq31_g16(const half* input, const uint8_t* weights, half* out
 // Both HQ3.1 layouts expanded to an FP16 [N, K] matrix; K must be a multiple of 256.
 void launch_dequant_hq31(const uint8_t* weights, half* output, int K, int N, cudaStream_t stream = nullptr);
 void launch_dequant_hq31_g16(const uint8_t* weights, half* output, int K, int N, cudaStream_t stream = nullptr);
+// Expertos MoE en hq31_g16, uno por hueco de `indices` (como launch_gemv_hq52_indexed).
+void launch_gemv_hq31_g16_indexed(const half* input, const int32_t* indices, const uint8_t* weights, half* output,
+                                  size_t expert_stride, int input_stride, int slots, int K, int N,
+                                  cudaStream_t stream, const int32_t* slot_map = nullptr,
+                                  const uint8_t* cache = nullptr);
 
 void launch_matmul_hq41(
     const half* input,

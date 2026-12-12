@@ -13,6 +13,7 @@
 #include "per_device.hpp"
 #include <cuda_fp16.h>
 #include <stdexcept>
+#include <type_traits>
 #include <unordered_map>
 
 namespace helios {
@@ -146,6 +147,73 @@ __global__ void dequant_hq31_kernel(const uint8_t* __restrict__ weights, half* _
     *reinterpret_cast<uint4*>(output + size_t(row) * K + first) = make_uint4(out[0], out[1], out[2], out[3]);
 }
 
+// MoE experts in hq31_g16: one GEMV per chosen expert, with the address worked out here so that
+// it holds in a CUDA Graph (`indices` is read on every run). One warp per row, RPB rows per block;
+// each lane takes 8 weights of every superblock. With the expert cache, `weights` is the RAM copy
+// and `cache` the VRAM slots: the map gives the slot (>= 0) or the place in the RAM copy (-1 - place).
+// Each weight is fmaf(q, scoeff, min_f), as in the GEMV and the dequantization.
+// NSB > 0: the row has exactly NSB superblocks and all their loads go out before any math (the
+// `down` of 512 columns has two, the `gate_up` of 2048 eight); 0 loops over any count.
+template<int GROUP, int RPB, bool VEC, int NSB>
+__global__ void gemv_hq31_indexed_kernel(const half* __restrict__ input, const int32_t* __restrict__ indices,
+                                         const uint8_t* __restrict__ weights, half* __restrict__ output,
+                                         size_t expert_stride, int input_stride, int K, int N,
+                                         const int32_t* __restrict__ slot_map,
+                                         const uint8_t* __restrict__ cache) {
+    using L = Hq31Layout<GROUP>;
+    const int blocks_per_expert = (N + RPB - 1) / RPB;
+    const int slot = blockIdx.x / blocks_per_expert;
+    const int lane = threadIdx.x % 32;
+    const int row = (blockIdx.x % blocks_per_expert) * RPB + threadIdx.x / 32;
+    if (row >= N) return;
+    const int expert = indices[slot];
+    const uint8_t* matrix = weights + size_t(expert) * expert_stride;
+    if (slot_map) {
+        const int cached = slot_map[expert];
+        matrix = cached >= 0 ? cache + size_t(cached) * expert_stride
+                             : weights + size_t(-1 - cached) * expert_stride;
+    }
+    const int total_sb = K / hqs::SUPER_BLOCK_SIZE;
+    const uint8_t* row_weights = matrix + size_t(row) * total_sb * L::BLOCK;
+    const half* x = input + size_t(slot) * input_stride;
+    float acc = 0.0f;
+    const auto one = [&](uint32_t packed, float scoeff, float min_f, int sb) {
+        const int k = sb * hqs::SUPER_BLOCK_SIZE + lane * 8;
+        half2 in[4];
+        if constexpr (VEC) {
+            *reinterpret_cast<uint4*>(in) = __ldg(reinterpret_cast<const uint4*>(x + k));
+        } else {
+            #pragma unroll
+            for (int i = 0; i < 4; ++i) in[i] = __halves2half2(x[k + 2 * i], x[k + 2 * i + 1]);
+        }
+        #pragma unroll
+        for (int i = 0; i < 4; ++i) {
+            const float2 v = __half22float2(in[i]);
+            acc = fmaf(fmaf(float((packed >> (i * 6)) & 7u), scoeff, min_f), v.x, acc);
+            acc = fmaf(fmaf(float((packed >> (i * 6 + 3)) & 7u), scoeff, min_f), v.y, acc);
+        }
+    };
+    if constexpr (NSB > 0) {
+        uint32_t packed[NSB];
+        float scoeff[NSB], min_f[NSB];
+        #pragma unroll
+        for (int sb = 0; sb < NSB; ++sb)
+            packed[sb] = hq31_lane<GROUP>(row_weights + size_t(sb) * L::BLOCK, lane, scoeff[sb], min_f[sb]);
+        #pragma unroll
+        for (int sb = 0; sb < NSB; ++sb) one(packed[sb], scoeff[sb], min_f[sb], sb);
+    } else {
+        for (int sb = 0; sb < total_sb; ++sb) {
+            float scoeff, min_f;
+            const uint32_t packed = hq31_lane<GROUP>(row_weights + size_t(sb) * L::BLOCK, lane, scoeff, min_f);
+            one(packed, scoeff, min_f, sb);
+        }
+    }
+    #pragma unroll
+    for (int offset = 16; offset > 0; offset >>= 1)
+        acc += __shfl_down_sync(0xFFFFFFFF, acc, offset);
+    if (lane == 0) output[size_t(slot) * N + row] = __float2half(acc);
+}
+
 void checked(cudaError_t e) { if (e != cudaSuccess) throw std::runtime_error(cudaGetErrorString(e)); }
 
 template<int GROUP, int WPR, int RPB>
@@ -254,6 +322,31 @@ void launch_dequant_hq31(const uint8_t* weights, half* output, int K, int N, cud
 
 void launch_dequant_hq31_g16(const uint8_t* weights, half* output, int K, int N, cudaStream_t stream) {
     dequant<16>(weights, output, K, N, stream);
+}
+
+void launch_gemv_hq31_g16_indexed(const half* input, const int32_t* indices, const uint8_t* weights, half* output,
+                                  size_t expert_stride, int input_stride, int slots, int K, int N,
+                                  cudaStream_t stream, const int32_t* slot_map, const uint8_t* cache) {
+    constexpr int ROWS = 8;
+    if (K % hqs::SUPER_BLOCK_SIZE != 0)
+        throw std::invalid_argument("MoE hq31_g16: hacen falta columnas múltiplo de 256");
+    const int blocks = slots * ((N + ROWS - 1) / ROWS);
+    const auto launch = [&](auto vec, auto nsb) {
+        gemv_hq31_indexed_kernel<16, ROWS, decltype(vec)::value, decltype(nsb)::value>
+            <<<blocks, ROWS * 32, 0, stream>>>(input, indices, weights, output, expert_stride, input_stride, K, N,
+                                               slot_map, cache);
+    };
+    const auto by_length = [&](auto vec) {
+        switch (K / hqs::SUPER_BLOCK_SIZE) {
+            case 2: launch(vec, std::integral_constant<int, 2>{}); break;
+            case 4: launch(vec, std::integral_constant<int, 4>{}); break;
+            case 8: launch(vec, std::integral_constant<int, 8>{}); break;
+            default: launch(vec, std::integral_constant<int, 0>{});
+        }
+    };
+    // Each expert reads its input at input + slot * input_stride: the stride counts too.
+    if ((reinterpret_cast<uintptr_t>(input) & 15u) == 0 && input_stride % 8 == 0) by_length(std::true_type{});
+    else by_length(std::false_type{});
 }
 
 } // namespace kernels

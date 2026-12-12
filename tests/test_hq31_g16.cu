@@ -1,6 +1,7 @@
 // HQ3.1 with groups of 8 (hq31, 136 B) and of 16 (hq31_g16, 120 B) against a CPU decoder
 // written from the format description: dequantization bit for bit, the GEMV (1 and 3 rows)
-// and the cuBLAS path (32 rows) within FP16 tolerance.
+// and the cuBLAS path (32 rows) within FP16 tolerance; and the MoE expert GEMV in hq31_g16, by
+// index, from a VRAM slot or from the RAM copy, against the same decoder.
 #include "dtype.hpp"
 #include "kernels.hpp"
 
@@ -138,6 +139,68 @@ void check_format(int group) {
     cudaFree(d_dequant);
 }
 
+// Experts [E, N, K] in hq31_g16; three slots ask for experts 3, 0 and 3 (each with its own input).
+// First straight from the tensor; then with a cache map where expert 3 sits in VRAM slot 1 and
+// expert 0 is read from place 2 of the RAM copy (-1 - 2), as the expert cache leaves them.
+void check_moe_indexed() {
+    using namespace helios;
+    const Layout layout(16);
+    constexpr int E = 4, K = 512, N = 24, SLOTS = 3;
+    std::mt19937 rng(77);
+    const std::vector<uint8_t> weights = random_weights(layout, E * N, K, rng);
+    const size_t stride = size_t(N) * (K / 256) * layout.block;
+    const std::vector<int32_t> indices = {3, 0, 3};
+    std::uniform_real_distribution<float> value(-1.0f, 1.0f);
+    std::vector<half> input(size_t(SLOTS) * K);
+    for (auto& x : input) x = __float2half(value(rng));
+    std::vector<double> reference(size_t(SLOTS) * N, 0.0);
+    double rms = 0.0;
+    for (int s = 0; s < SLOTS; ++s)
+        for (int n = 0; n < N; ++n) {
+            const uint8_t* row = weights.data() + indices[s] * stride + size_t(n) * (K / 256) * layout.block;
+            double acc = 0.0;
+            for (int k = 0; k < K; ++k)
+                acc += double(__half2float(input[size_t(s) * K + k])) *
+                       double(__half2float(__float2half(cpu_weight(layout, row, k))));
+            reference[size_t(s) * N + n] = acc;
+            rms += acc * acc;
+        }
+    rms = std::sqrt(rms / reference.size());
+
+    // The RAM copy holds expert 0 at place 2; VRAM slot 1 holds expert 3.
+    std::vector<uint8_t> ram(4 * stride, 0), vram(2 * stride, 0);
+    std::copy_n(weights.begin(), stride, ram.begin() + 2 * stride);
+    std::copy_n(weights.begin() + 3 * stride, stride, vram.begin() + stride);
+    const std::vector<int32_t> slot_map = {-1 - 2, 0, 0, 1};
+
+    uint8_t* d_weights = device_copy(weights);
+    uint8_t* d_ram = device_copy(ram);
+    uint8_t* d_vram = device_copy(vram);
+    int32_t* d_indices = device_copy(indices);
+    int32_t* d_map = device_copy(slot_map);
+    half* d_input = device_copy(input);
+    half* d_output = nullptr;
+    cuda_require(cudaMalloc(&d_output, reference.size() * sizeof(half)), "allocation");
+    for (bool cached : {false, true}) {
+        kernels::launch_gemv_hq31_g16_indexed(d_input, d_indices, cached ? d_ram : d_weights, d_output, stride, K,
+                                              SLOTS, K, N, nullptr, cached ? d_map : nullptr,
+                                              cached ? d_vram : nullptr);
+        cuda_require(cudaDeviceSynchronize(), "MoE GEMV");
+        std::vector<half> output(reference.size());
+        cuda_require(cudaMemcpy(output.data(), d_output, output.size() * sizeof(half), cudaMemcpyDeviceToHost), "out");
+        double worst = 0.0;
+        for (size_t i = 0; i < output.size(); ++i)
+            worst = std::max(worst, std::fabs(double(__half2float(output[i])) - reference[i]));
+        std::printf("hq31_g16 MoE %s: max error %.4g (rms %.3g)\n", cached ? "cache" : "direct", worst, rms);
+        require(worst <= 2e-3 * rms, std::string("hq31_g16 MoE GEMV differs from the CPU decoder (") +
+                                         (cached ? "cache" : "direct") + ")");
+    }
+    for (void* p : {static_cast<void*>(d_weights), static_cast<void*>(d_ram), static_cast<void*>(d_vram),
+                    static_cast<void*>(d_indices), static_cast<void*>(d_map), static_cast<void*>(d_input),
+                    static_cast<void*>(d_output)})
+        cudaFree(p);
+}
+
 } // namespace
 
 int main() {
@@ -149,10 +212,11 @@ int main() {
         require(DTypeRegistry::canonical_name("hq31_g16") == "hq31_g16", "hq31_g16 keeps its name");
         check_format(8);
         check_format(16);
+        check_moe_indexed();
     } catch (const std::exception& e) {
         std::cerr << "FAIL: " << e.what() << std::endl;
         return 1;
     }
-    std::cout << "PASS: hq31 and hq31_g16 dequantization, GEMV and cuBLAS path" << std::endl;
+    std::cout << "PASS: hq31 and hq31_g16 dequantization, GEMV, cuBLAS path and MoE experts" << std::endl;
     return 0;
 }

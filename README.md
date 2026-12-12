@@ -58,7 +58,11 @@ safetensors; los convierte [Hector-convert-v10](https://github.com/andres-agv/He
   forzado (KL 0,058-0,071). Decode: 208 tok/s en una 4070 Ti y 192 en una 2080 Ti con todo en VRAM; con 8
   GB simulados (122 de 160 expertos por capa en VRAM), 133-146; con 6 GB (79), 70-73 (medidos antes de
   afinar el decode). Prefill de 682 tokens en 0,17 s en la 4070 Ti. Llama a herramientas con su propia
-  sintaxis (`ready.tools.syntax = minicpm_xml`).
+  sintaxis (`ready.tools.syntax = minicpm_xml`). Los expertos admiten también `hq31_g16` (3,75 bits,
+  `launch_gemv_hq31_g16_indexed`, en `HQ31G16Test`): con ellos el modelo ocupa 7,35 GB y cabe entero en
+  una tarjeta de 8 GB, a 187-190 tok/s en la 2080 Ti (con 8 GB simulados; la ventana automática queda en
+  5k). Con el texto forzado pierde unos 6 puntos (85,2/83,1 % el mismo token, KL 0,119/0,149), pero en
+  HumanEval da lo mismo (93,9 % sin razonar y 95,7 % razonando; la de HQ44, 92,7 y 96,3 %) y en el banco de herramientas también.
 - **Qwen4 MoE, en curso.** Están las hyper-connections, la PLE de n-gramas y la
   puerta sigmoide de la DeltaNet (`src/graph_qwen4.cpp`, `kernels/hyper_conn.cu`),
   comprobadas capa a capa contra transformers en un modelo sintético pequeño y en

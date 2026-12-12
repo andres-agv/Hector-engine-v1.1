@@ -287,11 +287,13 @@ void check(cudaError_t error, const char* where) {
     }
 }
 
-// Bytes de un experto de [rows, columns]: superbloques de 256 columnas (HQ44, HQ52) o tramos de 32
-// (NVFP4, MXFP8).
+// Bytes de un experto de [rows, columns]: superbloques de 256 columnas (HQ44, HQ52, hq31_g16) o tramos
+// de 32 (NVFP4, MXFP8).
 size_t packed_stride(MoeWeights format, int rows, int columns) {
     if (moe_fp4_format(format)) return size_t(rows) * (columns / 32) * moe_fp4_block_bytes(format);
-    const size_t block = format == MoeWeights::HQ44 ? size_t(hqs_v4::BLOCK_BYTES) : size_t(hqs::HQ52_BLOCK_SIZE);
+    const size_t block = format == MoeWeights::HQ44      ? size_t(hqs_v4::BLOCK_BYTES)
+                         : format == MoeWeights::HQ31G16 ? size_t(120)
+                                                         : size_t(hqs::HQ52_BLOCK_SIZE);
     return size_t(rows) * (columns / 256) * block;
 }
 
@@ -304,6 +306,12 @@ void indexed_gemv(const half* input, const int32_t* indices, const void* matrix,
     if (moe_fp4_format(format)) {
         launch_gemv_fp4_indexed(input, indices, matrix, format, output, packed_stride(format, rows, columns), input_stride,
                                 K, columns, rows, stream, slot_map, cache, factor);
+        return;
+    }
+    if (format == MoeWeights::HQ31G16) {
+        launch_gemv_hq31_g16_indexed(input, indices, static_cast<const uint8_t*>(matrix), output,
+                                     packed_stride(format, rows, columns), input_stride, K, columns, rows, stream,
+                                     slot_map, static_cast<const uint8_t*>(cache));
         return;
     }
     if (format == MoeWeights::HQ52) {
@@ -513,13 +521,15 @@ void expert_matmul(const half* input, const void* weights, MoeWeights format, si
     }
     if (format != MoeWeights::FP16) {
         const uint8_t* matrix = static_cast<const uint8_t*>(weights) + expert * stride;
-        const bool hq44 = format == MoeWeights::HQ44;
+        const bool hq44 = format == MoeWeights::HQ44, hq31 = format == MoeWeights::HQ31G16;
         if (M < MOE_GEMM_MIN_ROWS) {
             if (hq44) launch_matmul_hq44(input, matrix, output, M, K, N, stream);
+            else if (hq31) launch_matmul_hq31_g16(input, matrix, output, M, K, N, stream);
             else launch_matmul_hq52(input, matrix, output, M, K, N, stream);
             return;
         }
         if (hq44) launch_dequant_hq44(matrix, dequant, K, N, stream);
+        else if (hq31) launch_dequant_hq31_g16(matrix, dequant, K, N, stream);
         else launch_dequant_hq52(matrix, dequant, K, N, stream);
         launch_matmul_fp16_cublas(input, dequant, output, M, K, N, stream);
     } else {

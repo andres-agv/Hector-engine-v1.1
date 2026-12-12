@@ -56,9 +56,9 @@ void launch_moe_add_gated_shared(const half* input, const half* gate, const half
 void launch_pad_columns_fp16(const half* input, half* output, int M, int logical, int physical,
                              cudaStream_t stream);
 // Cómo están guardados gate_up o down, cada uno por su lado (y puede cambiar de una capa
-// a otra). HQ44 y HQ52 van en superbloques de 256 columnas, [E, filas, columnas / 256].
+// a otra). HQ44, HQ52 y hq31_g16 van en superbloques de 256 columnas, [E, filas, columnas / 256].
 // NVFP4 y MXFP8: los expertos tal como los publica su autor, sin recuantizar (kernels/moe_fp4.cu).
-enum class MoeWeights : uint8_t { FP16, HQ44, HQ52, NVFP4, MXFP8 };
+enum class MoeWeights : uint8_t { FP16, HQ44, HQ52, NVFP4, MXFP8, HQ31G16 };
 // El factor FP32 de cada experto (NVFP4: amax / denominador del checkpoint), indexado por experto, en
 // VRAM; nullptr si el formato no lo lleva.
 struct MoeFactors {

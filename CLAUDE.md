@@ -767,6 +767,19 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
     mismos ids que transformers en 170 textos (los dos corpus, los enunciados de HumanEval y números raros).
     `MiniCPM5TokenizerTest` lo vigila. Los dos HNF publicados se reconvirtieron y se volvieron a subir.
     Las medidas de fidelidad no cambian (sus ids salían del tokenizer de transformers).
+  - **Expertos en 3 bits** (2026-12-12, para que quepa entero en 8 GB): el MoE lee `hq31_g16`
+    (`launch_gemv_hq31_g16_indexed` en `kernels/matmul_hq31.cu`; en el prefill, el GEMV de siempre o
+    descomprimir + cuBLAS; caso nuevo en `HQ31G16Test`) y el conversor lo acepta en `experts`. Receta: la de
+    la candidata con `experts=hq31_g16` e importancia, 7,35 GB (`~/Documentos/hnf/minicpm5-15b-a2.5b-hq31e.v10.hnf`,
+    sin publicar). Con el texto forzado pierde 6 puntos frente a la de HQ44 (85,2/83,1 % el mismo token, KL
+    0,119/0,149; McNemar p < 1e-4), pero HumanEval da 93,9 % sin razonar y 95,7 % razonando (la de HQ44, 92,7 y
+    96,3 % con el mismo arnés) y el banco de herramientas, 16 de 19 las dos. En la 2080 Ti, 187-190 tok/s con todo en VRAM, igual
+    que la de HQ44: el decode no está atado al ancho de banda (los expertos leen ~120-150 GB/s de 616), y el
+    primer kernel, de superbloque en superbloque, iba a 178. Con 8 GB simulados (`HELIOS_VRAM_RESERVA_MB=3076`)
+    cabe entero con una ventana automática de 5.120 tokens, a 187-190 tok/s (la de HQ44: 134 de 160 huecos,
+    150-158); con 6 GB, 118 huecos y 141-147 tok/s (HQ44: 93 huecos, 103-106). Sin probar en Windows.
+    Ojo al medir: `HELIOS_VRAM_RESERVA_MB=0` no apaga la simulación, fija la reserva a cero, y la ventana
+    se come la VRAM que el prefill necesita.
   - HumanEval (164 problemas, pass@1 greedy, `helios_runtime`, el HNF `hq44`; dataset y resultados en
     `~/Documentos/humaneval/`): con el tokenizer roto 90,2 %; arreglado, 92,7 % sin razonamiento y 97,6 % con
     razonamiento (tope de 4.096 tokens, 1.533 de media, 30 llegan al tope). El arnés pone siempre el enunciado
