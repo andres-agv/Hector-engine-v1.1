@@ -502,6 +502,13 @@ rutas mantienen cada operación fusionada.
     `tools/npy.hpp` lee y escribe los volcados.
   - `tools/bench/`: bancos de velocidad de los kernels GEMV.
   - `tools/quant_bench/`: banco de fidelidad de la cuantización, con su README.
+  - `tools/ejecutor/`: banco de encadenar herramientas por `helios_runtime`
+    (`banco_herramientas.py`, sintaxis `qwen_xml` y `minicpm_xml`) con un plugin MCP de monitor
+    del sistema (`plugin_sistema.py`, psutil, Windows y Linux) y sus tareas
+    (`tareas_sistema.json`). Imita a Hex-core: su mensaje de sistema y su barrera de
+    confirmación (la persona acepta o rechaza). Con `--piensa N` razona y con `--devuelve` le
+    pasa en cada ronda el razonamiento de las anteriores. Sirve para elegir y medir un modelo
+    pequeño que ejecute las herramientas.
 - `tests/`: todas las pruebas.
 - `heredado/`: el asistente de terminal antiguo (`helios_chat`, su política CK,
   el puente de telemetría con Hexos y sus scripts de calibración) y

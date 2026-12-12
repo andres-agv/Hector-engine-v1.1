@@ -136,8 +136,9 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
 - `tools/helios_server.*`: servidor HTTP local y su página; sus piezas, en `tools/server/`.
   `tools/helios_runtime.cpp`: servicio NDJSON que usa Hexos; sus piezas, en `tools/runtime/`.
 - El resto de `tools/` va en subcarpetas: `hnf/` (inspección y refinado),
-  `gemma4/`, `qwen35/`, `qwen4/`, `flux2/`, `inkling2/`, `minicpm5/` (volcados y referencias en Python), `bench/` y
-  `quant_bench/`. En la raíz de `tools/` solo queda lo que sirve modelos.
+  `gemma4/`, `qwen35/`, `qwen4/`, `flux2/`, `inkling2/`, `minicpm5/` (volcados y referencias en Python), `bench/`,
+  `quant_bench/` y `ejecutor/` (banco de encadenar herramientas con un plugin MCP). En la raíz de `tools/` solo
+  queda lo que sirve modelos.
 - `tests/`: todas las pruebas. `tests/sesiones_test.cpp` (aislamiento entre
   sesiones) está en CTest como `SessionIsolationTest`, con el Gemma 4 pequeño.
 - `informes/`: planes, notas de diseño, mediciones internas y comparativas. **No se publica**: es un

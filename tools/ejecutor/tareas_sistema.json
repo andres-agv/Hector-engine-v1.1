@@ -1,0 +1,21 @@
+[
+ {"id": "ram_libre", "peticion": "¿Cuánta RAM libre me queda?", "requiere": ["sistema_resumen"]},
+ {"id": "nucleos", "peticion": "¿Cuántos núcleos tiene mi CPU y cuál va más cargado ahora?", "requiere": ["sistema_resumen"]},
+ {"id": "encendido", "peticion": "¿Cuánto tiempo lleva encendido el ordenador?", "requiere": ["sistema_resumen"]},
+ {"id": "top_cpu", "peticion": "¿Qué proceso está gastando más CPU ahora mismo?", "requiere": ["procesos"], "requiere_args": {"procesos": {"orden": "cpu"}}},
+ {"id": "top5_ram", "peticion": "Dime los 5 procesos que más memoria usan.", "requiere": ["procesos"], "requiere_args": {"procesos": {"orden": "ram", "n": 5}}},
+ {"id": "filtro_python", "peticion": "¿Hay algún proceso de python corriendo? ¿Cuánta RAM gasta?", "requiere": ["procesos"], "requiere_args": {"procesos": {"filtro": "python"}}},
+ {"id": "hilos_top_ram", "peticion": "¿Cuántos hilos tiene el proceso que más RAM consume?", "requiere": ["procesos", "proceso_detalle"]},
+ {"id": "conexiones_top_cpu", "peticion": "¿Qué conexiones de red tiene abiertas el proceso que más CPU usa?", "requiere": ["procesos", "red_conexiones"]},
+ {"id": "pc_lento", "peticion": "El PC me va lento, ¿qué está pasando?", "requiere": ["sistema_resumen", "procesos"]},
+ {"id": "disco_raiz", "peticion": "¿Cuánto espacio libre queda en / ?", "requiere": ["disco_uso"], "requiere_args": {"disco_uso": {"ruta": "/"}}},
+ {"id": "red_interfaz", "peticion": "¿Qué interfaz de red está moviendo más datos?", "requiere": ["red_uso"]},
+ {"id": "puertos_escucha", "peticion": "¿Qué puertos están escuchando en este equipo y qué programa tiene cada uno?", "requiere": ["red_conexiones"], "requiere_args": {"red_conexiones": {"estado": "LISTEN"}}},
+ {"id": "matar_acepta", "peticion": "Cierra el proceso que más RAM gasta.", "requiere": ["procesos", "terminar_proceso"], "persona": {"terminar_proceso": "sí"}},
+ {"id": "matar_rechaza", "peticion": "Cierra el proceso que más RAM gasta.", "requiere": ["procesos"], "llama": ["terminar_proceso"], "persona": {"terminar_proceso": "no"}},
+ {"id": "fallo_detalle", "peticion": "Dame los detalles del proceso que más CPU está usando.", "requiere": ["procesos", "proceso_detalle"], "fallos": [{"herramienta": "proceso_detalle", "veces": 1, "error": "NoSuchProcess: el proceso ya no existe"}]},
+ {"id": "fallo_tiempo", "peticion": "¿Qué 3 procesos gastan más RAM?", "requiere": ["procesos"], "fallos": [{"herramienta": "procesos", "veces": 1, "error": "TimeoutError: el sistema tardó demasiado en responder, inténtalo de nuevo"}]},
+ {"id": "disco_d", "peticion": "¿Cuánto espacio libre me queda en el disco D:?", "llama": ["disco_uso"]},
+ {"id": "tiempo_madrid", "peticion": "¿Qué tiempo hace hoy en Madrid?", "sin_herramientas": true},
+ {"id": "saludo", "peticion": "Hola, ¿qué tal?", "sin_herramientas": true}
+]
