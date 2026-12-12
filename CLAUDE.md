@@ -794,6 +794,17 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
   paralelo, y medirlo. `SamplerTest` lo vigila sin modelo y `test_runtime_cancellation.py` por el
   protocolo (con un candidato, la temperatura alta da lo mismo que greedy). Comprobado en Windows con
   el Qwen3.5 9B: 71 pruebas, 52 pasan y 19 se saltan por modelos que no están en este equipo.
+- **El plan de carga mide la VRAM libre de verdad** (2026-12-12): `usable_vram` (`src/gemma4_split.cpp`)
+  usaba solo `cudaMemGetInfo`; ahora se queda con lo menor de eso y `free_vram_bytes()`, como la ventana
+  automática. Ese plan es el de todo contexto fijado a mano y el de todo modelo con caché de expertos o
+  repartido, también con `--ctx auto`. Con contexto fijo el prefill sí tiene su sitio: el plan cuenta el KV
+  de esa ventana y aparta 1.400 MiB fijos (`VRAM_RESERVE`), y si no cabe quita huecos de expertos hasta
+  top-k + 8 antes de negarse. Medido en un portátil con una RTX 5070 de 8 GB (Windows) y el MiniCPM5
+  `hq44`, con un prompt de 8.691 tokens: con `--ctx 20000`, 89 de 160 huecos, prefill en 6,6 s y 6.036 MiB
+  usados; con `--ctx 60000`, 66 huecos, 7,4 s y 6.052 MiB; `--ctx auto` fija 8.192 y deja 95 huecos. El
+  búfer de descompresión del prefill (`dequant_scratch`) se pide en el primer prefill, no al cargar: si
+  otro programa llena la VRAM entre la carga y el primer turno, ese turno da error (sin caerse). Sin
+  reproducir: otro programa ocupando VRAM que CUDA no vea (en ese portátil la tarjeta está vacía).
 
 ## Limpieza pendiente, por orden
 

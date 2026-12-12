@@ -1,5 +1,6 @@
 // src/gemma4_split.cpp
 #include "gemma4_split.hpp"
+#include "vram_budget.hpp"
 
 #include <algorithm>
 #include <cstdlib>
@@ -36,6 +37,12 @@ uint64_t usable_vram(int device) {
     check(cudaSetDevice(device), "elegir GPU");
     size_t free_bytes = 0, total = 0;
     check(cudaMemGetInfo(&free_bytes, &total), "leer memoria libre");
+    // Lo libre de verdad, como en la ventana automática (inference_model.cpp): en Windows
+    // cudaMemGetInfo no siempre ve lo que ocupan otros programas, y un plan hecho con VRAM
+    // que no hay no falla, deja que WDDM pase a la RAM lo que no cabe y todo va mucho más
+    // lento. Este plan es el de cualquier contexto fijado a mano y el de todo modelo con
+    // caché de expertos o repartido. En Linux es lo mismo que cudaMemGetInfo.
+    free_bytes = std::min<size_t>(free_bytes, size_t(free_vram_bytes()));
     const uint64_t reserve = vram_reserve();
     return free_bytes > reserve ? free_bytes - reserve : 0;
 }
