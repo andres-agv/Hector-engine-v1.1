@@ -693,7 +693,23 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
       NVFP4 (al ~25 % del ancho de banda en Turing), ~5 ms en lo denso HQ8 y ~8 ms en el resto. Con 30k de
       contexto (lo que le daba Hex) el KV ocupa 5,6 GB, quedan 10 huecos para los 12 expertos que pide una capa
       por token (tres pasadas de cuatro) y baja a 4-7 tok/s.
-    - Falta: dos GPUs, decode en CUDA Graph, caché local en anillo y atención flash.
+    - **Anillo en las capas locales** (2026-12-13): 40 de sus 48 capas efectivas solo miran 1024 tokens atrás
+      y guardaban todo el contexto. Ahora guardan ventana + tanda (2048 puestos; `Inkling2Model::ring`, los
+      kernels `ink_head_norm` e `ink_attention` con `ring`), y con 30k el K/V baja de 5.760 a 1.280 MiB. En la
+      2080 Ti con `--ctx 30720` (lo que le da Hex), decode de ~250 en tres turnos: 11 → 52 de 128 huecos,
+      expertos leídos de RAM de 55k/48k/39k a 9,6k/8k/6,4k por turno y de 8,2/7,4/6,9 a 21,2/18,6/17,1 tok/s,
+      con el mismo número de tokens y el mismo comienzo del texto. Para rebobinar, cada ancla guarda en RAM
+      su ventana local (160 MiB, las cuatro últimas, `session_state_inkling2.cpp`); una copia de paso solo
+      sirve si el anillo no la ha pisado. `Inkling2RingTest` (logits con y sin anillo, bit a bit) y el caso del
+      anillo de `RuntimeInkling2Test` (volver a un ancla tras un turno más largo que el anillo) lo vigilan
+      sobre el sintético. Con el real, `HELIOS_INKLING_ANILLO=no` guarda todo como antes para compararlo: dos
+      conversaciones como las de Hex (preformateadas, `reuse_prefix`, razonamiento quitado de los turnos ya
+      contestados; un documento de 5.000 tokens, una imagen y respuestas de hasta 2.500 tokens) dan con y sin
+      anillo el mismo texto y los mismos tokens reusados y generados en los diez turnos, y en la segunda la
+      ventana se recupera de su copia tres veces (el registro lo dice: «ventana local de N recuperada»). Los demás MoE grandes ya llevaban
+      poco K/V con 30k (Qwen 3.6/Qwen4 ~0,6 GB, MiniCPM5 ~0,8, Gemma 26B con sus anillos ~1): esto solo le
+      tocaba a Inkling.
+    - Falta: dos GPUs, decode en CUDA Graph y atención flash.
 
   Plan en `informes/PLAN_INKLING2_MINI_2026-12-09.md` (no se publica).
 

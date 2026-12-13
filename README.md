@@ -48,7 +48,12 @@ safetensors; los convierte [Hector-convert-v10](https://github.com/andres-agv/He
   (`<|message_user|><|content_image|>` y un marcador que se expande a un token por cada 40×40 píxeles),
   como en su plantilla. En el prefill, los expertos con pocos tokens se multiplican directamente sobre
   NVFP4/MXFP8 (sin descomprimirlos a FP16) y los trozos son de 1024 tokens: con 63 huecos en la 4070 Ti,
-  28 tokens en 0,7 s y 1046 en 3,2 s.
+  28 tokens en 0,7 s y 1046 en 3,2 s. Las capas locales (las que miran 1024 tokens atrás) guardan su
+  K/V en un anillo de ventana + tanda, y solo las globales guardan todo el contexto: con 30k, 1,3 GB en
+  vez de 5,6, que vuelven a los huecos de expertos. Las anclas a las que vuelve el turno siguiente
+  guardan en RAM la ventana local que el anillo pisará (160 MiB cada una, las cuatro últimas).
+  `Inkling2RingTest` compara los logits con y sin anillo; `HELIOS_INKLING_ANILLO=no` lo quita, para
+  comparar con el modelo real.
 - **MiniCPM5 MoE, en curso** (`openbmb/MiniCPM5-15B-A2.5B`, Apache 2.0, solo texto). 15B con 2,5B
   activos: 28 capas de atención con puerta (la de Qwen3.5, sin normas de q y k), la primera con una MLP
   densa y las demás con 160 expertos, 16 por token más uno compartido. Va por el GraphBuilder; el
@@ -245,7 +250,7 @@ está, CTest las lista como no ejecutadas en vez de darlas por buenas:
 | `HELIOS_TEST_FLUX2_HNF` | FLUX.2 [klein] (HQ8 o HQ44) | `Flux2PipelineTest` |
 | `HELIOS_TEST_QIMAGE21_HNF` | Qwen-Image-2.1 en HQ44 (en HQ8, la edición a 1024² no cabe en 12 GB) | `QImage21PipelineTest`, `RuntimeImageTest` (este con Python 3) |
 | `HELIOS_TEST_QIMAGE2512_HNF` | Qwen-Image-2512 con Lightning (`hq31_g16`) | `QImage2512PipelineTest` |
-| `HELIOS_TEST_INKLING2_HNF` | Inkling 2 (vale el sintético de `tools/inkling2/`) | `Inkling2CacheTest`, `RuntimeInkling2Test` |
+| `HELIOS_TEST_INKLING2_HNF` | Inkling 2 (vale el sintético de `tools/inkling2/`) | `Inkling2CacheTest`, `Inkling2RingTest`, `RuntimeInkling2Test` |
 | `HELIOS_TEST_MINICPM5_HNF` | MiniCPM5 MoE (vale el sintético de `tools/minicpm5/`) | `RuntimeMiniCPM5Test`, `MiniCPM5TokenizerTest` |
 | `HELIOS_26B_VISION_HNF`, `HELIOS_26B_VISION_ORACLE` | 26B con visión y su oráculo FP32 | `Gemma4VisionRunner26BTest` |
 

@@ -5,6 +5,11 @@
 // Las convoluciones son un estado recurrente: no se deshacen. Viven en un bloque contiguo
 // (LinearState::allocate_raw) para poder copiarlo a RAM y rebobinar a la copia más cercana por
 // debajo, igual que las capas lineales de Qwen3.5. La caché K/V se rebobina moviendo la posición.
+//
+// Las capas locales guardan un anillo (inkling2_model.hpp): una copia solo sirve si su ventana sigue
+// en él o si se guardó con ella. Las anclas, que es adonde vuelve el turno siguiente (la marca de
+// razonamiento del anterior puede quedar miles de tokens atrás), la guardan en RAM; las de paso, no.
+// `intact_` es la posición más baja cuyo K/V local sigue en el anillo.
 
 #include "session_state.hpp"
 
@@ -14,6 +19,9 @@
 #include <cuda_runtime.h>
 
 #include <algorithm>
+#include <deque>
+#include <iostream>
+#include <memory>
 #include <stdexcept>
 
 namespace helios {
@@ -39,31 +47,69 @@ public:
     void release() override {
         model_.release_state(m_.engine, prefix_);
         conv_.release(m_.engine);
+        windows_.clear();
     }
 
     uint32_t position() const override { return position_; }
-    void advance(uint32_t n) override { position_ += n; }
+    // Lo escrito, también por el adaptador de visión, pasa por aquí: pisa en el anillo lo de hace un
+    // anillo entero.
+    void advance(uint32_t n) override {
+        position_ += n;
+        if (const uint32_t ring = model_.ring(max_seq_len_); ring && position_ > ring) intact_ = std::max(intact_, position_ - ring);
+    }
     bool can_rewind(uint32_t p) const override { return p <= position_; }
 
     std::optional<uint32_t> rewind(uint32_t p) override {
         if (p >= position_) return position_;
         sync();
-        const std::optional<uint32_t> restored = conv_.restore_at_or_before(p);
-        if (!restored) return std::nullopt;
-        position_ = *restored;
-        return restored;
+        // La copia más reciente por debajo de p cuya ventana local se puede recuperar.
+        while (!windows_.empty() && windows_.back().position > p) windows_.pop_back();
+        for (;;) {
+            const std::optional<uint32_t> restored = conv_.restore_at_or_before(p);
+            if (!restored) return std::nullopt;
+            const uint32_t q = *restored;
+            const uint32_t needed = q > model_.shape().window ? q - model_.shape().window : 0;
+            if (needed >= intact_) {
+                position_ = q;
+                return restored;
+            }
+            if (!windows_.empty() && windows_.back().position == q) {
+                model_.restore_ring(m_.engine, prefix_, max_seq_len_, q, windows_.back().bytes.get());
+                std::cerr << "[sesión] Inkling 2: ventana local de " << q << " recuperada de su copia" << std::endl;
+                intact_ = needed;
+                position_ = q;
+                return restored;
+            }
+            if (q == 0) return std::nullopt;
+            p = q - 1;   // esta copia ya no sirve: la anterior
+        }
     }
 
     void reset() override {
         sync();
         conv_.reset();
+        windows_.clear();
         position_ = 0;
+        intact_ = 0;
     }
 
     bool keeps_snapshots() const override { return true; }
     void snapshot(bool anchor) override {
         sync();
         conv_.save(position_, anchor);
+        if (!anchor || !model_.ring(max_seq_len_)) return;
+        // La misma posición: la misma ventana (rebobinar por debajo ya habría quitado la copia).
+        if (!windows_.empty() && windows_.back().position == position_) return;
+        while (!windows_.empty() && windows_.back().position > position_) windows_.pop_back();
+        std::unique_ptr<char[]> bytes;
+        if (windows_.size() >= kMaxWindows) {
+            bytes = std::move(windows_.front().bytes);
+            windows_.pop_front();
+        } else {
+            bytes.reset(new char[model_.ring_window_bytes()]);
+        }
+        model_.save_ring(m_.engine, prefix_, max_seq_len_, position_, bytes.get());
+        windows_.push_back({position_, std::move(bytes)});
     }
 
     void decode(uint32_t pos) override { step(pos, 1); }
@@ -98,11 +144,17 @@ private:
         model_.run(m_.engine, model_.step(m_.engine, Inkling2Model::kTokens, rows, pos));
     }
 
+    // La ventana local de las últimas anclas: 160 MiB cada una en el Inkling 2 Mini (40 capas locales
+    // efectivas × 1024 posiciones × K y V). Bastan las del turno anterior.
+    static constexpr size_t kMaxWindows = 4;
+    struct Window { uint32_t position; std::unique_ptr<char[]> bytes; };
+
     SessionModel m_;
     Inkling2Model& model_;
     LinearState conv_;
+    std::deque<Window> windows_;
     std::string prefix_;
-    uint32_t max_seq_len_ = 0, position_ = 0;
+    uint32_t max_seq_len_ = 0, position_ = 0, intact_ = 0;
 };
 
 }  // namespace

@@ -29,6 +29,13 @@ constexpr uint64_t kStepReserve = 1280 * kMiB;
 // cada imagen; con el tope de 2.304 parches, unos 300 MiB.
 constexpr uint64_t kVisionReserve = 384 * kMiB;
 constexpr uint32_t kMinSlots = 32;
+
+// HELIOS_INKLING_ANILLO=no guarda todas las posiciones también en las capas locales, como antes del
+// 2026-12-13: para comparar el anillo con el modelo real (mismas tandas, mismos logits).
+bool ring_wanted() {
+    const char* value = getenv("HELIOS_INKLING_ANILLO");
+    return !(value && std::string(value) == "no");
+}
 constexpr uint32_t kWindowDefault = 8192, kWindowMin = 2048, kWindowStep = 1024;
 
 // Sus marcas de chat (chat_template.jinja del modelo). El HNF no las trae.
@@ -92,11 +99,11 @@ bool Model::plan_inkling2(Impl& s, const Config& config, uint32_t& window, std::
     const ModelConfig& c = s.loader.config();
     const uint64_t experts = uint64_t(c.get<int64_t>("moe_experts", 0));
     const uint64_t top_k = uint64_t(c.get<int64_t>("moe_top_k", 0));
-    const uint64_t layers = c.num_hidden_layers();
-    const uint64_t loop = uint64_t(c.get<int64_t>("loop_end", 0) - c.get<int64_t>("loop_start", 0));
-    const uint64_t passes = uint64_t(std::max<int64_t>(1, c.get<int64_t>("loop_passes", 1)));
-    const uint64_t effective = layers + (passes - 1) * loop;
-    const uint64_t kv_per_token = effective * 2 * c.num_key_value_heads() * c.head_dim() * sizeof(uint16_t);
+    // Las capas locales guardan un anillo de ventana + kStepRows: casi todo el K/V de una ventana
+    // larga es de las globales (inkling2_model.hpp).
+    const auto kv_bytes = [&](uint64_t n) {
+        return Inkling2Model::kv_bytes(c, uint32_t(n), ring_wanted() ? kStepRows : uint32_t(n));
+    };
     if (!experts || top_k >= experts) {
         *error = "Inkling 2: el HNF no trae los expertos (moe_experts, moe_top_k)";
         return false;
@@ -122,7 +129,7 @@ bool Model::plan_inkling2(Impl& s, const Config& config, uint32_t& window, std::
         reserve = strtoull(custom, nullptr, 10) * kMiB;
     }
     const auto slots_for = [&](uint64_t n) -> uint64_t {
-        const uint64_t used = dense + reserve + kv_per_token * n;
+        const uint64_t used = dense + reserve + kv_bytes(n);
         return free_bytes > used ? std::min(experts, (free_bytes - used) / per_slot) : 0;
     };
     const uint32_t limit = c.get<uint32_t>("max_position_embeddings", 0);
@@ -148,10 +155,10 @@ bool Model::plan_inkling2(Impl& s, const Config& config, uint32_t& window, std::
     }
     if (slots >= experts) s.placement.expert_cache_slots = 0;   // todos caben: sin caché
     s.placement.fit = Gemma4Fit::Single;
-    s.placement.primary_bytes = dense + kv_per_token * window + per_slot * std::min<uint64_t>(slots, experts);
+    s.placement.primary_bytes = dense + kv_bytes(window) + per_slot * std::min<uint64_t>(slots, experts);
     s.loader.set_expert_cache_slots(s.placement.expert_cache_slots);
     std::cerr << "[modelo] Inkling 2: densos " << (dense >> 20) << " MiB, ventana " << window << " tokens (K/V "
-              << ((kv_per_token * window) >> 20) << " MiB), " << std::min<uint64_t>(slots, experts) << " de " << experts
+              << ((kv_bytes(window)) >> 20) << " MiB), " << std::min<uint64_t>(slots, experts) << " de " << experts
               << " expertos por capa en VRAM (" << (per_slot >> 20) << " MiB cada uno); libre "
               << (free_bytes >> 20) << " MiB, reserva " << (reserve >> 20) << " MiB" << std::endl;
     return true;
@@ -183,6 +190,10 @@ bool Model::finish_inkling2(Impl& s, std::string* error) {
 
     // El paso y sus búferes, compartidos por las sesiones; la caché de cada una la reserva su estado.
     s.inkling = std::make_unique<Inkling2Model>();
+    if (!ring_wanted()) {
+        s.inkling->use_ring(false);
+        std::cerr << "[modelo] Inkling 2: sin anillo en las capas locales (HELIOS_INKLING_ANILLO=no)" << std::endl;
+    }
     s.inkling->prepare(*s.engine, s.model_config, kStepRows, s.max_seq_len, 1, false);
     s.engine->tensors().allocate_and_register("input_tokens", {1, kPrefillChunk}, dtype::INT32());
     if (const uint32_t slots = s.placement.expert_cache_slots) {
@@ -212,7 +223,7 @@ bool Model::finish_inkling2(Impl& s, std::string* error) {
     size_t free_bytes = 0, total = 0;
     if (cudaMemGetInfo(&free_bytes, &total) == cudaSuccess) {
         std::cerr << "[modelo] Inkling 2 cargado: quedan " << (free_bytes >> 20) << " MiB libres para la caché K/V ("
-                  << ((s.inkling->kv_bytes_per_token() * s.max_seq_len) >> 20) << " MiB por sesión)" << std::endl;
+                  << (s.inkling->kv_bytes(s.max_seq_len) >> 20) << " MiB por sesión)" << std::endl;
     }
     return true;
 }

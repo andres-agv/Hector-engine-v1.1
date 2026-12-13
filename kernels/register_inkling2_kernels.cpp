@@ -73,15 +73,18 @@ void register_inkling2_kernels(Engine& engine) {
         if (!x || !out) throw std::runtime_error("INK_HEAD_NORM: faltan tensores");
         const int heads = static_cast<int>(cmd.get<uint32_t>("heads", 0)), dim = static_cast<int>(cmd.get<uint32_t>("dim", 0));
         const bool out_half = is_half(out, "INK_HEAD_NORM");
-        const size_t offset = size_t(cmd.get<uint32_t>("out_row", 0)) * heads * dim * (out_half ? 2 : 4);
-        if ((size_t(cmd.get<uint32_t>("out_row", 0)) + rows_of(cmd)) * heads * dim > out->numel()) {
+        const uint32_t out_row = cmd.get<uint32_t>("out_row", 0), ring = cmd.get<uint32_t>("ring", 0);
+        // En anillo, las filas dan la vuelta: basta con que el anillo quepa y las filas no se pisen.
+        const size_t rows_needed = ring ? size_t(ring) : size_t(out_row) + rows_of(cmd);
+        if (rows_needed * heads * dim > out->numel() || (ring && uint32_t(rows_of(cmd)) > ring)) {
             throw std::runtime_error("INK_HEAD_NORM: la salida no cabe");
         }
         launch_inkling_head_norm(x->ptr, is_half(x, "INK_HEAD_NORM"), scale ? as_fp16_const(scale) : nullptr,
-                                 static_cast<char*>(out->ptr) + offset, out_half, rows_of(cmd), heads, dim,
+                                 out->ptr, out_half, rows_of(cmd), heads, dim,
                                  static_cast<int>(cmd.get<uint32_t>("mode", 0)), cmd.get<float>("clip", 0.0f),
                                  cmd.get<float>("eps", 1e-6f), static_cast<int>(cmd.get<uint32_t>("position", 0)),
-                                 cmd.get<float>("floor", 1.0f), cmd.get<float>("alpha", 0.0f), ctx.stream);
+                                 cmd.get<float>("floor", 1.0f), cmd.get<float>("alpha", 0.0f),
+                                 static_cast<int>(out_row), static_cast<int>(ring), ctx.stream);
     });
     // q, k, v, rel, tabla, sumidero → salida.
     engine.register_kernel(id("ink_attention"), [](ExecContext& ctx, const Command& cmd) {
@@ -93,7 +96,7 @@ void register_inkling2_kernels(Engine& engine) {
                                  static_cast<int>(cmd.get<uint32_t>("kv_heads", 0)), static_cast<int>(cmd.get<uint32_t>("dim", 0)),
                                  static_cast<int>(table->shape[0]), static_cast<int>(table->shape[1]),
                                  static_cast<int>(cmd.get<uint32_t>("position", 0)), static_cast<int>(cmd.get<uint32_t>("window", 0)),
-                                 ctx.stream);
+                                 static_cast<int>(cmd.get<uint32_t>("ring", 0)), ctx.stream);
     });
     engine.register_kernel(id("ink_gate_input"), [](ExecContext& ctx, const Command& cmd) {
         TensorInfo* h = ctx.in(0); TensorInfo* m = ctx.in(1);

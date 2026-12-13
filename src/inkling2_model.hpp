@@ -13,8 +13,11 @@
 //   pasada de cada capa es una «capa efectiva» con su caché K/V y sus estados de convolución.
 // - MoE con enrutador sigmoide y SwiGLU con softcaps.
 //
-// El residuo va en FP32; lo que entra a una GEMM, en FP16. La caché K/V guarda posiciones desde la
-// 0 hasta `max_context` (las locales también, de momento).
+// El residuo va en FP32; lo que entra a una GEMM, en FP16. La caché K/V de las capas globales guarda
+// posiciones desde la 0 hasta `max_context`; la de las locales, un anillo de ventana + filas del paso
+// (la posición j en el puesto j % puestos): con 30k de contexto, 1,3 GB en vez de 5,6 (2026-12-13).
+// Rebobinar un anillo pide que la ventana anterior siga en él: ring_window_bytes(), save_ring() y
+// restore_ring() la copian para las copias de la sesión.
 #pragma once
 
 #include "command.hpp"
@@ -22,6 +25,7 @@
 #include "engine.hpp"
 #include "hnf_loader.hpp"
 
+#include <algorithm>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -61,10 +65,28 @@ public:
     // sin él, tensores propios a cero.
     void allocate_state(Engine& engine, const std::string& prefix, uint32_t max_context, float* block = nullptr);
     size_t state_bytes() const;
-    // Lo que ocupa la caché K/V por posición.
-    size_t kv_bytes_per_token() const {
-        return size_t(shape_.effective_layers()) * 2 * shape_.kv_heads * shape_.head_dim * sizeof(uint16_t);
+    // Lo que ocupa la caché K/V de una conversación de `max_context` posiciones con pasos de hasta
+    // `step_rows` filas; la estática, con lo que dice el HNF, para el plan de memoria antes de cargar.
+    static uint64_t kv_bytes(const ModelConfig& config, uint32_t max_context, uint32_t step_rows);
+    uint64_t kv_bytes(uint32_t max_context) const;
+    // Los puestos de la caché de una capa local, y el anillo que ven los kernels (0: no hace falta,
+    // la caché ya tiene todas las posiciones).
+    uint32_t local_slots(uint32_t max_context) const {
+        return ring_ ? std::min<uint32_t>(max_context, shape_.window + max_rows_) : max_context;
     }
+    // Sin anillo, todas las posiciones también en las locales (para compararlo en Inkling2RingTest).
+    // Antes de prepare() o de allocate_state().
+    void use_ring(bool on) { ring_ = on; }
+    uint32_t ring(uint32_t max_context) const {
+        return local_slots(max_context) < max_context ? local_slots(max_context) : 0;
+    }
+    // La ventana de las capas locales que necesita la posición `position` para seguir: las posiciones
+    // [position - ventana, position) de cada capa local efectiva, K y V. save_ring la copia a `dst`
+    // (ring_window_bytes(), en RAM) y restore_ring la devuelve a sus puestos. Sincronizan.
+    size_t ring_window_bytes() const;
+    void save_ring(Engine& engine, const std::string& prefix, uint32_t max_context, uint32_t position, char* dst) const;
+    void restore_ring(Engine& engine, const std::string& prefix, uint32_t max_context, uint32_t position,
+                      const char* src) const;
     void release_state(Engine& engine, const std::string& prefix);
     void reset_state(Engine& engine, const std::string& prefix);
     // La conversación que leen y escriben los pasos siguientes.
@@ -116,6 +138,7 @@ private:
     uint32_t max_rows_ = 0, max_context_ = 0, cache_slots_ = 0, logit_rows_ = 1;
     std::string state_ = kDefaultState;   // prefijo de la conversación en uso
     bool default_state_ = false;           // prepare() reservó la del prefijo por defecto
+    bool ring_ = true;
     std::vector<std::string> owned_;     // búferes propios (con @ si son de filas)
     std::vector<std::string> per_row_;   // nombres que se ven con las filas del paso
 };

@@ -12,6 +12,8 @@ se comprueba la estructura y que dos caminos que tienen que dar lo mismo lo den.
 - El formato del motor (sin preformatear) da el mismo texto que el prompt equivalente preformateado:
   el esfuerzo en un system y la imagen en su propio mensaje, como en la plantilla.
 - Un marcador sin adjunto es image_marker_mismatch.
+- Rebobinar a un ancla que el anillo de las capas locales ya ha pisado (un turno de más de un anillo en
+  medio) recupera su ventana guardada: reaprovecha lo mismo y da el mismo texto que sin ese turno.
 """
 import json
 import subprocess
@@ -111,9 +113,33 @@ def main():
         lost = until("error", "x")
         check(lost["code"] == "image_marker_mismatch", f"un marcador sin imagen dio {lost['code']}")
 
+        # El anillo: con --ctx 4096 y tandas de 1024, las capas locales del sintético (ventana 16)
+        # guardan 1040 puestos. B mete más que eso después del ancla del final de A; C vuelve a ella.
+        start = effort + "<|message_user|><|content_text|>hola<|end_message|>"
+        filler = " ".join(f"palabra{i}" for i in range(700))
+        later = start + "<|message_user|><|content_text|>otra cosa<|end_message|>"
+
+        def path(with_long):
+            reset("r" + str(with_long))
+            turn("A", start, True, reuse=True)
+            if with_long:
+                long_turn = turn("B", start + "<|message_user|><|content_text|>" + filler + "<|end_message|>", True,
+                                 reuse=True)
+                check(long_turn["usage"]["prefill_tokens"] > 1100, f"B no da la vuelta al anillo: {long_turn['usage']}")
+            return turn("C", later, True, reuse=True)
+
+        short = path(False)
+        wrapped = path(True)
+        check(short["usage"]["prefill_reused"] > 0, f"C no reaprovechó nada: {short['usage']}")
+        check(wrapped["usage"]["prefill_reused"] == short["usage"]["prefill_reused"],
+              f"tras dar la vuelta al anillo reaprovecha {wrapped['usage']['prefill_reused']} en vez de "
+              f"{short['usage']['prefill_reused']}")
+        check(wrapped["visible_text"] == short["visible_text"],
+              f"tras dar la vuelta al anillo, otro texto: {wrapped['visible_text']!r} / {short['visible_text']!r}")
+
         send({"type": "shutdown", "request_id": "end"})
         until("result", "end")
-        print("PASS runtime Inkling 2: texto, formato con imagen, rejilla, reaprovechar y marcador sin imagen")
+        print("PASS runtime Inkling 2: texto, formato con imagen, rejilla, reaprovechar, marcador sin imagen y anillo")
         return 0
     finally:
         try:

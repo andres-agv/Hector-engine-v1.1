@@ -30,15 +30,17 @@ void launch_inkling_block_res(const InklingStates& states, const float* current,
 void launch_inkling_conv(const half* x, const half* weight, const half* dynamic, float* state, void* out, bool out_half,
                          int rows, int channels, int kernel, int heads, cudaStream_t stream);
 // Norma por cabeza de [filas, heads, dim]. Modo 0: × escala (si la hay), recorte L2 a `clip` y, con
-// alpha > 0, × (1 + alpha·ln(max((pos+1)/floor, 1))). Modo 1: RMSNorm sin peso con `eps`.
+// alpha > 0, × (1 + alpha·ln(max((pos+1)/floor, 1))). Modo 1: RMSNorm sin peso con `eps`. La fila t
+// se escribe en la fila out_row + t de `out`, o en (out_row + t) % ring si ring > 0.
 void launch_inkling_head_norm(const void* x, bool x_half, const half* scale, void* out, bool out_half, int rows, int heads,
                               int dim, int mode, float clip, float eps, int position0, float floor_, float alpha,
-                              cudaStream_t stream);
+                              int out_row, int ring, cudaStream_t stream);
 // Atención sin RoPE: q [filas, heads, dim]; k y v [posiciones, kv_heads, dim] desde la 0; rel
 // [filas, heads, rel_dim] FP32; tabla [rel_dim, extent]; sumidero [filas, heads]. window 0: completa.
+// Con ring > 0, k y v son anillos de `ring` puestos (la posición j en el j % ring).
 void launch_inkling_attention(const half* q, const half* k, const half* v, const float* rel, const half* table,
                               const half* sink, half* out, int rows, int heads, int kv_heads, int dim, int rel_dim,
-                              int extent, int position0, int window, cudaStream_t stream);
+                              int extent, int position0, int window, int ring, cudaStream_t stream);
 // [rms(h), rms(m)] → [filas, 2·ancho] FP16, y (1 - tanh(f)) · h + tanh(g) · m.
 void launch_inkling_gate_input(const float* h, const float* m, half* out, int rows, int width, float eps, cudaStream_t stream);
 void launch_inkling_gate_mix(const float* h, const float* m, const half* f, const half* g, float* out, size_t count,

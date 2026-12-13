@@ -165,6 +165,84 @@ size_t Inkling2Model::state_bytes() const {
     return size_t(s.effective_layers()) * (s.conv - 1) * (2 * s.kv_heads * s.head_dim + 2 * s.hidden) * sizeof(float);
 }
 
+uint64_t Inkling2Model::kv_bytes(const ModelConfig& config, uint32_t max_context, uint32_t step_rows) {
+    const std::string types = config.get<std::string>("layer_types", "");
+    const uint64_t start = uint64_t(config.get<int64_t>("loop_start", 0)), end = uint64_t(config.get<int64_t>("loop_end", 0));
+    const uint64_t passes = uint64_t(std::max<int64_t>(1, config.get<int64_t>("loop_passes", 1)));
+    const uint64_t window = uint64_t(config.get<int64_t>("sliding_window", 0));
+    const uint64_t local = std::min<uint64_t>(max_context, window + step_rows);
+    uint64_t positions = 0;
+    for (uint64_t l = 0; l < types.size(); ++l) {
+        const uint64_t runs = l >= start && l < end ? passes : 1;
+        positions += runs * (types[l] == 'g' ? max_context : local);
+    }
+    return positions * 2 * config.num_key_value_heads() * config.head_dim() * sizeof(uint16_t);
+}
+
+uint64_t Inkling2Model::kv_bytes(uint32_t max_context) const {
+    uint64_t positions = 0;
+    for (uint32_t e = 0; e < shape_.effective_layers(); ++e) {
+        positions += shape_.global(layer_of(e)) ? max_context : local_slots(max_context);
+    }
+    return positions * 2 * shape_.kv_heads * shape_.head_dim * sizeof(uint16_t);
+}
+
+size_t Inkling2Model::ring_window_bytes() const {
+    size_t locals = 0;
+    for (uint32_t e = 0; e < shape_.effective_layers(); ++e) locals += shape_.global(layer_of(e)) ? 0 : 1;
+    return locals * 2 * shape_.window * shape_.kv_heads * shape_.head_dim * sizeof(uint16_t);
+}
+
+// Las posiciones [position - ventana, position) de cada capa local en el orden de las capas, K y V,
+// cada una de la ventana completa (lo que falta al principio de la conversación, sin tocar). En el
+// anillo pueden ser dos trozos.
+namespace {
+template <typename Copy>
+void walk_ring(const Inkling2Model& model, Engine& engine, const std::string& prefix, uint32_t max_context,
+               uint32_t position, Copy copy) {
+    const auto& s = model.shape();
+    const size_t row = size_t(s.kv_heads) * s.head_dim * sizeof(uint16_t), window = size_t(s.window) * row;
+    const uint32_t slots = model.local_slots(max_context);
+    const uint32_t first = position > s.window ? position - s.window : 0;
+    size_t at = 0;
+    for (uint32_t e = 0; e < s.effective_layers(); ++e) {
+        if (s.global(model.layer_of(e))) continue;
+        for (const char* what : {"k", "v"}) {
+            const TensorInfo& t = engine.tensors().at(prefix + std::to_string(e) + "." + what);
+            char* base = static_cast<char*>(t.ptr);
+            size_t offset = at + size_t(first + s.window - position) * row;
+            for (uint32_t p = first; p < position;) {
+                const uint32_t slot = p % slots, run = std::min(position - p, slots - slot);
+                copy(base + size_t(slot) * row, offset, size_t(run) * row);
+                offset += size_t(run) * row;
+                p += run;
+            }
+            at += window;
+        }
+    }
+}
+}  // namespace
+
+void Inkling2Model::save_ring(Engine& engine, const std::string& prefix, uint32_t max_context, uint32_t position,
+                              char* dst) const {
+    engine.sync();
+    walk_ring(*this, engine, prefix, max_context, position, [&](char* device, size_t offset, size_t bytes) {
+        if (cudaMemcpy(dst + offset, device, bytes, cudaMemcpyDeviceToHost) != cudaSuccess) {
+            throw std::runtime_error("Inkling 2: no pude copiar la ventana de las capas locales");
+        }
+    });
+}
+
+void Inkling2Model::restore_ring(Engine& engine, const std::string& prefix, uint32_t max_context, uint32_t position,
+                                 const char* src) const {
+    engine.sync();
+    walk_ring(*this, engine, prefix, max_context, position, [&](char* device, size_t offset, size_t bytes) {
+        if (cudaMemcpy(device, src + offset, bytes, cudaMemcpyHostToDevice) != cudaSuccess) {
+            throw std::runtime_error("Inkling 2: no pude devolver la ventana de las capas locales");
+        }
+    });
+}
+
 void Inkling2Model::allocate_state(Engine& engine, const std::string& prefix, uint32_t max_context, float* block) {
     const Shape& s = shape_;
     const uint32_t H = s.hidden, KVD = s.kv_heads * s.head_dim;
@@ -186,8 +264,9 @@ void Inkling2Model::allocate_state(Engine& engine, const std::string& prefix, ui
         at += size_t(s.conv - 1) * width;
     };
     for (uint32_t e = 0; e < s.effective_layers(); ++e) {
-        engine.tensors().allocate_and_register(KV(e, "k"), {max_context, KVD}, dtype::FP16());
-        engine.tensors().allocate_and_register(KV(e, "v"), {max_context, KVD}, dtype::FP16());
+        const uint32_t slots = s.global(layer_of(e)) ? max_context : local_slots(max_context);
+        engine.tensors().allocate_and_register(KV(e, "k"), {slots, KVD}, dtype::FP16());
+        engine.tensors().allocate_and_register(KV(e, "v"), {slots, KVD}, dtype::FP16());
         conv_state(KV(e, "ck"), KVD);
         conv_state(KV(e, "cv"), KVD);
         conv_state(KV(e, "ca"), H);
@@ -347,7 +426,7 @@ CommandBuffer Inkling2Model::layer(uint32_t e, uint32_t rows, uint32_t position,
         c.set("rows", rows).set("kernel", s.conv).set("heads", s.kv_heads);
         cb.add_op(ink_op("ink_head_norm"), KV(e, which)).in({S(std::string(which) + "c")}).set("rows", rows)
             .set("heads", s.kv_heads).set("dim", s.head_dim).set("mode", key ? 0u : 1u).set("clip", s.qk_clip)
-            .set("eps", s.eps).set("out_row", position);
+            .set("eps", s.eps).set("out_row", position).set("ring", global ? 0u : ring(max_context_));
     }
     matmul(S("rel_raw"), nq, "attn.rel_proj.weight");
     cb.add_op(ink_op("ink_head_norm"), S("rel")).in({S("rel_raw"), L(l, "attn.rel_scale")}).set("rows", rows).set("heads", s.heads)
@@ -357,7 +436,7 @@ CommandBuffer Inkling2Model::layer(uint32_t e, uint32_t rows, uint32_t position,
     cb.add_op(ink_op("ink_attention"), S("att"))
         .in({S("qn"), KV(e, "k"), KV(e, "v"), S("rel"), L(l, "attn.rel_table"), S("sink")})
         .set("rows", rows).set("heads", s.heads).set("kv_heads", s.kv_heads).set("dim", s.head_dim)
-        .set("position", position).set("window", global ? 0u : s.window);
+        .set("position", position).set("window", global ? 0u : s.window).set("ring", global ? 0u : ring(max_context_));
     matmul(S("gate"), nq, "attn.gate.weight");
     cb.add_op(ink_op("sigmoid_mul"), S("att")).in({S("att"), S("gate")}).set("count", rows * s.heads * s.head_dim);
     matmul(S("o"), S("att"), "attn.o_proj.weight");

@@ -169,11 +169,16 @@ __global__ void conv_kernel(const half* __restrict__ x, const half* __restrict__
 // Una cabeza de una fila por bloque. Modo 0: escala por cabeza (si la hay), recorte L2 a `clip` y,
 // con `alpha` > 0, la escala logarítmica de la posición. Modo 1: RMSNorm sin peso.
 template <typename In, typename Out>
+// La fila t va a la fila out_row + t de la salida o, con `ring` > 0, a (out_row + t) % ring: la caché
+// K/V de una capa local es un anillo de `ring` puestos.
 __global__ void head_norm_kernel(const In* __restrict__ x, const half* __restrict__ scale, Out* __restrict__ out, int heads,
-                                 int dim, int mode, float clip, float eps, int position0, float floor_, float alpha) {
+                                 int dim, int mode, float clip, float eps, int position0, float floor_, float alpha,
+                                 int out_row, int ring) {
     __shared__ float shared[32];
     const int t = blockIdx.x / heads, h = blockIdx.x % heads, d = threadIdx.x;
     const size_t at = (size_t(t) * heads + h) * dim + d;
+    const int row = ring > 0 ? (out_row + t) % ring : out_row + t;
+    const size_t to = (size_t(row) * heads + h) * dim + d;
     float v = d < dim ? load(x, at) : 0.0f;
     if (mode == 1) {
         v *= rsqrtf(block_sum(v * v, shared) / dim + eps);
@@ -183,17 +188,18 @@ __global__ void head_norm_kernel(const In* __restrict__ x, const half* __restric
         v *= fminf(clip / (norm + 1e-6f), 1.0f);
         if (alpha > 0.0f) v *= 1.0f + alpha * logf(fmaxf(float(position0 + t + 1) / floor_, 1.0f));
     }
-    if (d < dim) store(out, at, v);
+    if (d < dim) store(out, to, v);
 }
 
 // Atención de una consulta y una cabeza por bloque, con D hilos (D ≤ 128). Puntuación
 // q·k/√D + sesgo(distancia) con sesgo = rel[t,h,:]·tabla[:, distancia] si distancia < alcance, y un
-// sumidero por token y cabeza (logit extra de valor 0). Ventana: claves a distancia < window.
+// sumidero por token y cabeza (logit extra de valor 0). Ventana: claves a distancia < window. Con
+// `ring` > 0, la clave de la posición j está en el puesto j % ring (ring ≥ window - 1 + filas del paso).
 constexpr int kKeyTile = 128;
 __global__ void attention_kernel(const half* __restrict__ q, const half* __restrict__ k, const half* __restrict__ v,
                                  const float* __restrict__ rel, const half* __restrict__ table, const half* __restrict__ sink,
                                  half* __restrict__ out, int heads, int kv_heads, int dim, int rel_dim, int extent,
-                                 int position0, int window, float scale) {
+                                 int position0, int window, int ring, float scale) {
     __shared__ float sq[128], srel[32], sp[kKeyTile], shared[32];
     const int t = blockIdx.x / heads, h = blockIdx.x % heads, kvh = h / (heads / kv_heads);
     const int p = position0 + t;
@@ -206,7 +212,8 @@ __global__ void attention_kernel(const half* __restrict__ q, const half* __restr
         const int j = j0 + threadIdx.x;
         float s = -INFINITY;
         if (threadIdx.x < kKeyTile && j <= p) {
-            const half* kr = k + (size_t(j) * kv_heads + kvh) * dim;
+            const int slot = ring > 0 ? j % ring : j;
+            const half* kr = k + (size_t(slot) * kv_heads + kvh) * dim;
             float dot = 0.0f;
             for (int d = 0; d < dim; ++d) dot += sq[d] * __half2float(kr[d]);
             s = dot * scale;
@@ -228,7 +235,10 @@ __global__ void attention_kernel(const half* __restrict__ q, const half* __restr
         m = new_m;
         if (threadIdx.x < dim) {
             const int count = min(kKeyTile, p - j0 + 1);
-            for (int i = 0; i < count; ++i) acc += sp[i] * __half2float(v[(size_t(j0 + i) * kv_heads + kvh) * dim + threadIdx.x]);
+            for (int i = 0; i < count; ++i) {
+                const int slot = ring > 0 ? (j0 + i) % ring : j0 + i;
+                acc += sp[i] * __half2float(v[(size_t(slot) * kv_heads + kvh) * dim + threadIdx.x]);
+            }
         }
         __syncthreads();
     }
@@ -306,25 +316,25 @@ void launch_inkling_conv(const half* x, const half* weight, const half* dynamic,
 
 void launch_inkling_head_norm(const void* x, bool x_half, const half* scale, void* out, bool out_half, int rows, int heads,
                               int dim, int mode, float clip, float eps, int position0, float floor_, float alpha,
-                              cudaStream_t stream) {
+                              int out_row, int ring, cudaStream_t stream) {
     if (dim > 1024) throw std::invalid_argument("Inkling 2: cabeza demasiado ancha");
     if (rows <= 0) return;
     const int threads = ((dim + 31) / 32) * 32;
     const dim3 grid(rows * heads);
-    if (x_half && out_half) head_norm_kernel<<<grid, threads, 0, stream>>>((const half*)x, scale, (half*)out, heads, dim, mode, clip, eps, position0, floor_, alpha);
-    else if (x_half) head_norm_kernel<<<grid, threads, 0, stream>>>((const half*)x, scale, (float*)out, heads, dim, mode, clip, eps, position0, floor_, alpha);
-    else if (out_half) head_norm_kernel<<<grid, threads, 0, stream>>>((const float*)x, scale, (half*)out, heads, dim, mode, clip, eps, position0, floor_, alpha);
-    else head_norm_kernel<<<grid, threads, 0, stream>>>((const float*)x, scale, (float*)out, heads, dim, mode, clip, eps, position0, floor_, alpha);
+    if (x_half && out_half) head_norm_kernel<<<grid, threads, 0, stream>>>((const half*)x, scale, (half*)out, heads, dim, mode, clip, eps, position0, floor_, alpha, out_row, ring);
+    else if (x_half) head_norm_kernel<<<grid, threads, 0, stream>>>((const half*)x, scale, (float*)out, heads, dim, mode, clip, eps, position0, floor_, alpha, out_row, ring);
+    else if (out_half) head_norm_kernel<<<grid, threads, 0, stream>>>((const float*)x, scale, (half*)out, heads, dim, mode, clip, eps, position0, floor_, alpha, out_row, ring);
+    else head_norm_kernel<<<grid, threads, 0, stream>>>((const float*)x, scale, (float*)out, heads, dim, mode, clip, eps, position0, floor_, alpha, out_row, ring);
     check(cudaGetLastError(), "norma por cabeza");
 }
 
 void launch_inkling_attention(const half* q, const half* k, const half* v, const float* rel, const half* table,
                               const half* sink, half* out, int rows, int heads, int kv_heads, int dim, int rel_dim,
-                              int extent, int position0, int window, cudaStream_t stream) {
+                              int extent, int position0, int window, int ring, cudaStream_t stream) {
     if (dim > 128 || rel_dim > 32 || heads % kv_heads) throw std::invalid_argument("Inkling 2: forma de la atención");
     if (rows <= 0) return;
     attention_kernel<<<rows * heads, 128, 0, stream>>>(q, k, v, rel, table, sink, out, heads, kv_heads, dim, rel_dim, extent,
-                                                       position0, window, 1.0f / sqrtf(float(dim)));
+                                                       position0, window, ring, 1.0f / sqrtf(float(dim)));
     check(cudaGetLastError(), "atención");
 }
 
