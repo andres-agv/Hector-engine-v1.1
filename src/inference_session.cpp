@@ -113,6 +113,7 @@ bool InferenceSession::attach(std::shared_ptr<Model> model, std::string* error,
         // conversacion. Compartirlo haria que lo dicho en una sesion frenara
         // las palabras de la otra.
         s.sampler.set_penalty_window(M.penalty_window);
+        s.sampler.set_banned_tokens(M.prompt_only_tokens);
         if (M.seed) s.sampler.set_seed(static_cast<uint64_t>(M.seed));
         s.sample_config = s.build_sampling(M.base_temperature);
         s.info.max_seq_len = s.kv_config.max_seq_len;

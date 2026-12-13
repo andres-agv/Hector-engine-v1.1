@@ -3,6 +3,7 @@
 // la ventana automática con la VRAM que queda.
 
 #include "inference_session_internal.hpp"
+#include "prompt_only_tokens.hpp"
 #include "qwen35_vision_adapter.hpp"
 #include "tool_format.hpp"
 #include "vram_budget.hpp"
@@ -626,6 +627,25 @@ std::shared_ptr<Model> Model::load(const Config& config, std::string* error) {
             s.info.chat_image = s.chat.image;
         if (s.multimodal && s.multimodal->marker_token(AttachmentKind::AudioPcmF32) >= 0)
             s.info.chat_audio = s.chat.audio;
+        // Lo que solo escribe el prompt: el muestreo de cada sesión lo veta.
+        {
+            std::vector<const ModelConfig*> configs = {&s.model_config};
+            for (BlockID block : {BLOCK_VISION, BLOCK_AUDIO})
+                if (s.loader.has_config_for_block(block)) configs.push_back(&s.loader.config_for_block(block));
+            std::vector<int32_t> writes = {s.turn_start, s.turn_end, s.eos_id};
+            if (s.think_open) writes.push_back(*s.think_open);
+            if (s.think_close) writes.push_back(*s.think_close);
+            for (const std::string& mark : {s.chat.think_open, s.chat.think_close})
+                if (const auto id = s.tokenizer->token_to_id(mark)) writes.push_back(*id);
+            const HTFTokenizer& tok = *s.tokenizer;
+            s.prompt_only_tokens = prompt_only_tokens(
+                configs, {s.chat.image, s.chat.audio},
+                [&](const std::string& text) { return tok.encode(text); },
+                [&](int32_t id) { return tok.is_added_token(id); }, writes);
+            std::cerr << "[modelo] tokens vetados al generar (solo del prompt):";
+            for (int32_t id : s.prompt_only_tokens) std::cerr << ' ' << tok.id_to_token(id);
+            std::cerr << std::endl;
+        }
         // Y cómo llama a herramientas, si su plantilla sabe ofrecérselas.
         {
             const ToolFormat tools = detect_tool_format(

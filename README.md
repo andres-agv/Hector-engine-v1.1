@@ -159,6 +159,10 @@ safetensors; los convierte [Hector-convert-v10](https://github.com/andres-agv/He
   Qwen3.5 el estado de las capas lineales no se recorta: se vuelve a copias
   guardadas en los puntos donde un cliente que usa la plantilla del modelo se
   aparta del KV (ver `tools/RUNTIME_PROTOCOL.md`).
+- **Muestreo.** Temperatura, top-k (hasta 64), top-p y penalización de repetición, por turno.
+  Las marcas que solo escribe el prompt (las que rodean una imagen o un audio y su relleno) no se
+  generan nunca: el muestreo las veta. Salen del HNF, sin listas por modelo
+  (`src/prompt_only_tokens.hpp`), y el registro de carga las nombra.
 - **Servidor.** API de OpenAI con y sin streaming, carga y cambio de modelo en
   caliente, recorte de la conversación cuando no cabe.
 - **Runtime NDJSON.** Texto por fragmentos, progreso de prefill, cancelación

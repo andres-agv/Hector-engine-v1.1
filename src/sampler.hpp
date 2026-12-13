@@ -119,6 +119,11 @@ public:
     
     // Set max context window for penalty lookback
     void set_penalty_window(int window) { penalty_window_ = window; }
+
+    // Tokens que nunca se eligen, con cualquier configuración: los que solo puede
+    // escribir el prompt (las marcas de imagen y audio, `prompt_only_tokens`). Los
+    // fuera del vocabulario se ignoran al muestrear.
+    void set_banned_tokens(const std::vector<int32_t>& tokens);
     
     // ========================================
     // STATE
@@ -147,6 +152,10 @@ private:
     // GPU buffer for penalty counts
     void* penalty_gpu_ = nullptr;
     size_t penalty_gpu_size_ = 0;
+
+    // Los vetados, en la GPU.
+    std::vector<int32_t> banned_;
+    int32_t* banned_gpu_ = nullptr;
     
     // Ensure scratch is allocated
     void ensure_scratch(int vocab_size, int top_k);
@@ -186,6 +195,7 @@ inline Sampler::Sampler() {
 inline Sampler::~Sampler() {
     if (scratch_gpu_) cudaFree(scratch_gpu_);
     if (penalty_gpu_) cudaFree(penalty_gpu_);
+    if (banned_gpu_) cudaFree(banned_gpu_);
     if (result_gpu_) cudaFree(result_gpu_);
     delete result_cpu_;
 }

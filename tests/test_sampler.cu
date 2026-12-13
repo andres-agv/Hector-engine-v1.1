@@ -6,6 +6,10 @@
 // - top_k = 0 es kDefaultTopK, no «sin límite».
 // - top_k = 1, o un top_p muy pequeño, eligen el más probable, como temperatura 0.
 // - Con top_k = 8 salen varios distintos y ninguno fuera de los ocho primeros.
+// - Un token vetado (las marcas que solo escribe el prompt) no sale nunca, aunque sea
+//   el más probable, con temperatura 0 o sin ella; y la lista sale bien del HNF
+//   (`prompt_only_tokens`), sin vetar texto normal ni las marcas que el modelo escribe.
+#include "prompt_only_tokens.hpp"
 #include "sampler.hpp"
 
 #include <cuda_fp16.h>
@@ -96,6 +100,53 @@ int main() {
         config.top_p = 0.9f;
         config.temperature = 0.0f;
         require(seen[sampler.sample(gpu, vocab, config)] == seen[order[0]], "temperature 0 is not the most likely");
+
+        // Veto: los tres más probables no pueden salir, con penalizaciones o sin ellas.
+        sampler.set_banned_tokens({order[0], order[1], order[2], vocab + 5});
+        for (float temperature : {0.0f, 1.0f}) {
+            config.temperature = temperature;
+            config.top_k = 1;
+            config.top_p = 1.0f;
+            for (float rep : {1.0f, 1.3f}) {
+                config.repetition_penalty = rep;
+                sampler.add_context(order[10]);
+                const int32_t token = sampler.sample(gpu, vocab, config);
+                require(seen[token] == seen[order[3]], "a banned token was chosen");
+            }
+            config.repetition_penalty = 1.0f;
+            config.top_k = 64;
+            for (int i = 0; i < 200; i++) {
+                const int32_t token = sampler.sample(gpu, vocab, config);
+                require(token != order[0] && token != order[1] && token != order[2],
+                        "a banned token was sampled");
+            }
+        }
+        sampler.set_banned_tokens({});
+        config.temperature = 0.0f;
+        config.top_k = 1;
+        sampler.clear_context();
+        require(seen[sampler.sample(gpu, vocab, config)] == seen[order[0]], "clearing the ban did not work");
+
+        // La lista: ids de los bloques, marcadores que son tokens añadidos, nada de texto
+        // normal y nunca lo que el modelo escribe.
+        helios::ModelConfig text, vision;
+        text.params["vision_start_token_id"] = int64_t{900};
+        text.params["image_token_id"] = int64_t{902};
+        text.params["eos_token_id"] = int64_t{1};          // no es de adjuntos: no cuenta
+        vision.params["boi_token_id"] = int64_t{255999};
+        vision.params["eoi_token_id"] = int64_t{258882};
+        vision.params["image_token_id"] = int64_t{902};    // repetido: sale una vez
+        const auto encode = [](const std::string& t) -> std::vector<int32_t> {
+            if (t == "<|image|>") return {902};
+            if (t == "<|audio|>") return {903};
+            if (t == "[img]") return {10, 11, 12};          // texto normal
+            return {};
+        };
+        const auto added = [](int32_t id) { return id >= 900; };
+        const std::vector<int32_t> got = helios::prompt_only_tokens(
+            {&text, &vision, nullptr}, {"<|image|>", "<|audio|>", "[img]", ""}, encode, added, {258882});
+        const std::vector<int32_t> want = {900, 902, 903, 255999};
+        require(got == want, "prompt_only_tokens gave the wrong list");
 
         cudaFree(gpu);
         std::puts("SamplerTest OK");

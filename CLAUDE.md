@@ -810,6 +810,19 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
   paralelo, y medirlo. `SamplerTest` lo vigila sin modelo y `test_runtime_cancellation.py` por el
   protocolo (con un candidato, la temperatura alta da lo mismo que greedy). Comprobado en Windows con
   el Qwen3.5 9B: 71 pruebas, 52 pasan y 19 se saltan por modelos que no están en este equipo.
+- **Las marcas de adjuntos no se generan** (2026-12-13): el Gemma 4 12B (`hq44i-v52`, por Hex en el
+  móvil) soltó un `<image|>` en mitad de una frase («¿En qué puedo<image|>ayudarte?»); el motor pasa al
+  texto todo token generado. Ahora el muestreo veta los tokens que solo escribe el prompt
+  (`Sampler::set_banned_tokens`, `launch_ban_tokens`): los ids de adjuntos de cada bloque del HNF
+  (`image/boi/eoi/audio/boa/eoa/video/vision_start/vision_end_token_id`) y lo que escriben `chat_image` y
+  `chat_audio` si son tokens añadidos; nunca fin, turno ni razonamiento (`src/prompt_only_tokens.hpp`).
+  La carga los lista en el registro («tokens vetados al generar»). Cuesta una copia de los logits por
+  token (antes solo con penalizaciones). `SamplerTest` lo vigila sin modelo. Con el 12B en la 2080 Ti, a
+  temperatura 0, la release 2026.12.13 saca el `<image|>` («¿En qué puedo<image|>ayudarte hoy?»: ahí es el
+  token más probable) y el motor nuevo no; vetados `<|image>`, `<|image|>`, `<|audio|>` y `<image|>`; los
+  otros turnos, idénticos y a la misma velocidad (49-54 tok/s). Pasan las pruebas de sesiones y runtime con
+  modelo (imagen incluida). Un Gemma convertido sin bloque de visión no veta `<|image>`/`<image|>` (sus ids
+  van en ese bloque).
 - **El plan de carga mide la VRAM libre de verdad** (2026-12-12): `usable_vram` (`src/gemma4_split.cpp`)
   usaba solo `cudaMemGetInfo`; ahora se queda con lo menor de eso y `free_vram_bytes()`, como la ventana
   automática. Ese plan es el de todo contexto fijado a mano y el de todo modelo con caché de expertos o

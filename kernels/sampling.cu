@@ -418,5 +418,20 @@ void launch_window_penalty(
     );
 }
 
+// Tokens vetados: los que solo puede escribir el prompt (las marcas de imagen y
+// audio). Se les pone el menor valor finito de FP16, no -inf, para que la escala
+// de la temperatura no dé NaN; tras el softmax pesan cero. Uno fuera del
+// vocabulario se salta.
+__global__ void ban_tokens_kernel(half* __restrict__ logits,
+                                  const int32_t* __restrict__ ids, int n, int vocab) {
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < n && ids[i] >= 0 && ids[i] < vocab) logits[ids[i]] = __float2half(-65504.0f);
+}
+
+void launch_ban_tokens(half* logits, const int32_t* ids, int n, int vocab, cudaStream_t stream) {
+    if (n <= 0) return;
+    ban_tokens_kernel<<<(n + 127) / 128, 128, 0, stream>>>(logits, ids, n, vocab);
+}
+
 } // namespace kernels
 } // namespace helios

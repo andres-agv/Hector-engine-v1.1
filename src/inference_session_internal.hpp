@@ -149,6 +149,8 @@ struct Model::Impl {
     // Marcas de control que entran al KV pero no al texto visible (las de Inkling 2 entre el
     // razonamiento y la respuesta).
     std::vector<int32_t> silent_tokens;
+    // Los que solo puede escribir el prompt (marcas de adjuntos): el muestreo los veta.
+    std::vector<int32_t> prompt_only_tokens;
     // Lo que entra tras la marca de cierre cuando el motor corta el razonamiento.
     std::vector<int32_t> think_cut_tail;
     bool silent(int32_t token) const {

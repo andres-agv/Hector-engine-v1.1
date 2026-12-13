@@ -4,7 +4,8 @@
 // ============================================================================
 // Pipeline polimórfico:
 //   1. Copy logits to scratch (preserve original)
-//   2. Apply penalties (rep/freq/pres) based on context window
+//   2. Apply penalties (rep/freq/pres) based on context window, and ban the
+//      tokens only the prompt can write
 //   3. Temperature scaling
 //   4. Top-K / Top-P filtering
 //   5. Sample from distribution
@@ -26,6 +27,17 @@ namespace kernels {
     void launch_top_k(const half*, float*, int32_t*, int, int, cudaStream_t);
     void launch_sample_topk_gpu(const float*, const int32_t*, int32_t*, int, float, float, float, cudaStream_t);
     void launch_window_penalty(half*, const int32_t*, const int32_t*, int, float, float, float, cudaStream_t);
+    void launch_ban_tokens(half*, const int32_t*, int, int, cudaStream_t);
+}
+
+void Sampler::set_banned_tokens(const std::vector<int32_t>& tokens) {
+    if (banned_gpu_) cudaFree(banned_gpu_);
+    banned_gpu_ = nullptr;
+    banned_ = tokens;
+    if (banned_.empty()) return;
+    cudaMalloc(&banned_gpu_, banned_.size() * sizeof(int32_t));
+    cudaMemcpy(banned_gpu_, banned_.data(), banned_.size() * sizeof(int32_t),
+               cudaMemcpyHostToDevice);
 }
 
 // ============================================================================
@@ -114,12 +126,13 @@ int32_t Sampler::sample(
     bool needs_penalties = (config.repetition_penalty != 1.0f ||
                            config.frequency_penalty != 0.0f ||
                            config.presence_penalty != 0.0f) && !context_.empty();
-    
+    const int banned = (int)banned_.size();
+
     const half* working_logits = logits;
     half* mutable_logits = nullptr;
     
     // If we need to modify logits, work on a copy
-    if (needs_penalties) {
+    if (needs_penalties || banned > 0) {
         int top_k_eff = effective_top_k(config.top_k);
         ensure_scratch(vocab_size, top_k_eff);
         
@@ -130,7 +143,8 @@ int32_t Sampler::sample(
         cudaMemcpyAsync(mutable_logits, logits, vocab_size * sizeof(half),
                         cudaMemcpyDeviceToDevice, stream);
         
-        apply_penalties(mutable_logits, vocab_size, config, stream);
+        if (needs_penalties) apply_penalties(mutable_logits, vocab_size, config, stream);
+        kernels::launch_ban_tokens(mutable_logits, banned_gpu_, banned, vocab_size, stream);
         working_logits = mutable_logits;
     }
     

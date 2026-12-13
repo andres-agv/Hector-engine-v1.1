@@ -202,6 +202,12 @@ public:
     // Get ID by token string
     std::optional<int32_t> token_to_id(const std::string& token) const;
 
+    // Si el id es de un token añadido (las marcas del chat y de los adjuntos).
+    bool is_added_token(int32_t id) const {
+        for (const auto& t : added_tokens_) if (t.id == id) return true;
+        return false;
+    }
+
 private:
     // ========================================
     // PARSING
