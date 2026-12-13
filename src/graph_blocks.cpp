@@ -8,6 +8,7 @@
 
 #include "graph_builder.hpp"
 #include "graph_builder_internal.hpp"
+#include "qsa_state.hpp"
 #include "../kernels/kernels.hpp"
 #include <algorithm>
 #include <stdexcept>
@@ -160,6 +161,9 @@ void GraphBuilder::build_attention_block(
     if (cache) {
         std::string k_cache = cache->kv_prefix + ".layer" + std::to_string(layer_idx) + ".k";
         std::string v_cache = cache->kv_prefix + ".layer" + std::to_string(layer_idx) + ".v";
+        // Qwen4: el indexador QSA elige los grupos que mira cada fila (qsa_state.hpp, kernels/qsa.cu).
+        const bool qsa = arch.has_qsa();
+        if (qsa) build_qsa(cb, config, arch, layer_idx, seq_len, *cache);
         
         if (seq_len > 1) {
             // ============================================================
@@ -184,6 +188,7 @@ void GraphBuilder::build_attention_block(
                 c.set("past_len", cache->cache_position);
                 c.set("max_seq_len", cache->max_cache_len);
                 if (cache->key_limit) c.set("key_limit", cache->key_limit);
+                if (qsa) c.in(QsaState::mask_name(cache->kv_prefix)).set("qsa_ratio", arch.qsa_ratio);
             }
         } else {
             // ============================================================
@@ -203,8 +208,13 @@ void GraphBuilder::build_attention_block(
             cb.add_attention_cached(S("attn_out"), S("q"), k_cache, v_cache,
                                     H, KVH, HD, total_seq, cache->max_cache_len);
             cb.commands().back().set("device_pos", (uint32_t)1);
-            if (flash_decode_ && total_seq >= flash_decode_min_seq_) {
+            // Con QSA, flash desde el primer token: solo el flash decode lee la máscara, y el turno
+            // puede pasar del presupuesto a mitad de la respuesta.
+            if (flash_decode_ && (total_seq >= flash_decode_min_seq_ || qsa)) {
                 cb.commands().back().in(S("flash_partials")).set("flash_splits", kFlashDecodeSplits);
+                if (qsa) cb.commands().back().in(QsaState::mask_name(cache->kv_prefix)).set("qsa_ratio", arch.qsa_ratio);
+            } else if (qsa) {
+                throw std::runtime_error("GraphBuilder: el QSA del Qwen4 necesita el flash decode");
             }
         }
     } else {
@@ -228,6 +238,40 @@ void GraphBuilder::build_attention_block(
     
     // 6. Residual (deferred to fused add_rmsnorm in mlp_block)
     // cb.add_add(S("residual"), S("hidden"), S("attn_proj")); // FUSED into mlp_block
+}
+
+// El indexador QSA de una capa de atención del Qwen4: proyección, consultas rotadas y clave del
+// paso, grupos que se completan y selección por fila. Deja la máscara de la sesión.
+void GraphBuilder::build_qsa(CommandBuffer& cb, const ModelConfig& config, const ArchDescriptor& arch,
+                             uint32_t layer_idx, uint32_t seq_len, const KVCacheParams& cache) {
+    const auto& ops = OpTypeRegistry::instance();
+    int rot = int(float(config.head_dim()) * arch.partial_rotary_factor) / 2 * 2;
+    if (rot <= 0) rot = int(config.head_dim());
+    const bool device_pos = seq_len == 1;
+    const auto rope = [&](Command& c) {
+        c.set("seq_len", seq_len).set("position", cache.cache_position).set("rot", uint32_t(rot))
+            .set("theta", arch.rope_theta).set("rope_scaling_factor", arch.rope_scaling_factor)
+            .set("eps", config.rms_norm_eps());
+        if (device_pos) c.set("device_pos", 1u);
+        if (arch.rope_axes3) c.set("axes3", 1u).set("axes3_limit", arch.rope_axes3_limit);
+    };
+    cb.add_matmul(S("qsa_qk"), S("normed"), W(arch, layer_idx, "attn.indexer.qk.weight"));
+    cb.commands().back().set("seq_len", seq_len);
+    const std::string keys = QsaState::key_name(cache.kv_prefix, layer_idx);
+    const std::string groups = QsaState::group_name(cache.kv_prefix, layer_idx);
+    const std::string positions = QsaState::positions_name(cache.kv_prefix);
+    auto& index = cb.add_op(ops.get_id("qsa_index"), S("qsa_q"));
+    index.in({S("qsa_qk"), W(arch, layer_idx, "attn.indexer.q_norm.weight"), keys, positions});
+    index.set("heads", arch.qsa_heads);
+    rope(index);
+    auto& compress = cb.add_op(ops.get_id("qsa_compress"), groups);
+    compress.in({keys, positions, W(arch, layer_idx, "attn.indexer.k_norm.weight")});
+    compress.set("ratio", arch.qsa_ratio);
+    rope(compress);
+    auto& select = cb.add_op(ops.get_id("qsa_select"), QsaState::mask_name(cache.kv_prefix));
+    select.in({S("qsa_q"), groups, QsaState::scores_name(cache.kv_prefix)});
+    select.set("heads", arch.qsa_heads).set("ratio", arch.qsa_ratio).set("keep", arch.qsa_budget / arch.qsa_ratio);
+    rope(select);
 }
 
 // ============================================================================

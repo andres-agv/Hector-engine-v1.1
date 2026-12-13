@@ -89,5 +89,23 @@ private:
 void launch_ple_gate(const half* kn, const half* qn, const half* v, half* out, size_t rows, int n, int D,
                      cudaStream_t stream);
 
+// QSA del Qwen4 (kernels/qsa.cu). `qk` [filas, (heads + 1) · dim]: las consultas del indexador y su
+// clave. qsa_index deja la consulta normalizada y rotada en q_out [filas, heads · dim] (FP32), la clave
+// de cada fila en k_raw [posición, dim] y sus posiciones en tres ejes en pos_table [posición, 3].
+// `rot` valores rotados (los de la atención del modelo); posiciones desde pos0 o *d_pos.
+void launch_qsa_index(const half* qk, const half* q_norm, float* q_out, half* k_raw, int* pos_table, int rows,
+                      int heads, int dim, int rot, int pos0, const int32_t* d_pos, const int32_t* positions3,
+                      int axes3_limit, float theta, float scaling, float eps, cudaStream_t stream);
+// Los grupos de `ratio` que se completan con las `rows` filas desde pos0: media, norma y rotación
+// con la posición de su primer token, a c_out [grupo, dim] (FP32).
+void launch_qsa_compress(const half* k_raw, const int* pos_table, const half* k_norm, float* c_out, int dim, int rot,
+                         int ratio, int pos0, const int32_t* d_pos, int rows, int axes3_limit, float theta,
+                         float scaling, float eps, cudaStream_t stream);
+// Por fila, los `keep` grupos completos mejores: mask [filas, words] con [G, bits], G = 0 si se
+// eligen todos. `scores` [score_rows, score_ld] de trabajo; las filas van de score_rows en score_rows.
+void launch_qsa_select(const float* q, const float* c, float* scores, int score_rows, int score_ld, uint32_t* mask,
+                       int rows, int heads, int dim, int ratio, int keep, int words, int pos0, const int32_t* d_pos,
+                       cudaStream_t stream);
+
 } // namespace kernels
 } // namespace helios

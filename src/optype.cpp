@@ -161,7 +161,10 @@ void OpTypeRegistry::register_builtins() {
             {"hc_inject", 2},       // la salida es H; pesos por corriente, salida del bloque
             {"ple_ngram", 3},       // tokens, historia (se escribe), enteros de la PLE
             {"ple_lookup", 2},      // tabla, ids
-            {"ple_gate", 3}}) {     // clave normalizada, consulta normalizada, valor
+            {"ple_gate", 3},        // clave normalizada, consulta normalizada, valor
+            {"qsa_index", 4},       // q y k del indexador, norma de q, claves y posiciones (se escriben)
+            {"qsa_compress", 3},    // claves, posiciones, norma de k
+            {"qsa_select", 3}}) {   // consultas, claves comprimidas, puntuaciones de trabajo
         info = OpTypeInfo{}; info.name = name; info.category = "qwen4";
         info.min_inputs = inputs; info.max_inputs = inputs;
         register_op(info);

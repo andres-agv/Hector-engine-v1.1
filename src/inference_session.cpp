@@ -4,6 +4,7 @@
 #include "inference_session_internal.hpp"
 
 #include <cstdlib>
+#include <stdexcept>
 #include <string>
 
 #include <cuda_fp16.h>
@@ -43,7 +44,8 @@ void InferenceSession::reset() {
     impl_->sampler.clear_context();
 }
 
-std::vector<int32_t> InferenceSession::argmax_each(const std::vector<int32_t>& ids) {
+std::vector<int32_t> InferenceSession::argmax_each(const std::vector<int32_t>& ids, uint32_t from,
+                                                   const std::function<void(uint32_t, const std::vector<float>&)>& on_logits) {
     std::lock_guard<std::timed_mutex> lock(impl_->M.en_uso);
     auto& s = *impl_;
     s.invalidate_graphs();
@@ -53,7 +55,26 @@ std::vector<int32_t> InferenceSession::argmax_each(const std::vector<int32_t>& i
     s.sample_config = SamplingConfig::greedy();
     std::vector<int32_t> out;
     out.reserve(ids.size());
-    for (int32_t t : ids) out.push_back(s.forward_one(t, s.M.engine_config.stream));
+    std::vector<half> bits;
+    std::vector<float> row;
+    for (size_t i = 0; i < ids.size(); ++i) {
+        out.push_back(s.forward_one(ids[i], s.M.engine_config.stream));
+        if (!on_logits || i < from) continue;
+        s.sync_all();
+        const TensorInfo* logits = s.state->logits();
+        const size_t vocab = logits->shape.back();
+        row.resize(vocab);
+        bool copied;
+        if (logits->dtype == dtype::FP32()) {
+            copied = cudaMemcpy(row.data(), logits->ptr, vocab * sizeof(float), cudaMemcpyDeviceToHost) == cudaSuccess;
+        } else {
+            bits.resize(vocab);
+            copied = cudaMemcpy(bits.data(), logits->ptr, vocab * sizeof(half), cudaMemcpyDeviceToHost) == cudaSuccess;
+            for (size_t v = 0; copied && v < vocab; ++v) row[v] = __half2float(bits[v]);
+        }
+        if (!copied) throw std::runtime_error("argmax_each: no pude bajar los logits");
+        on_logits(uint32_t(i), row);
+    }
     s.sync_all();
     return out;
 }

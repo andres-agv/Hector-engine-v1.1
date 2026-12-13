@@ -378,6 +378,29 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
   reconvertir). La tabla de n-gramas cuesta ~0,55 ms por token, igual leyéndola la GPU o la CPU.
   Las proyecciones de los mezcladores van sin fusionar (siete operaciones por
   mezclador); fusionarlas es trabajo de velocidad pendiente, no de corrección.
+  **QSA hecho (2026-12-13)**: el indexador de cada capa de atención (`attn.indexer.*`, ya en el HNF
+  publicado) puntúa los grupos de 4 tokens y cada consulta mira los 512 mejores más su grupo sin
+  completar, como `Qwen4MoeTextQSAIndexer`. `kernels/qsa.cu` (ops `qsa_index`, `qsa_compress`,
+  `qsa_select`: puntuar con un warp por grupo y elegir el umbral por bisección sobre los bits), el estado
+  por sesión en `src/qsa_state.hpp` (clave de cada token y de cada grupo, posiciones en tres ejes,
+  máscara; va por posición, así que rebobinar es mover la posición) y la máscara la leen el prefill por
+  GEMM y el flash decode (con QSA el decode va siempre por flash y el prefill siempre por GEMM).
+  `HELIOS_QSA=no` lo apaga. Medido:
+  - sintético con `--presupuesto 64` (`~/Documentos/ref_qwen4/`): decode y prefill al 0,1 % de
+    transformers con QSA, el mismo ruido que sin QSA frente a la atención completa; sin QSA se aparta un
+    4 %. `Qwen4QsaTest` (`HELIOS_TEST_QWEN4_QSA_HNF`) mira rebobinar tras un turno largo, CUDA Graph y
+    que el QSA cambie el texto;
+  - el 35B, 4.096 tokens de texto forzado (los dos corpus y `RUNTIME_PROTOCOL.md`), puestos 2.052-4.095,
+    contra `qwen4_ref_grande.py` en FP32 (CPU, ~6 min) y el motor por la sesión (`argmax_sesion` con
+    `ARGMAX_LOGITS`): la referencia sin QSA frente a con QSA, KL 0,0163 y 95,2 % el mismo token; el motor
+    frente a la referencia con QSA, KL 0,0402/92,3 % con QSA y 0,0429/92,1 % sin él (McNemar p = 0,76:
+    a 4k manda la cuantización). Con 30k no se puede medir: la referencia sin QSA no cabe en RAM;
+  - velocidad en la 2080 Ti (79 de 256 huecos, prompt de 9.896 tokens): igual con y sin QSA
+    (prefill 310-367 s, decode 12-15 tok/s, mismo texto). Ese prefill de 6 minutos es del modelo en una
+    tarjeta de 11 GB (cada tanda lee casi todos los expertos de la RAM), no del QSA.
+  Ojo con la referencia: `--presupuesto` muy grande agota la RAM (transformers rellena los índices
+  hasta él); para la atención completa, la longitud de la secuencia. Y Hex prestando el motor a otro
+  equipo carga un modelo sin avisar: quitarlo antes de medir.
 - **Los formatos se llaman sin K** (2026-12-06): `hq44`, `hq52`, `hq8`, `hq31`…, en el motor,
   el conversor y las docs. La K venía de v9.1, imitaba a las K-quants de llama.cpp y solo
   decía «superbloque de 256». Los HNF de antes la llevan escrita en cada tensor

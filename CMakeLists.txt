@@ -206,6 +206,7 @@ set(KERNEL_SOURCES
     kernels/attention.cu
     kernels/attention_decode.cu
     kernels/rope.cu
+    kernels/qsa.cu
     kernels/kv_cache.cu
     kernels/attention_flash_decode.cu
     kernels/attention_global_grouped.cu
@@ -758,6 +759,9 @@ set(HELIOS_TEST_INKLING2_HNF "" CACHE FILEPATH "HNF de Inkling 2 (vale el sinté
 set(HELIOS_TEST_MINICPM5_HNF "" CACHE FILEPATH "HNF de MiniCPM5 MoE (vale el sintético) para RuntimeMiniCPM5Test y MiniCPM5TokenizerTest")
 add_executable(test_inkling2_cache tests/test_inkling2_cache.cpp)
 target_link_libraries(test_inkling2_cache PRIVATE helios-engine)
+set(HELIOS_TEST_QWEN4_QSA_HNF "" CACHE FILEPATH "Qwen4 sintético con presupuesto QSA de 64 (tools/qwen4/qwen4_sintetico.py --presupuesto 64) para Qwen4QsaTest")
+add_executable(test_qwen4_qsa tests/test_qwen4_qsa.cpp)
+target_link_libraries(test_qwen4_qsa PRIVATE helios-engine)
 add_executable(test_inkling2_ring tests/test_inkling2_ring.cpp)
 target_link_libraries(test_inkling2_ring PRIVATE helios-engine)
 add_executable(test_minicpm5_tokenizer tests/test_minicpm5_tokenizer.cpp)
@@ -786,6 +790,7 @@ helios_model_test(QImage21PipelineTest test_qimage21_pipeline "${HELIOS_TEST_QIM
 helios_model_test(QImage2512PipelineTest test_qimage2512_pipeline "${HELIOS_TEST_QIMAGE2512_HNF}")
 helios_model_test(Inkling2CacheTest test_inkling2_cache "${HELIOS_TEST_INKLING2_HNF}")
 helios_model_test(Inkling2RingTest test_inkling2_ring "${HELIOS_TEST_INKLING2_HNF}")
+helios_model_test(Qwen4QsaTest test_qwen4_qsa "${HELIOS_TEST_QWEN4_QSA_HNF}")
 helios_model_test(MiniCPM5TokenizerTest test_minicpm5_tokenizer "${HELIOS_TEST_MINICPM5_HNF}")
 # helios_runtime en modo imagen (alfa, adjuntos RGBA), con Python sin paquetes de fuera.
 find_package(Python3 COMPONENTS Interpreter QUIET)

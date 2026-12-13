@@ -83,7 +83,8 @@ __device__ __forceinline__ float block_reduce(float v, float* scratch, bool is_m
 __global__ __launch_bounds__(PG_THREADS) void prefill_block_softmax_kernel(
     const float* __restrict__ scores, half* __restrict__ probs, float* __restrict__ block_max,
     float* __restrict__ block_sum, int seq_new, int past_len, int key_base, int nkeys, int ld,
-    int kv_end, int cache_slots, int window, int bidir_begin, int bidir_end) {
+    int kv_end, int cache_slots, int window, int bidir_begin, int bidir_end,
+    const uint32_t* __restrict__ qsa_mask, int qsa_words, int qsa_ratio) {
     const int s = blockIdx.x, h = blockIdx.y;
     const size_t row = (size_t(h) * seq_new + s);
     const float* in = scores + row * ld;
@@ -99,8 +100,15 @@ __global__ __launch_bounds__(PG_THREADS) void prefill_block_softmax_kernel(
     // both directions (Gemma 3's blockwise overlay). Global layers pass an
     // empty block and stay causal.
     const bool q_in_block = qpos >= bidir_begin && qpos < bidir_end;
+    // QSA (qsa.cu): de los grupos completos, solo los que eligió el indexador para esta fila.
+    const uint32_t* chosen = qsa_mask ? qsa_mask + size_t(s) * qsa_words : nullptr;
+    const uint32_t complete = chosen ? chosen[0] : 0u;
     auto valid = [&](int p) {
         const bool visible = p <= qpos || (q_in_block && p >= bidir_begin && p < bidir_end);
+        if (complete) {
+            const uint32_t g = uint32_t(p) / uint32_t(qsa_ratio);
+            if (g < complete && !((chosen[1 + g / 32] >> (g % 32)) & 1u)) return false;
+        }
         return visible && (window <= 0 || p > qpos - window);
     };
 
@@ -163,7 +171,7 @@ bool launch_attention_prefill_gemm_fp16(
     const half* q, const half* k_cache, const half* v_cache, half* output,
     int seq_new, int past_len, int num_heads, int num_kv_heads, int head_dim,
     int max_seq_len, float scale, int window_size, cudaStream_t stream, int cache_slots,
-    int bidir_begin, int bidir_end) {
+    int bidir_begin, int bidir_end, const uint32_t* qsa_mask, int qsa_words, int qsa_ratio) {
     Workspace& g_ws = g_workspaces.current();
     if (cache_slots <= 0) cache_slots = max_seq_len;
     // The block may only reach keys already written by this chunk.
@@ -202,7 +210,7 @@ bool launch_attention_prefill_gemm_fp16(
         }
         prefill_block_softmax_kernel<<<grid, PG_THREADS, 0, stream>>>(
             g_ws.scores, g_ws.probs, block_max, block_sum, seq_new, past_len, key_base, nk, block,
-            kv_end, cache_slots, window_size, bidir_begin, bidir_end);
+            kv_end, cache_slots, window_size, bidir_begin, bidir_end, qsa_mask, qsa_words, qsa_ratio);
         for (int j = 0; j < group; ++j) {
             // O_b[h] (head_dim x queries, col-major) = V_g P_h.
             if (cublasGemmStridedBatchedEx(handle, CUBLAS_OP_N, CUBLAS_OP_N, head_dim, seq_new, nk, &one,

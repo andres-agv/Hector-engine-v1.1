@@ -33,6 +33,7 @@
 #include "hnf_loader.hpp"
 #include "kernels.hpp"
 #include "linear_state.hpp"
+#include "qsa_state.hpp"
 
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
@@ -118,11 +119,13 @@ int main(int argc, char** argv) {
         engine_config.scratch_pool.pool_size_bytes = 0;
         engine_config.scratch_pool.auto_fraction = 0.0f;
         engine_config.stream = stream;
+        HnfLoader loader;
+        if (!loader.open(argv[1])) throw std::runtime_error("no abro el HNF: " + loader.last_error());
+        // El QSA del Qwen4 solo lo lee el flash decode (graph_blocks.cpp): con indexador, el decode va por él.
+        if (loader.config().get<int64_t>("indexer_budget", 0) > 0) engine_config.use_flash_decode = true;
         Engine engine(engine_config);
         kernels::register_all_kernels(engine);
 
-        HnfLoader loader;
-        if (!loader.open(argv[1])) throw std::runtime_error("no abro el HNF: " + loader.last_error());
         if (!loader.load_block(BLOCK_TEXT_MODEL, engine)) throw std::runtime_error("no cargo el texto: " + loader.last_error());
         const ModelConfig config = loader.config();
 
@@ -152,6 +155,9 @@ int main(int argc, char** argv) {
         // El estado de las capas lineales (y el de la PLE, en el Qwen4), como en una sesión.
         LinearState linear;
         linear.allocate(engine, prefix, arch);
+        // El indexador QSA del Qwen4, como en una sesión (qsa_state.hpp).
+        QsaState qsa;
+        qsa.allocate(engine, prefix, arch, max_seq, std::max<uint32_t>(prefill, 1));
         for (uint32_t l = 0; l < arch.num_layers; ++l) {
             if (arch.is_linear(l)) continue;
             const std::string base = prefix + ".layer" + std::to_string(l);

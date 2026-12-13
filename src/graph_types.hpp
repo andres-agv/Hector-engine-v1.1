@@ -174,6 +174,11 @@ struct ArchDescriptor {
     uint32_t ple_dim() const { return ple_heads * ple_row; }
     // Muestras que recuerda la convolución de la PLE: (núcleo - 1) · dilatación, que es ngram.
     uint32_t ple_conv_len() const { return (ple_kernel - 1) * ple_ngram; }
+    // Qwen4: el indexador QSA de las capas de atención (kernels/qsa.cu). Cada consulta mira
+    // qsa_budget tokens en grupos de qsa_ratio, elegidos por qsa_heads cabezas de qsa_dim.
+    // qsa_budget 0: sin QSA (o apagado con HELIOS_QSA=no).
+    uint32_t qsa_budget = 0, qsa_ratio = 0, qsa_heads = 0, qsa_dim = 0;
+    bool has_qsa() const { return qsa_budget > 0; }
 };
 
 // ============================================================================

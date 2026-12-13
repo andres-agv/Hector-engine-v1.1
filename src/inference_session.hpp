@@ -284,7 +284,10 @@ public:
     // Para medir: vacía el KV, lee `ids` de uno en uno y devuelve el argmax tras cada
     // token (el de i predice el i+1). Va por el mismo camino que el decode, con la
     // colocación y la caché de expertos de la carga.
-    std::vector<int32_t> argmax_each(const std::vector<int32_t>& ids);
+    // Con `on_logits`, además, los logits de cada posición desde `from` (en FP32, los de la posición
+    // i predicen el token i+1), para medir la fidelidad con el texto forzado (compare_forced.py).
+    std::vector<int32_t> argmax_each(const std::vector<int32_t>& ids, uint32_t from = 0,
+                                     const std::function<void(uint32_t, const std::vector<float>&)>& on_logits = {});
 
     // Añade `messages` al KV y genera. Devuelve false y llena `error_code` /
     // `error` si el turno no pudo ejecutarse.

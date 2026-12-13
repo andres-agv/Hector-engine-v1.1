@@ -142,7 +142,9 @@ bool launch_attention_prefill_gemm_fp16(
     const half* q, const half* k_cache, const half* v_cache, half* output,
     int seq_new, int past_len, int num_heads, int num_kv_heads, int head_dim,
     int max_seq_len, float scale, int window_size, cudaStream_t stream, int cache_slots,
-    int bidir_begin = 0, int bidir_end = 0);
+    int bidir_begin = 0, int bidir_end = 0,
+    // QSA del Qwen4 (qsa.cu): máscara [seq_new, qsa_words] de los grupos de qsa_ratio elegidos.
+    const uint32_t* qsa_mask = nullptr, int qsa_words = 0, int qsa_ratio = 4);
 
 // Fused causal prefill (FlashAttention-2 style, tensor cores): head_dim 128
 // full-attention layers, and head_dim 256 / 512 with sliding windows, wrapped
@@ -167,7 +169,7 @@ void launch_attention_flash_decode_dp(
     const half* q, const half* k_cache, const half* v_cache, half* output,
     float* partials, const int32_t* d_seq_len, int num_heads, int num_kv_heads,
     int head_dim, float scale, int window_size, int cache_slots, int splits,
-    int min_chunk, cudaStream_t stream);
+    int min_chunk, cudaStream_t stream, const uint32_t* qsa_mask = nullptr, int qsa_ratio = 4);
 
 } // namespace kernels
 } // namespace helios

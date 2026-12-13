@@ -74,8 +74,13 @@ safetensors; los convierte [Hector-convert-v10](https://github.com/andres-agv/He
   el 35B-A3B (`tools/qwen4/`). El 35B carga en dos GPUs de 11 y 12 GB y conversa;
   su tabla de n-gramas (160 millones de filas) se lee del HNF mapeado, en IQ4_NL o
   Q8_0 por bloques de 32. En Windows, donde la GPU no lee ese mapeo, la CPU copia las
-  filas de cada token a un búfer pequeño en vez de anclar los 11 GB de la tabla. Falta la atención dispersa (QSA), sin la que solo
-  coincide con la referencia hasta unos 2.000 tokens de contexto.
+  filas de cada token a un búfer pequeño en vez de anclar los 11 GB de la tabla. La atención
+  dispersa (QSA) también está: en cada capa de atención un indexador puntúa los grupos de 4 tokens y
+  cada consulta mira los 2.048 tokens de los 512 grupos mejores más los de su grupo sin completar
+  (`kernels/qsa.cu`, `src/qsa_state.hpp`); el prefill por GEMM y el flash decode leen esa selección.
+  Hasta 2.051 tokens es la atención completa. Con el 35B y 4.096 tokens de texto forzado contra
+  transformers en FP32 (que sin QSA cambia su token más probable en el 5 % de los puestos), el motor
+  baja la KL de 0,0429 a 0,0402 con el QSA; no cuesta velocidad medible. `HELIOS_QSA=no` lo apaga.
 - **Generación de imagen.** FLUX.2 [klein] 4B (Apache 2.0) genera ya en el motor,
   de principio a fin, texto a imagen y edición a partir de fotos:
   `flux2_generate <hnf> "<prompt>" salida.png [--size N] [--ref foto.png|jpg]...`. El
@@ -251,6 +256,7 @@ está, CTest las lista como no ejecutadas en vez de darlas por buenas:
 | `HELIOS_TEST_QIMAGE21_HNF` | Qwen-Image-2.1 en HQ44 (en HQ8, la edición a 1024² no cabe en 12 GB) | `QImage21PipelineTest`, `RuntimeImageTest` (este con Python 3) |
 | `HELIOS_TEST_QIMAGE2512_HNF` | Qwen-Image-2512 con Lightning (`hq31_g16`) | `QImage2512PipelineTest` |
 | `HELIOS_TEST_INKLING2_HNF` | Inkling 2 (vale el sintético de `tools/inkling2/`) | `Inkling2CacheTest`, `Inkling2RingTest`, `RuntimeInkling2Test` |
+| `HELIOS_TEST_QWEN4_QSA_HNF` | Qwen4 sintético con presupuesto QSA de 64 (`tools/qwen4/qwen4_sintetico.py --presupuesto 64`) | `Qwen4QsaTest` |
 | `HELIOS_TEST_MINICPM5_HNF` | MiniCPM5 MoE (vale el sintético de `tools/minicpm5/`) | `RuntimeMiniCPM5Test`, `MiniCPM5TokenizerTest` |
 | `HELIOS_26B_VISION_HNF`, `HELIOS_26B_VISION_ORACLE` | 26B con visión y su oráculo FP32 | `Gemma4VisionRunner26BTest` |
 
@@ -494,7 +500,9 @@ rutas mantienen cada operación fusionada.
     de su variante MoE.
   - `tools/qwen35/`: volcados capa a capa de Qwen 3.5 y sus referencias en Python.
     `qwen35_dump` vale también para el Qwen4.
-  - `tools/qwen4/`: el Qwen4 sintético y su referencia, con transformers.
+  - `tools/qwen4/`: el Qwen4 sintético (`--presupuesto 64` hace que el QSA elija desde los 68
+    tokens) y sus referencias con transformers; `qwen4_ref_grande.py --solo-logits --logits-desde N`
+    da los logits del 35B para secuencias largas.
   - `tools/inkling2/`: el Inkling 2 sintético (con los expertos en NVFP4/MXFP8 como el real), su
     referencia con transformers (`--piezas N` vuelca las piezas de una capa) e `inkling2_dump`, que
     compara el motor con ella capa a capa y en decode (`INK_HUECOS=N`, caché de expertos con N huecos;

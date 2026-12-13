@@ -336,6 +336,9 @@ private:
     std::string W(const ArchDescriptor& arch, uint32_t layer, 
                   const std::string& component) const;
     std::string WG(const ArchDescriptor& arch, const std::string& name) const;
+    // El indexador QSA del Qwen4 en una capa de atención (graph_blocks.cpp).
+    void build_qsa(CommandBuffer& cb, const ModelConfig& config, const ArchDescriptor& arch, uint32_t layer_idx,
+                   uint32_t seq_len, const KVCacheParams& cache);
     static std::string S(const std::string& name);
     static std::string G4(uint32_t layer, const std::string& name);
     void set_active_scratch_shape(Engine& engine, uint32_t batch_size,

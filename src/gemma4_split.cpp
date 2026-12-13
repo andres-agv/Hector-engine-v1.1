@@ -193,7 +193,13 @@ Gemma4Placement gemma4_placement(const HnfLoader& loader, uint32_t max_seq, uint
         const char* managed = getenv("HELIOS_EXPERTOS_GESTIONADOS");
         const uint64_t resident = managed ? uint64_t(std::min(100, std::max(0, std::atoi(managed)))) : 100;
         // Caché solo en las capas de atención; las lineales llevan un estado de tamaño fijo.
-        const uint64_t cache = 2 * sizeof(uint16_t) * uint64_t(max_seq) * config.num_key_value_heads() * config.head_dim();
+        // Qwen4: el indexador QSA guarda en cada capa de atención la clave de cada token (FP16) y la
+        // de cada grupo (FP32), qsa_state.hpp. Con HELIOS_QSA=no no se reserva, pero se cuenta igual.
+        const uint64_t qsa_dim = uint64_t(config.get<int64_t>("indexer_head_dim", 0));
+        const uint64_t qsa_ratio = uint64_t(std::max<int64_t>(1, config.get<int64_t>("indexer_compress_ratio", 1)));
+        const uint64_t qsa = config.get<int64_t>("indexer_budget", 0) > 0
+            ? uint64_t(max_seq) * qsa_dim * (sizeof(uint16_t) + sizeof(float) / qsa_ratio) : 0;
+        const uint64_t cache = 2 * sizeof(uint16_t) * uint64_t(max_seq) * config.num_key_value_heads() * config.head_dim() + qsa;
         const uint64_t value_heads = uint64_t(config.get<int64_t>("linear_num_value_heads", 0));
         const uint64_t key_heads = uint64_t(config.get<int64_t>("linear_num_key_heads", 0));
         const uint64_t key_dim = uint64_t(config.get<int64_t>("linear_key_head_dim", 0));

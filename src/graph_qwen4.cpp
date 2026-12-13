@@ -19,6 +19,8 @@
 // transformers.
 
 #include "graph_qwen4.hpp"
+
+#include <cstdlib>
 #include "../kernels/kernels.hpp"
 
 #include <cuda_runtime.h>
@@ -49,6 +51,38 @@ std::vector<int64_t> integer_list(const ModelConfig& config, const std::string& 
 Qwen4GraphBuilder GraphBuilder::qwen4() { return Qwen4GraphBuilder(*this); }
 
 // Lo que traen las propiedades del HNF y las formas de los tensores.
+// El indexador QSA, si el HNF trae sus pesos (attn.indexer.*) en las capas de atención.
+// HELIOS_QSA=no lo apaga: la atención mira entonces todo el contexto, para compararlo.
+void Qwen4GraphBuilder::detect_qsa(const TensorLookup& tensors, const std::string& prefix, const ModelConfig& config,
+                                   ArchDescriptor& arch) {
+    if (const char* off = getenv("HELIOS_QSA"); off && std::string(off) == "no") return;
+    const uint32_t budget = uint32_t(config.get<int64_t>("indexer_budget", 0));
+    const uint32_t ratio = uint32_t(config.get<int64_t>("indexer_compress_ratio", 0));
+    const uint32_t heads = uint32_t(config.get<int64_t>("indexer_n_heads", 0));
+    const uint32_t dim = uint32_t(config.get<int64_t>("indexer_head_dim", 0));
+    bool any = false;
+    for (uint32_t l = 0; l < arch.num_layers; ++l) {
+        if (arch.is_linear(l)) continue;
+        const TensorInfo* qk = tensors.get(prefix + ".layer" + std::to_string(l) + ".attn.indexer.qk.weight");
+        if (!qk) {
+            if (any) throw std::runtime_error("el indexador QSA falta en la capa " + std::to_string(l));
+            return;
+        }
+        if (qk->shape.size() != 2 || qk->shape[0] != (heads + 1) * dim) {
+            throw std::runtime_error("el indexador QSA no cuadra con indexer_n_heads e indexer_head_dim");
+        }
+        any = true;
+    }
+    if (!any) return;
+    if (budget == 0 || ratio == 0 || budget % ratio || dim == 0 || dim > 1024 || heads == 0) {
+        throw std::runtime_error("la configuración del indexador QSA no es válida");
+    }
+    arch.qsa_budget = budget;
+    arch.qsa_ratio = ratio;
+    arch.qsa_heads = heads;
+    arch.qsa_dim = dim;
+}
+
 void Qwen4GraphBuilder::detect(const TensorLookup& tensors, const std::string& prefix, const ModelConfig& config,
                                ArchDescriptor& arch) {
     const auto shape = [&](const std::string& name) -> const std::vector<uint32_t>& {
@@ -65,6 +99,7 @@ void Qwen4GraphBuilder::detect(const TensorLookup& tensors, const std::string& p
         shape("layer0.hc_attn.inject.weight")[0] != arch.hc_count) {
         throw std::runtime_error("las hyper-connections no cuadran con hc_count");
     }
+    detect_qsa(tensors, prefix, config, arch);
     arch.ple_layer = (int32_t)config.get<int64_t>("ple_layer", -1);
     if (!arch.has_ple()) return;
     if (!arch.is_linear(uint32_t(arch.ple_layer))) throw std::runtime_error("la PLE solo va en una capa lineal");
@@ -112,6 +147,11 @@ void Qwen4GraphBuilder::allocate_scratch(Engine& engine, const ArchDescriptor& a
     alloc("hc_low",    {B, L, arch.hc_lowrank}, half_type);
     alloc("hc_up",     {B, L, N * D}, half_type);
     alloc("hc_inj",    {B, L, N}, half_type);
+    if (arch.has_qsa()) {
+        // El indexador QSA: sus consultas y su clave del paso, y las consultas ya rotadas en FP32.
+        alloc("qsa_qk", {B, L, (arch.qsa_heads + 1) * arch.qsa_dim}, half_type);
+        alloc("qsa_q",  {B, L, arch.qsa_heads * arch.qsa_dim}, dtype::FP32());
+    }
     if (!arch.has_ple()) return;
     alloc("ple_ids",   {B, L, arch.ple_heads}, dtype::INT32());
     alloc("ple_emb",   {B, L, arch.ple_dim()}, half_type);

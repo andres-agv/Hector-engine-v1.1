@@ -4,6 +4,7 @@
 
 #include "inference_session_internal.hpp"
 #include "prompt_only_tokens.hpp"
+#include "qsa_state.hpp"
 #include "qwen35_vision_adapter.hpp"
 #include "tool_format.hpp"
 #include "vram_budget.hpp"
@@ -534,7 +535,8 @@ std::shared_ptr<Model> Model::load(const Config& config, std::string* error) {
                 // fijo, ya reservado (3 de cada 4 capas en el 9B).
                 uint64_t cached = 0;
                 for (uint32_t l = 0; l < s.arch.num_layers; ++l) cached += s.arch.is_linear(l) ? 0 : 1;
-                return 2ull * cached * kv_heads * s.model_config.head_dim() * n * sizeof(half);
+                return 2ull * cached * kv_heads * s.model_config.head_dim() * n * sizeof(half) +
+                       QsaState::bytes_per_token(s.arch) * n;   // el indexador QSA del Qwen4
             };
             size_t libre = 0, total = 0;
             if (cudaMemGetInfo(&libre, &total) != cudaSuccess) {

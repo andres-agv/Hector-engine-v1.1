@@ -240,6 +240,10 @@ void register_attention_kernels(Engine& engine) {
             throw std::runtime_error("ATTENTION_CACHED: unsupported head geometry");
         }
         
+        if (cmd.get<uint32_t>("qsa_ratio", 0) &&
+            (!cmd.get<uint32_t>("flash_splits", 0) || !cmd.get<uint32_t>("device_pos", 0) || !engine.has_device_cache_pos())) {
+            throw std::runtime_error("ATTENTION_CACHED: QSA needs the flash decode");
+        }
         // device_pos: total_seq leído de device (permite CUDA Graph capture-once)
         if (cmd.get<uint32_t>("device_pos", 0) && engine.has_device_cache_pos()) {
             if (const uint32_t splits = cmd.get<uint32_t>("flash_splits", 0)) {
@@ -251,7 +255,7 @@ void register_attention_kernels(Engine& engine) {
                 // Grouped decode uses a linear cache; retain the generic path
                 // for other geometries or an explicitly smaller ring allocation.
                 const uint32_t slots = cache_slots ? cache_slots : max_seq_len;
-                if (cmd.get<uint32_t>("flash_grouped", 0) && device_has_m16n8k16() &&
+                if (cmd.get<uint32_t>("flash_grouped", 0) && !cmd.get<uint32_t>("qsa_ratio", 0) && device_has_m16n8k16() &&
                     num_heads == 16 && num_kv_heads == 1 && head_dim == 512 && window_size == 0 &&
                     slots >= max_seq_len) {
                     launch_attention_global_grouped_dp(
@@ -261,13 +265,19 @@ void register_attention_kernels(Engine& engine) {
                         static_cast<int>(cmd.get<uint32_t>("flash_min_chunk", 64)), ctx.stream);
                     return;
                 }
+                // QSA del Qwen4 (qsa.cu): la máscara de grupos, quinta entrada.
+                const uint32_t qsa_ratio = cmd.get<uint32_t>("qsa_ratio", 0);
+                TensorInfo* qsa = qsa_ratio ? ctx.in(4) : nullptr;
+                if (qsa_ratio && (!qsa || qsa->dtype != dtype::INT32())) {
+                    throw std::runtime_error("ATTENTION_CACHED: missing QSA mask");
+                }
                 launch_attention_flash_decode_dp(
                     as_fp16_const(q), as_fp16_const(k_cache), as_fp16_const(v_cache),
                     as_fp16(output), static_cast<float*>(partials->ptr), engine.device_total_seq(),
                     num_heads, num_kv_heads, head_dim, scale, window_size,
                     cache_slots ? static_cast<int>(cache_slots) : static_cast<int>(max_seq_len),
                     static_cast<int>(splits), static_cast<int>(cmd.get<uint32_t>("flash_min_chunk", 64)),
-                    ctx.stream);
+                    ctx.stream, qsa ? static_cast<const uint32_t*>(qsa->ptr) : nullptr, int(qsa_ratio ? qsa_ratio : 4));
                 return;
             }
             if (auto* partials = ctx.in(3)) {
@@ -328,6 +338,22 @@ void register_attention_kernels(Engine& engine) {
             uint32_t cache_slots = cmd.get<uint32_t>("cache_slots", 0);
             const uint32_t bidir_begin = cmd.get<uint32_t>("bidir_begin", 0);
             const uint32_t bidir_end = cmd.get<uint32_t>("bidir_end", 0);
+            // QSA del Qwen4 (qsa.cu): la máscara de grupos de cada fila, cuarta entrada. Solo la
+            // entiende el prefill por GEMM.
+            if (const uint32_t ratio = cmd.get<uint32_t>("qsa_ratio", 0)) {
+                TensorInfo* mask = ctx.in(3);
+                if (!mask || mask->dtype != dtype::INT32() || mask->numel() < size_t(seq_new) * mask->shape.back()) {
+                    throw std::runtime_error("ATTENTION_PREFILL_CACHED: missing QSA mask");
+                }
+                if (!launch_attention_prefill_gemm_fp16(
+                        as_fp16_const(q), as_fp16_const(k_cache), as_fp16_const(v_cache), as_fp16(output),
+                        (int)seq_new, (int)past_len, (int)num_heads, (int)num_kv_heads, (int)head_dim,
+                        (int)max_seq_len, scale, (int)window_size, ctx.stream, (int)cache_slots, 0, 0,
+                        static_cast<const uint32_t*>(mask->ptr), (int)mask->shape.back(), (int)ratio)) {
+                    throw std::runtime_error("ATTENTION_PREFILL_CACHED: the QSA mask needs the GEMM prefill");
+                }
+                return;
+            }
             if (head_dim == 0 || head_dim > 512 || num_kv_heads == 0 ||
                 num_heads == 0 || num_heads % num_kv_heads != 0) {
                 throw std::runtime_error(

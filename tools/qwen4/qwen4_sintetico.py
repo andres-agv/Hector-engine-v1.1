@@ -6,7 +6,8 @@
 No hay hermano pequeño del Qwen4-35B-A3B. Este tiene su forma en pequeño: capas DeltaNet
 (puerta sigmoide) y de atención con puerta, MoE con experto compartido, hyper-connections
 de 4 corrientes y la PLE de n-gramas en la capa 2. El indexador QSA va con presupuesto
-2.048, así que con secuencias cortas la atención es la completa.
+2.048, así que con secuencias cortas la atención es la completa; `--presupuesto 64` lo hace
+elegir desde los 68 tokens, para probar la atención dispersa con secuencias cortas.
 
 Lo guarda como el checkpoint real: nombres `model.language_model.*`, la tabla de n-gramas en
 trozos `ngram_embedding.shard_N` y `config.json` con `model_type: qwen4_moe`. Los pesos van
@@ -29,7 +30,7 @@ CAPAS = ['linear_attention', 'linear_attention', 'linear_attention', 'full_atten
 TROZOS = 4    # el checkpoint real parte la tabla de n-gramas en `split_ngram_parts` = 128
 
 
-def configuracion(vocab):
+def configuracion(vocab, presupuesto=2048):
     """El texto del Qwen4-35B-A3B en pequeño; lo que no se toca, como en el real."""
     return dict(
         model_type='qwen4_moe_text', vocab_size=vocab, hidden_size=512, num_hidden_layers=len(CAPAS),
@@ -44,7 +45,7 @@ def configuracion(vocab):
         ple_layer_ids=[2], ple_embed_dim=512, ple_conv_kernel_size=4, ngram_size=3, heads_per_ngram=8,
         ngram_vocab_size_base=1000, make_ngram_vocab_size_divisible_by=128, seed=1234,
         split_ngram_parts=TROZOS,
-        indexer_n_heads=4, indexer_kv_heads=1, indexer_head_dim=64, indexer_budget=2048,
+        indexer_n_heads=4, indexer_kv_heads=1, indexer_head_dim=64, indexer_budget=presupuesto,
         indexer_compress_ratio=4,
         bos_token_id=248044, eos_token_id=248044, pad_token_id=None)
 
@@ -83,6 +84,7 @@ def main():
     ap.add_argument('salida')
     ap.add_argument('--tokenizer', required=True)
     ap.add_argument('--seed', type=int, default=7)
+    ap.add_argument('--presupuesto', type=int, default=2048, help='tokens que elige el indexador QSA')
     args = ap.parse_args()
     salida = Path(args.salida)
     salida.mkdir(parents=True, exist_ok=True)
@@ -101,7 +103,7 @@ def main():
     real = json.loads((origen / 'config.json').read_text())
     vocab = real.get('text_config', real)['vocab_size']
 
-    texto = configuracion(vocab)
+    texto = configuracion(vocab, args.presupuesto)
     modelo = Qwen4MoeForCausalLM(Qwen4MoeTextConfig(**texto)).float().eval()
     al_azar(modelo, args.seed)
 

@@ -53,7 +53,7 @@ __global__ __launch_bounds__(FD_THREADS) void flash_decode_partial_kernel(
     const half* __restrict__ Q, const half* __restrict__ K, const half* __restrict__ V,
     float* __restrict__ partials, const int32_t* __restrict__ d_seq_len,
     int num_heads, int num_kv_heads, int head_dim, float scale, int window,
-    int cache_slots, int splits, int min_chunk) {
+    int cache_slots, int splits, int min_chunk, const uint32_t* __restrict__ qsa_mask, int qsa_ratio) {
     // Heads vary fastest: the Q heads that share a KV head run side by side on the
     // same keys, and all but the first find them in L2 instead of DRAM.
     const int h = blockIdx.x;
@@ -129,18 +129,31 @@ __global__ __launch_bounds__(FD_THREADS) void flash_decode_partial_kernel(
             }
         }
         __syncthreads();
+        // QSA (qsa.cu): las claves de los grupos completos que el indexador no eligió no cuentan.
+        if (qsa_mask) {
+            const uint32_t complete = qsa_mask[0];
+            if (complete) {
+                for (int i = threadIdx.x; i < n; i += FD_THREADS) {
+                    const uint32_t g = uint32_t(tile + i) / uint32_t(qsa_ratio);
+                    if (g < complete && !((qsa_mask[1 + g / 32] >> (g % 32)) & 1u)) s_p[i] = -INFINITY;
+                }
+                __syncthreads();
+            }
+        }
 
         float local = -INFINITY;
         for (int i = threadIdx.x; i < n; i += FD_THREADS) local = fmaxf(local, s_p[i]);
         const float new_m = fmaxf(m, fd_block_reduce(local, s_red, true));
+        // Un trozo entero fuera (solo con QSA) deja new_m en -inf: ni pesos ni corrección.
+        const bool empty = new_m == -INFINITY;
         float part = 0.0f;
         for (int i = threadIdx.x; i < n; i += FD_THREADS) {
-            const float e = expf(s_p[i] - new_m);
+            const float e = empty ? 0.0f : expf(s_p[i] - new_m);
             s_p[i] = e;
             part += e;
         }
         const float tile_sum = fd_block_reduce(part, s_red, false);
-        const float corr = expf(m - new_m);
+        const float corr = empty ? 1.0f : expf(m - new_m);
         l = l * corr + tile_sum;
         m = new_m;
 
@@ -256,10 +269,10 @@ void launch_attention_flash_decode_dp(
     const half* q, const half* k_cache, const half* v_cache, half* output,
     float* partials, const int32_t* d_seq_len, int num_heads, int num_kv_heads,
     int head_dim, float scale, int window_size, int cache_slots, int splits,
-    int min_chunk, cudaStream_t stream) {
+    int min_chunk, cudaStream_t stream, const uint32_t* qsa_mask, int qsa_ratio) {
     flash_decode_partial_kernel<<<dim3(num_heads, splits), FD_THREADS, 0, stream>>>(
         q, k_cache, v_cache, partials, d_seq_len, num_heads, num_kv_heads, head_dim,
-        scale, window_size, cache_slots, splits, min_chunk);
+        scale, window_size, cache_slots, splits, min_chunk, qsa_mask, qsa_ratio);
     flash_decode_merge_kernel<<<num_heads, FD_THREADS, 0, stream>>>(
         partials, output, d_seq_len, head_dim, window_size, splits, min_chunk);
 }

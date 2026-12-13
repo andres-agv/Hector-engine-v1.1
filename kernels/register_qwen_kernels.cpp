@@ -180,6 +180,67 @@ void register_qwen4_kernels(Engine& engine) {
         launch_ple_gate(as_fp16_const(kn), as_fp16_const(qn), as_fp16_const(v), as_fp16(out),
                         rows_of(v, D, "PLE_GATE"), n, D, ctx.stream);
     });
+
+    // QSA (kernels/qsa.cu). Con device_pos, la posición se lee de la GPU (decode en CUDA Graph).
+    struct Rope { int rot, axes3_limit; float theta, scaling, eps; const int32_t* positions3; const int32_t* d_pos; int pos0; };
+    const auto rope = [&engine](const Command& cmd, int rows) {
+        Rope r;
+        r.rot = static_cast<int>(cmd.get<uint32_t>("rot", 0));
+        r.axes3_limit = static_cast<int>(cmd.get<uint32_t>("axes3_limit", 1u << 30));
+        r.theta = cmd.get<float>("theta", 10000.0f);
+        r.scaling = cmd.get<float>("rope_scaling_factor", 1.0f);
+        r.eps = cmd.get<float>("eps", 1e-6f);
+        r.positions3 = nullptr;
+        if (cmd.get<uint32_t>("axes3", 0)) {
+            TensorInfo* table = engine.tensors().get("_s.rope3");
+            if (!table || table->numel() < size_t(rows) * 3) throw std::runtime_error("QSA: falta la tabla de posiciones en tres ejes");
+            r.positions3 = static_cast<const int32_t*>(table->ptr);
+        }
+        r.d_pos = cmd.get<uint32_t>("device_pos", 0) && engine.has_device_cache_pos() ? engine.device_cache_pos() : nullptr;
+        r.pos0 = static_cast<int>(cmd.get<uint32_t>("position", 0));
+        return r;
+    };
+    engine.register_kernel(id("qsa_index"), [rope](ExecContext& ctx, const Command& cmd) {
+        TensorInfo* qk = ctx.in(0); TensorInfo* qn = ctx.in(1); TensorInfo* k_raw = ctx.in(2); TensorInfo* pos = ctx.in(3);
+        TensorInfo* out = ctx.output;
+        if (!qk || !qn || !k_raw || !pos || !out || out->dtype != dtype::FP32() || pos->dtype != dtype::INT32()) {
+            throw std::runtime_error("QSA_INDEX: missing tensors");
+        }
+        const int rows = static_cast<int>(cmd.get<uint32_t>("seq_len", 1)), heads = static_cast<int>(cmd.get<uint32_t>("heads", 0));
+        const int dim = static_cast<int>(qn->numel());
+        const Rope r = rope(cmd, rows);
+        if (size_t(rows) * (heads + 1) * dim > qk->numel() || size_t(rows) * heads * dim > out->numel()) {
+            throw std::runtime_error("QSA_INDEX: bad shapes");
+        }
+        launch_qsa_index(as_fp16_const(qk), as_fp16_const(qn), static_cast<float*>(out->ptr), as_fp16(k_raw),
+                         static_cast<int*>(pos->ptr), rows, heads, dim, r.rot, r.pos0, r.d_pos, r.positions3,
+                         r.axes3_limit, r.theta, r.scaling, r.eps, ctx.stream);
+    });
+    engine.register_kernel(id("qsa_compress"), [rope](ExecContext& ctx, const Command& cmd) {
+        TensorInfo* k_raw = ctx.in(0); TensorInfo* pos = ctx.in(1); TensorInfo* kn = ctx.in(2); TensorInfo* out = ctx.output;
+        if (!k_raw || !pos || !kn || !out || out->dtype != dtype::FP32()) throw std::runtime_error("QSA_COMPRESS: missing tensors");
+        const int rows = static_cast<int>(cmd.get<uint32_t>("seq_len", 1));
+        const Rope r = rope(cmd, rows);
+        launch_qsa_compress(as_fp16_const(k_raw), static_cast<const int*>(pos->ptr), as_fp16_const(kn),
+                            static_cast<float*>(out->ptr), static_cast<int>(kn->numel()), r.rot,
+                            static_cast<int>(cmd.get<uint32_t>("ratio", 4)), r.pos0, r.d_pos, rows, r.axes3_limit,
+                            r.theta, r.scaling, r.eps, ctx.stream);
+    });
+    engine.register_kernel(id("qsa_select"), [rope](ExecContext& ctx, const Command& cmd) {
+        TensorInfo* q = ctx.in(0); TensorInfo* c = ctx.in(1); TensorInfo* scores = ctx.in(2); TensorInfo* mask = ctx.output;
+        if (!q || !c || !scores || !mask || scores->shape.size() != 2) throw std::runtime_error("QSA_SELECT: missing tensors");
+        const int rows = static_cast<int>(cmd.get<uint32_t>("seq_len", 1));
+        const int dim = static_cast<int>(c->shape.back());
+        const int words = static_cast<int>(mask->shape.back());
+        if (size_t(rows) * words > mask->numel()) throw std::runtime_error("QSA_SELECT: the mask is too small");
+        const Rope r = rope(cmd, rows);
+        launch_qsa_select(static_cast<const float*>(q->ptr), static_cast<const float*>(c->ptr),
+                          static_cast<float*>(scores->ptr), static_cast<int>(scores->shape[0]),
+                          static_cast<int>(scores->shape[1]), static_cast<uint32_t*>(mask->ptr), rows,
+                          static_cast<int>(cmd.get<uint32_t>("heads", 0)), dim,
+                          static_cast<int>(cmd.get<uint32_t>("ratio", 4)), static_cast<int>(cmd.get<uint32_t>("keep", 0)),
+                          words, r.pos0, r.d_pos, ctx.stream);
+    });
 }
 
 } // namespace kernels

@@ -10,6 +10,7 @@
 #include "src/graph_builder.hpp"
 #include "src/kv_cache.hpp"
 #include "src/linear_state.hpp"
+#include "src/qsa_state.hpp"
 #include "kernels/kernels.hpp"
 #include <cuda_runtime.h>
 #include <cstdio>
@@ -23,16 +24,20 @@ int main(int argc, char** argv) {
         for (const char* q=argv[2]; ; ++q){ if(*q==','||!*q){toks.push_back(atoi(cur.c_str()));cur.clear();if(!*q)break;} else cur+=*q; } }
     const uint32_t S=(uint32_t)toks.size();
     EngineConfig cfg; cfg.scratch_pool.auto_fraction=0.0f; cfg.scratch_pool.min_size_bytes=0;
+    HnfLoader L;
+    if(!L.open(argv[1])){printf("no carga\n");return 1;}
+    // El QSA del Qwen4 solo lo lee el flash decode (graph_blocks.cpp).
+    if(L.config().get<int64_t>("indexer_budget",0)>0) cfg.use_flash_decode=true;
     Engine engine(cfg);
     kernels::register_all_kernels(engine);
-    HnfLoader L;
-    if(!L.open(argv[1])||!L.load_block(BLOCK_TEXT_MODEL,engine)){printf("no carga\n");return 1;}
+    if(!L.load_block(BLOCK_TEXT_MODEL,engine)){printf("no carga\n");return 1;}
     const auto config=L.config();
     GraphBuilder b;
     const auto arch=b.detect_architecture(engine,"text",config);
     b.allocate_scratch(engine,config,arch,1,1);
     LinearState linear;
     if(arch.has_linear()) linear.allocate(engine,"_kv",arch);
+    QsaState qsa; qsa.allocate(engine,"_kv",arch,S+8,1);   // el indexador QSA del Qwen4
     KVCacheConfig kc;
     kc.num_layers=config.num_hidden_layers(); kc.num_kv_heads=config.num_key_value_heads();
     kc.head_dim=config.head_dim(); kc.max_batch_size=1; kc.max_seq_len=S+8;

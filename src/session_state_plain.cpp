@@ -5,6 +5,7 @@
 
 #include "kv_cache.hpp"
 #include "linear_state.hpp"
+#include "qsa_state.hpp"
 
 #include <cuda_fp16.h>
 
@@ -31,11 +32,16 @@ public:
             return false;
         }
         linear_.allocate(m_.engine, prefix_, m_.arch, 0, boundary);
+        qsa_.allocate(m_.engine, prefix_, m_.arch, max_seq_len_, scratch_rows(m_.engine), 0, boundary);
         if (m_.split) {
             bool reserved = true;
             on_secondary([&](Engine& second) {
                 reserved = secondary_cached.empty() || reserve(secondary_cache_, second, secondary_cached);
-                if (reserved) secondary_linear_.allocate(second, prefix_, m_.arch, boundary, m_.arch.num_layers);
+                if (reserved) {
+                    secondary_linear_.allocate(second, prefix_, m_.arch, boundary, m_.arch.num_layers);
+                    secondary_qsa_.allocate(second, prefix_, m_.arch, max_seq_len_, scratch_rows(second), boundary,
+                                            m_.arch.num_layers);
+                }
             });
             if (!reserved) {
                 *error = "no pude reservar el KV de la segunda GPU";
@@ -47,10 +53,12 @@ public:
 
     void release() override {
         linear_.release(m_.engine);
+        qsa_.release(m_.engine);
         if (m_.split) {
             // Lo reservado en la segunda GPU se libera con ella activa.
             on_secondary([&](Engine& second) {
                 secondary_linear_.release(second);
+                secondary_qsa_.release(second);
                 secondary_cache_.free();
             });
         }
@@ -123,6 +131,14 @@ protected:
     }
 
 private:
+    // Las filas del paso más largo: las que caben en el scratch del grafo de ese motor.
+    static uint32_t scratch_rows(Engine& engine) {
+        const TensorInfo* normed = engine.tensors().get("_s.normed");
+        if (!normed || normed->shape.size() < 2) throw std::runtime_error("sin scratch del grafo para el QSA");
+        // Su forma sigue al paso en curso; su tamaño es el de la reserva.
+        return uint32_t(normed->size_bytes / dtype_size(normed->dtype, normed->shape.back()));
+    }
+
     // Nombres y forma EXACTOS del oráculo: el grafo los busca por "<prefijo>.layerN.k" y con
     // esta disposición concreta.
     bool reserve(KVCache& cache, Engine& owner, const std::vector<uint32_t>& layers) {
@@ -152,6 +168,8 @@ private:
     KVCache kv_cache_, secondary_cache_;
     // El estado de las capas lineales, que no llevan caché; con reparto, el de la segunda GPU vive allí.
     LinearState linear_, secondary_linear_;
+    // El indexador QSA del Qwen4, por GPU como la caché.
+    QsaState qsa_, secondary_qsa_;
 };
 
 }  // namespace

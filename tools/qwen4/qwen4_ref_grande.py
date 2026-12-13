@@ -12,6 +12,11 @@ lee de sus trozos solo las filas de los n-gramas de la secuencia. Todo en FP32 e
 Pasa la secuencia de una vez, sin caché (un prefill), y vuelca con los nombres de
 qwen4_ref.py: emb, pleLL, attnLL, rutaLL, capaLL, final y logits, una fila por token.
 Hacen falta unos 12 GB de RAM.
+
+Para medir la fidelidad con contexto largo (el indexador QSA elige desde los 2.052 tokens):
+`--ids-fichero`, `--solo-logits` y `--logits-desde N` (solo las filas desde N, para
+compare_forced.py). `--presupuesto` con la longitud de la secuencia da la atención completa (todos los grupos), para ver
+cuánto cambia. Uno mucho mayor agota la RAM: transformers rellena los índices hasta el presupuesto.
 """
 import argparse
 import json
@@ -85,13 +90,23 @@ class TablaPerezosa(torch.nn.Module):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('modelo')
-    ap.add_argument('--ids', type=int, nargs='+', required=True)
+    ap.add_argument('--ids', type=int, nargs='+')
+    ap.add_argument('--ids-fichero', help='los ids separados por espacios o comas (para secuencias largas)')
     ap.add_argument('--dump', required=True)
+    ap.add_argument('--solo-logits', action='store_true', help='sin los volcados por capa (secuencias largas)')
+    ap.add_argument('--logits-desde', type=int, default=0, help='guarda los logits desde este puesto')
+    ap.add_argument('--presupuesto', type=int, help='tokens que elige el indexador QSA (por defecto, el del modelo)')
     args = ap.parse_args()
+    if args.ids_fichero:
+        args.ids = [int(x) for x in Path(args.ids_fichero).read_text().replace(',', ' ').split()]
+    if not args.ids:
+        raise SystemExit('hacen falta --ids o --ids-fichero')
     torch.set_grad_enabled(False)
     carpeta = Path(args.modelo)
     pesos = Pesos(carpeta)
     texto = json.loads((carpeta / 'config.json').read_text())['text_config']
+    if args.presupuesto:
+        texto['indexer_budget'] = args.presupuesto
     config = Qwen4MoeTextConfig(**texto)
 
     with torch.device('meta'):
@@ -127,6 +142,9 @@ def main():
 
     for l, capa in enumerate(lm.layers):
         capa.register_forward_pre_hook(lambda m, e, l=l: cargar(m, e, l))
+        if args.solo_logits:
+            capa.register_forward_hook(soltar)
+            continue
         bloque = capa.linear_attn if hasattr(capa, 'linear_attn') else capa.self_attn
         bloque.register_forward_hook(lambda m, e, s, l=l: guardar('attn%02d' % l, s[0] if isinstance(s, tuple) else s))
         capa.mlp.gate.register_forward_hook(
@@ -135,14 +153,16 @@ def main():
             capa.ple.register_forward_hook(lambda m, e, s, l=l: guardar('ple%02d' % l, s))
         capa.register_forward_hook(lambda m, e, s, l=l: guardar('capa%02d' % l, s))
         capa.register_forward_hook(soltar)
-    lm.embed_tokens.register_forward_hook(lambda m, e, s: guardar('emb', s))
-    lm.hyper_connection_mixer.register_forward_hook(lambda m, e, s: guardar('final', s))
+    if not args.solo_logits:
+        lm.embed_tokens.register_forward_hook(lambda m, e, s: guardar('emb', s))
+        lm.hyper_connection_mixer.register_forward_hook(lambda m, e, s: guardar('final', s))
 
     ids = torch.tensor([args.ids])
     logits = modelo(ids, use_cache=False).logits[0].float().numpy()
-    capturas['logits'] = logits
-    print('ids', args.ids)
-    print('siguiente de cada posición', logits.argmax(-1).tolist())
+    capturas['logits'] = logits[args.logits_desde:]
+    if len(args.ids) <= 64:
+        print('ids', args.ids)
+        print('siguiente de cada posición', logits.argmax(-1).tolist())
     salida = Path(args.dump)
     salida.mkdir(parents=True, exist_ok=True)
     np.save(salida / 'ids.npy', np.array(args.ids, dtype=np.int32))
