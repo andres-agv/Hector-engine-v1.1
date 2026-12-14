@@ -79,14 +79,16 @@ __global__ void gemv_hq31_kernel(const half* __restrict__ input, const uint8_t* 
     const int warp_in_group = local_tid / 32;
     const int lane = local_tid % 32;
     const int row = blockIdx.x * ROWS_PER_BLOCK + row_group;
-    if (row >= N) return;
+    // Las filas que sobran en el último bloque no salen con `return`: tienen que llegar al
+    // `__syncthreads()` de abajo como las demás. No leen pesos y no escriben.
+    const bool live = row < N;
 
     float* s_partial = reinterpret_cast<float*>(s_input + K);
     const int total_sb = (K + SUPER_BLOCK_SIZE - 1) / SUPER_BLOCK_SIZE;
     const uint8_t* row_weights = weights + (size_t)row * total_sb * L::BLOCK;
     float acc = 0.0f;
 
-    for (int sb = warp_in_group; sb < total_sb; sb += WARPS_PER_ROW) {
+    for (int sb = warp_in_group; live && sb < total_sb; sb += WARPS_PER_ROW) {
         float scoeff, min_f;
         const uint32_t packed = hq31_lane<GROUP>(row_weights + (size_t)sb * L::BLOCK, lane, scoeff, min_f);
         const int k_base = sb * SUPER_BLOCK_SIZE + lane * 8;
@@ -119,10 +121,15 @@ __global__ void gemv_hq31_kernel(const half* __restrict__ input, const uint8_t* 
     __syncthreads();
     if (warp_in_group == 0 && lane < WARPS_PER_ROW) {
         float value = s_partial[row_group * WARPS_PER_ROW + lane];
+        // La máscara nombra solo los hilos que entran en la rama: con 0xFFFFFFFF el shuffle
+        // espera a 32 de los que llegan WARPS_PER_ROW, que es comportamiento indefinido y ya
+        // colgó hq41 y hq51 (matmul_hq41_hq51.cu).
+        constexpr unsigned RED_MASK =
+            (WARPS_PER_ROW >= 32) ? 0xFFFFFFFFu : ((1u << WARPS_PER_ROW) - 1u);
         #pragma unroll
         for (int offset = WARPS_PER_ROW / 2; offset > 0; offset >>= 1)
-            value += __shfl_down_sync(0xFFFFFFFF, value, offset);
-        if (lane == 0) output[row] = __float2half(value);
+            value += __shfl_down_sync(RED_MASK, value, offset);
+        if (lane == 0 && live) output[row] = __float2half(value);
     }
 }
 
