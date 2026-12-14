@@ -81,6 +81,9 @@ safetensors; los convierte [Hector-convert-v10](https://github.com/andres-agv/He
   Hasta 2.051 tokens es la atención completa. Con el 35B y 4.096 tokens de texto forzado contra
   transformers en FP32 (que sin QSA cambia su token más probable en el 5 % de los puestos), el motor
   baja la KL de 0,0429 a 0,0402 con el QSA; no cuesta velocidad medible. `HELIOS_QSA=no` lo apaga.
+  Los mezcladores (pesos FP16) van en decode por un GEMV propio (`kernels/gemv_fp16.cu`) en vez de
+  cuBLAS: en la 2080 Ti, de 6,5 a 4 ms por token en ellos y de 32,5 a 35,5 tok/s el decode, con la
+  misma fidelidad. `HELIOS_GEMV_FP16_CUBLAS=1` vuelve a cuBLAS.
 - **Generación de imagen.** FLUX.2 [klein] 4B (Apache 2.0) genera ya en el motor,
   de principio a fin, texto a imagen y edición a partir de fotos:
   `flux2_generate <hnf> "<prompt>" salida.png [--size N] [--ref foto.png|jpg]...`. El

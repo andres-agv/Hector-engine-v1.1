@@ -194,6 +194,7 @@ set(KERNEL_SOURCES
     kernels/activations.cu
     kernels/normalization.cu
     kernels/linear.cu
+    kernels/gemv_fp16.cu
     kernels/matmul_hq31.cu
     kernels/hqs_tune.cu
     kernels/matmul_hq41_hq51.cu

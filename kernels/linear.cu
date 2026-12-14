@@ -6,21 +6,18 @@
 #include <cuda_runtime.h>
 #include <cuda_fp16.h>
 #include <cstdint>
+#include <cstdlib>
 #include "hqs_common.cuh"
 #include "per_device.hpp"
 
 namespace helios {
 namespace kernels {
-// Los kernels propios de GEMV/GEMM en fp16 (gemv_fp16_v3_kernel y
-// matmul_fp16_kernel) se retiraron el 2026-08-02: estaban definidos pero NUNCA
-// se lanzaban — launch_matmul_fp16 delega siempre en cuBLAS sin mirar M.
-// Ademas, ningun modelo de produccion hace un MATMUL con pesos fp16: auditado
-// con tools/quant_bench/audit_matmul_dtypes.cu, 0 de 253 en Qwen3-4B, 0 de 253
-// en Qwen3-8B y 0 de 277 en Gemma 4 E2B. Estan en el historial si algun dia
-// hace falta un camino fp16 propio.
+// Con pesos FP16 y pocas filas (el decode) va el GEMV propio de gemv_fp16.cu; con más, cuBLAS. Los
+// mezcladores del Qwen4 son FP16 y cuBLAS los hacía a un 20-25 % del ancho de banda en Turing.
 
-// Forward declaration of cuBLAS version
 void launch_matmul_fp16_cublas(const half*, const half*, half*, int, int, int, cudaStream_t);
+bool gemv_fp16_supported(const half* x, const half* w, int M, int K);
+void launch_gemv_fp16(const half* x, const half* w, half* y, int M, int K, int N, cudaStream_t stream);
 
 bool device_has_mma_turing() {
     struct Query { bool known = false, supported = false; };
@@ -54,6 +51,12 @@ void launch_matmul_fp16(
     int M, int K, int N,
     cudaStream_t stream
 ) {
+    // HELIOS_GEMV_FP16_CUBLAS=1 vuelve a cuBLAS para comparar.
+    static const bool cublas_only = getenv("HELIOS_GEMV_FP16_CUBLAS") != nullptr;
+    if (!cublas_only && gemv_fp16_supported(A, B, M, K)) {
+        launch_gemv_fp16(A, B, C, M, K, N, stream);
+        return;
+    }
     launch_matmul_fp16_cublas(A, B, C, M, K, N, stream);
 }
 

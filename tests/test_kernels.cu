@@ -9,6 +9,7 @@
 #include <cassert>
 #include <cmath>
 #include <vector>
+#include <algorithm>
 #include <random>
 #include <cstdlib>
 #include <string>
@@ -264,6 +265,54 @@ void test_matmul_fp16_kernel() {
     std::cout << "PASSED" << std::endl;
 }
 
+// El GEMV propio de pesos FP16 (pocas filas) contra una suma en double en la CPU y contra cuBLAS, con
+// las formas de los mezcladores del Qwen4 (down, up, inject), varias filas, filas partidas en trozos y
+// un K impar (ese va por cuBLAS). Cada forma se lanza dos veces con la salida a cero entre medias: si los
+// contadores de los trozos no volvieran a cero, la segunda no escribiría.
+void test_gemv_fp16_small() {
+    std::cout << "Test: GEMV FP16 de pocas filas... ";
+    struct Case { int M, K, N; };
+    const Case cases[] = {{1, 8192, 256}, {1, 256, 8192}, {1, 8192, 4}, {3, 2048, 1000}, {4, 264, 77},
+                          {2, 8, 33}, {1, 100, 50}, {1, 99, 20}};
+    std::mt19937 rng(7);
+    std::uniform_real_distribution<float> dist(-1.0f, 1.0f);
+    for (const Case& c : cases) {
+        std::vector<half> x(size_t(c.M) * c.K), w(size_t(c.N) * c.K);
+        for (auto& v : x) v = __float2half(dist(rng));
+        for (auto& v : w) v = __float2half(dist(rng) * 0.05f);
+        half *dx, *dw, *dy, *dz;
+        cudaMalloc(&dx, x.size() * 2); cudaMalloc(&dw, w.size() * 2);
+        cudaMalloc(&dy, size_t(c.M) * c.N * 2); cudaMalloc(&dz, size_t(c.M) * c.N * 2);
+        cudaMemcpy(dx, x.data(), x.size() * 2, cudaMemcpyHostToDevice);
+        cudaMemcpy(dw, w.data(), w.size() * 2, cudaMemcpyHostToDevice);
+        kernels::launch_matmul_fp16(dx, dw, dy, c.M, c.K, c.N);
+        cudaMemset(dy, 0, size_t(c.M) * c.N * 2);
+        kernels::launch_matmul_fp16(dx, dw, dy, c.M, c.K, c.N);
+        kernels::launch_matmul_fp16_cublas(dx, dw, dz, c.M, c.K, c.N, nullptr);
+        if (cudaDeviceSynchronize() != cudaSuccess) { std::cerr << "fallo de CUDA\n"; std::exit(1); }
+        const auto y = to_host(dy, size_t(c.M) * c.N), z = to_host(dz, size_t(c.M) * c.N);
+        double worst = 0, worst_cublas = 0;
+        for (int m = 0; m < c.M; ++m)
+            for (int n = 0; n < c.N; ++n) {
+                double ref = 0, scale = 0;
+                for (int k = 0; k < c.K; ++k) {
+                    const double p = double(__half2float(x[size_t(m) * c.K + k])) * __half2float(w[size_t(n) * c.K + k]);
+                    ref += p; scale += std::abs(p);
+                }
+                const size_t i = size_t(m) * c.N + n;
+                worst = std::max(worst, std::abs(y[i] - ref) / (scale + 1e-6));
+                worst_cublas = std::max(worst_cublas, std::abs(y[i] - z[i]) / (scale + 1e-6));
+            }
+        cudaFree(dx); cudaFree(dw); cudaFree(dy); cudaFree(dz);
+        // Lo que separa del valor exacto es redondear la salida a FP16 (2^-11 relativo).
+        if (worst > 2e-3 || worst_cublas > 2e-3) {
+            std::cerr << "FALLA M=" << c.M << " K=" << c.K << " N=" << c.N << ": " << worst << " / " << worst_cublas << "\n";
+            std::exit(1);
+        }
+    }
+    std::cout << "PASSED" << std::endl;
+}
+
 void test_softmax_kernel() {
     std::cout << "Test: SOFTMAX kernel... ";
     
@@ -479,6 +528,7 @@ int main() {
     test_rmsnorm_kernel();
     test_embedding_pageable_mmap();
     test_matmul_fp16_kernel();
+    test_gemv_fp16_small();
     test_softmax_kernel();
     test_argmax_kernel();
     test_fused_add_rmsnorm_kernel();

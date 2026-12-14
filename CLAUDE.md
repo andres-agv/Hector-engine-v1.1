@@ -376,6 +376,17 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
   81 mezcladores de las hyper-connections (~2,7 ms por token) leen 650 MB de pesos FP16 por token
   (`down` y `up` de 256×8192); cuBLAS ya va al 67-72 %, así que lo grande sería guardarlos en HQ8 (pide
   reconvertir). La tabla de n-gramas cuesta ~0,55 ms por token, igual leyéndola la GPU o la CPU.
+  **GEMV FP16 propio (2026-12-14)**: en la 2080 Ti sola cuBLAS hacía los mezcladores a 100-170 GB/s
+  (`down` 40,8 µs con 64 bloques de 32 hilos, `up` 25,2, `inject` ~5): 6,5 ms de ~28 por token.
+  `launch_matmul_fp16` va ahora, con hasta 4 filas, por `kernels/gemv_fp16.cu`: cargas de `half2`,
+  y las filas largas partidas en trozos de K cuyo último bloque suma los parciales en orden (determinista;
+  contadores en memoria `__device__` que vuelven a cero, así que vale en CUDA Graph). 4 ms por token;
+  decode del Qwen4 de 32,5 a 35,5 tok/s alternando con `HELIOS_GEMV_FP16_CUBLAS=1`, misma fidelidad
+  (KL 0,0630 frente a 0,0618 por `forward_one`, McNemar p = 0,56). Sin medir en Ada/Blackwell, donde
+  cuBLAS ya iba mejor. Ojo en esa 2080 Ti: las cargas de 16 bytes leen a la mitad que las de 4
+  (~225 frente a ~460 GB/s en trozos contiguos; escribir da 536) y más cargas en vuelo por hilo la
+  empeoran; no se sabe si es de Turing o de esa tarjeta, y los GEMV HQ también cargan de 16 en 16.
+  `KernelTest` lo compara con la CPU y con cuBLAS.
   Las proyecciones de los mezcladores van sin fusionar (siete operaciones por
   mezclador); fusionarlas es trabajo de velocidad pendiente, no de corrección.
   **QSA hecho (2026-12-13)**: el indexador de cada capa de atención (`attn.indexer.*`, ya en el HNF
