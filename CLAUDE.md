@@ -412,6 +412,28 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
   Ojo con la referencia: `--presupuesto` muy grande agota la RAM (transformers rellena los índices
   hasta él); para la atención completa, la longitud de la secuencia. Y Hex prestando el motor a otro
   equipo carga un modelo sin avisar: quitarlo antes de medir.
+  **Capa MTP, paso (a) hecho (2026-12-14)**: el checkpoint trae una capa MTP (859 M, la versión del
+  2026-12-07, «entrenada con varios pasos»). Transformers no la implementa; `tools/qwen4/qwen4_mtp_ref.py`
+  la monta como el `Qwen4ExpMultiTokenPredictor` de vLLM v0.31: las 4 corrientes antes del último
+  mezclador, RMS sobre las 8192 y `fc_hidden` a cada una, más el embedding del token siguiente
+  normalizado y con `fc_embedding` en cada corriente; una capa de atención (QSA) + MoE con sus
+  mezcladores; su mezclador final y la cabeza del modelo; el paso siguiente recibe sus corrientes.
+  - Conversor: `hnf10 convert --mtp` la guarda como `mtp.*` (su §25), sin calibrar.
+  - Motor: es la «capa» `arch.mtp_layer` (= num_layers) para la KV y el QSA, con los pesos por `W()` en
+    `mtp.*` y sus expertos enteros en VRAM (fuera de la caché); `GraphBuilder::build_mtp` y
+    `SessionState::mtp_step`. Solo con el modelo en una GPU. `HELIOS_MTP=no` no la carga. Todavía solo
+    mide (`argmax_sesion` con `ARGMAX_MTP`): no hay verificación.
+  - Aciertos con 1.799 tokens escritos por el modelo (código, explicación, cuento, resumen), solo las
+    respuestas: la referencia FP32 88/81/57/80 % el primer paso; encadenando (aproximado: cada paso con
+    su propia atención causal) 2,48 tokens por paso con 3 propuestas de media, 3,17 en código. El motor,
+    con el HNF ligero y `--mtp`, 90/81/54/81 % (71,1 % en toda la secuencia, como la referencia); su
+    propuesta coincide con la de la referencia en el 88,9 % de los puestos (el modelo, 89,2 %).
+  - `Qwen4QsaTest` pide ahora el sintético con `--mtp` (`qwen4_sintetico.py --mtp`, convertido con
+    `--mtp`); con él, el motor propone lo mismo que la referencia en el 98 % de los puestos.
+  - Lo que falta (estudio privado `informes/ESTUDIO_MTP_QWEN4_2026-12-14.md`): verificar k+1 tokens de
+    una vez, deshacer el estado de la DeltaNet y las convoluciones al rechazar, cabeza recortada para
+    proponer y muestreo por rechazo. Estimado: 1,3-1,6× de decode con los expertos en VRAM; con los
+    expertos en RAM, poco o nada.
 - **Los formatos se llaman sin K** (2026-12-06): `hq44`, `hq52`, `hq8`, `hq31`…, en el motor,
   el conversor y las docs. La K venía de v9.1, imitaba a las K-quants de llama.cpp y solo
   decía «superbloque de 256». Los HNF de antes la llevan escrita en cada tensor

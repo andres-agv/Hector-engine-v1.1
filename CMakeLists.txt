@@ -760,7 +760,7 @@ set(HELIOS_TEST_INKLING2_HNF "" CACHE FILEPATH "HNF de Inkling 2 (vale el sinté
 set(HELIOS_TEST_MINICPM5_HNF "" CACHE FILEPATH "HNF de MiniCPM5 MoE (vale el sintético) para RuntimeMiniCPM5Test y MiniCPM5TokenizerTest")
 add_executable(test_inkling2_cache tests/test_inkling2_cache.cpp)
 target_link_libraries(test_inkling2_cache PRIVATE helios-engine)
-set(HELIOS_TEST_QWEN4_QSA_HNF "" CACHE FILEPATH "Qwen4 sintético con presupuesto QSA de 64 (tools/qwen4/qwen4_sintetico.py --presupuesto 64) para Qwen4QsaTest")
+set(HELIOS_TEST_QWEN4_QSA_HNF "" CACHE FILEPATH "Qwen4 sintético con presupuesto QSA de 64 y capa MTP (tools/qwen4/qwen4_sintetico.py --presupuesto 64 --mtp; hnf10 convert --mtp) para Qwen4QsaTest")
 add_executable(test_qwen4_qsa tests/test_qwen4_qsa.cpp)
 target_link_libraries(test_qwen4_qsa PRIVATE helios-engine)
 add_executable(test_inkling2_ring tests/test_inkling2_ring.cpp)

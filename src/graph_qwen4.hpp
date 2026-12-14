@@ -29,6 +29,10 @@ public:
     // Una capa: la PLE si es su capa, mezclador, bloque, inyección, mezclador, MLP, inyección.
     void build_layer(CommandBuffer& cb, const ModelConfig& config, const ArchDescriptor& arch, uint32_t layer_idx,
                      uint32_t batch_size, uint32_t seq_len, uint32_t position_offset, const KVCacheParams* cache);
+    // La capa MTP sobre las corrientes de `hc` y el token de `mtp_tokens`: deja la propuesta en
+    // `logits` y sus corrientes en `hc` (ver graph_qwen4.cpp).
+    void build_mtp(CommandBuffer& cb, const ModelConfig& config, const ArchDescriptor& arch, uint32_t seq_len,
+                   uint32_t position_offset, const KVCacheParams* cache);
     // El último mezclador, que hace de norma final: deja `normed` para la cabeza.
     void build_final_mixer(CommandBuffer& cb, const ModelConfig& config, const ArchDescriptor& arch,
                            uint32_t seq_len);

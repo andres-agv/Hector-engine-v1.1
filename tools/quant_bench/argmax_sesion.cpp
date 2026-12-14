@@ -8,11 +8,14 @@
 // Con ARGMAX_LOGITS=<salida.npy> guarda además los logits (float32, [posiciones, vocabulario]) desde
 // la posición ARGMAX_DESDE (0 por defecto), para compare_forced.py; solo con un fichero de ids. Así se
 // mide la fidelidad de un MoE que no cabe en la gráfica (el Qwen4: tools/quant_bench/README.md).
+// Con ARGMAX_MTP=<salida.tsv> y un Qwen4 con capa MTP, tras cada token un paso del MTP con el
+// siguiente: «posición, el más probable del modelo y la propuesta del MTP» (los dos, del i+2).
 #include "src/inference_session.hpp"
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
+#include <functional>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -64,7 +67,12 @@ int main(int argc, char** argv) {
             fwrite(row.data(), sizeof(float), row.size(), npy);
             ++rows;
         };
-        const auto am = logits_path ? s.argmax_each(ids, from, on_logits) : s.argmax_each(ids);
+        // ARGMAX_MTP=<salida.tsv>: con un Qwen4 con capa MTP, su propuesta tras cada token.
+        const char* mtp_path = getenv("ARGMAX_MTP");
+        std::vector<int32_t> mtp;
+        std::function<void(uint32_t, const std::vector<float>&)> save;
+        if (logits_path) save = on_logits;
+        const auto am = s.argmax_each(ids, from, save, mtp_path ? &mtp : nullptr);
         if (npy) {
             fclose(npy);
             fprintf(stderr, "%s: logits de %zu posiciones en %s\n", argv[a], rows, logits_path);
@@ -74,6 +82,19 @@ int main(int argc, char** argv) {
         if (!f) { fprintf(stderr, "no se puede escribir %s\n", argv[a + 1]); return 1; }
         for (size_t i = 0; i < am.size(); ++i) fprintf(f, "%zu\t%d\n", i, am[i]);
         fclose(f);
+        if (mtp_path) {
+            // posición, el más probable del modelo en i+1 y la propuesta del MTP (los dos predicen el i+2).
+            FILE* g = fopen(mtp_path, "wb");
+            if (!g) { fprintf(stderr, "no se puede escribir %s\n", mtp_path); return 1; }
+            size_t hits = 0;
+            for (size_t i = 0; i < mtp.size(); ++i) {
+                fprintf(g, "%zu\t%d\t%d\n", i, am[i + 1], mtp[i]);
+                hits += am[i + 1] == mtp[i];
+            }
+            fclose(g);
+            fprintf(stderr, "%s: MTP %zu propuestas, %.1f %% igual que el modelo\n", argv[a], mtp.size(),
+                    mtp.empty() ? 0.0 : 100.0 * hits / mtp.size());
+        }
         fprintf(stderr, "%s: %zu posiciones en %.1f s (%llu lecturas de expertos de la RAM)\n",
                 argv[a], am.size(), secs, (unsigned long long)s.expert_ram_reads());
     }

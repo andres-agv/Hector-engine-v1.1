@@ -48,7 +48,7 @@ public:
     // Lo que añade por token de contexto en las capas de atención de [first, end), para el plan de memoria.
     static uint64_t bytes_per_token(const ArchDescriptor& arch, uint32_t first = 0, uint32_t end = UINT32_MAX) {
         if (!arch.has_qsa()) return 0;
-        uint64_t layers = 0;
+        uint64_t layers = arch.has_mtp() && first == 0 ? 1 : 0;
         for (uint32_t l = first; l < std::min(end, arch.num_layers); ++l) layers += arch.is_linear(l) ? 0 : 1;
         return layers * arch.qsa_dim * (2 + 4 / arch.qsa_ratio) + 3 * 4 + uint64_t(kScoreRows) * 4 / arch.qsa_ratio;
     }
@@ -59,10 +59,14 @@ public:
                   uint32_t rows, uint32_t first = 0, uint32_t end = UINT32_MAX) {
         release(engine);
         if (!arch.has_qsa()) return;
-        end = std::min(end, arch.num_layers);
+        std::vector<uint32_t> layers;
+        for (uint32_t l = first; l < std::min(end, arch.num_layers); ++l) {
+            if (!arch.is_linear(l)) layers.push_back(l);
+        }
+        // La capa MTP (si la hay) va con la primera GPU: el MTP no se reparte.
+        if (arch.has_mtp() && first == 0) layers.push_back(arch.mtp_layer);
         bool any = false;
-        for (uint32_t l = first; l < end; ++l) {
-            if (arch.is_linear(l)) continue;
+        for (uint32_t l : layers) {
             add(engine, key_name(prefix, l), {max_seq, arch.qsa_dim}, dtype::FP16());
             add(engine, group_name(prefix, l), {groups(arch, max_seq), arch.qsa_dim}, dtype::FP32());
             any = true;

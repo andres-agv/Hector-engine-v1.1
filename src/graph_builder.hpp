@@ -230,6 +230,12 @@ public:
                            batch_size, seq_len, cache_position, &cache);
     }
     
+    // Un paso de la capa MTP del Qwen4 en `cache_position`, tras el del modelo (o tras otro del
+    // MTP), con el token siguiente en `_s.mtp_tokens`. Deja la propuesta en los logits.
+    CommandBuffer build_mtp(Engine& engine, const ModelConfig& config, const ArchDescriptor& arch,
+                            const std::string& kv_prefix, uint32_t cache_position, uint32_t max_cache_len,
+                            uint32_t seq_len = 1);
+
     // ========================================================================
     // OUTPUT ACCESS
     // ========================================================================

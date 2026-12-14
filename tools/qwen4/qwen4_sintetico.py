@@ -10,7 +10,8 @@ de 4 corrientes y la PLE de n-gramas en la capa 2. El indexador QSA va con presu
 elegir desde los 68 tokens, para probar la atención dispersa con secuencias cortas.
 
 Lo guarda como el checkpoint real: nombres `model.language_model.*`, la tabla de n-gramas en
-trozos `ngram_embedding.shard_N` y `config.json` con `model_type: qwen4_moe`. Los pesos van
+trozos `ngram_embedding.shard_N` y `config.json` con `model_type: qwen4_moe`; con `--mtp`, también
+una capa MTP (`mtp.*`, montada como en qwen4_mtp_ref.py). Los pesos van
 en FP16, para que la referencia (qwen4_ref.py) y el motor lean los mismos números. El
 tokenizer y la plantilla son los del Qwen4 (de su `tokenizer-compat/`); con la carpeta de un
 3.5/3.6, los de ese, que comparte vocabulario («the same BPE vocabulary») pero no plantilla.
@@ -25,6 +26,10 @@ import torch
 from safetensors.torch import save_file
 from transformers.models.qwen4_moe.configuration_qwen4_moe import Qwen4MoeTextConfig
 from transformers.models.qwen4_moe.modeling_qwen4_moe import Qwen4MoeForCausalLM
+
+import sys
+sys.path.insert(0, str(Path(__file__).parent))
+from qwen4_mtp_ref import crear_mtp  # noqa: E402
 
 CAPAS = ['linear_attention', 'linear_attention', 'linear_attention', 'full_attention'] * 2
 TROZOS = 4    # el checkpoint real parte la tabla de n-gramas en `split_ngram_parts` = 128
@@ -85,6 +90,7 @@ def main():
     ap.add_argument('--tokenizer', required=True)
     ap.add_argument('--seed', type=int, default=7)
     ap.add_argument('--presupuesto', type=int, default=2048, help='tokens que elige el indexador QSA')
+    ap.add_argument('--mtp', action='store_true', help='con una capa MTP (`mtp.*`), como el checkpoint real')
     args = ap.parse_args()
     salida = Path(args.salida)
     salida.mkdir(parents=True, exist_ok=True)
@@ -119,6 +125,13 @@ def main():
                     trozo.contiguous()
             continue
         tensores[nombre] = t
+    if args.mtp:
+        # La capa MTP: transformers no la crea; sus módulos son los de qwen4_mtp_ref.py.
+        config = Qwen4MoeTextConfig(**texto)
+        for k, (prefijo, modulo) in enumerate(crear_mtp(config).items()):
+            al_azar(modulo, args.seed + 100 + k)
+            for nombre, t in modulo.state_dict().items():
+                tensores['mtp.' + prefijo + nombre] = t.contiguous().half()
     save_file(tensores, str(salida / 'model.safetensors'), metadata={'format': 'pt'})
 
     config = dict(architectures=['Qwen4MoeForConditionalGeneration'], model_type='qwen4_moe',

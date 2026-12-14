@@ -199,9 +199,11 @@ public:
         if (mode == "cpu") return NgramTable::Cpu;
         return NgramTable::Auto;
     }
-    // Un tensor de expertos de un MoE que va con caché de expertos.
+    // Un tensor de expertos de un MoE que va con caché de expertos. Los de la capa MTP del Qwen4
+    // (`mtp.moe.experts.*`) no: van enteros en VRAM.
     bool is_cached_expert(const TensorEntry& entry) const {
-        return expert_cache_slots_ > 0 && entry.name.find(".moe.experts.") != std::string::npos;
+        return expert_cache_slots_ > 0 && entry.name.find(".moe.experts.") != std::string::npos &&
+               entry.name.find(".mtp.") == std::string::npos;
     }
     // Huecos por capa de la caché de expertos con la que se va a cargar; 0 es sin caché.
     void set_expert_cache_slots(uint32_t slots) { expert_cache_slots_ = slots; }
