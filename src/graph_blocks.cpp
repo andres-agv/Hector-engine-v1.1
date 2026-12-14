@@ -412,7 +412,8 @@ void GraphBuilder::build_mlp_block(
                                W(arch, layer_idx, "moe.experts.gate_up.weight"),
                                W(arch, layer_idx, "moe.experts.down.weight"));
         }
-        if (arch.moe_cache_slots) {
+        if (arch.moe_cache_slots && !(arch.has_mtp() && layer_idx == arch.mtp_layer)) {
+            // (Los del MTP van enteros en VRAM, fuera de la caché.)
             // Los tensores de expertos de arriba son la copia completa en RAM; se añade la
             // caché de VRAM con su mapa y, en decode, el registro de lo elegido.
             auto& inputs = cb.commands().back().inputs;

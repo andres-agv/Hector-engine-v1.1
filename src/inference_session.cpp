@@ -45,7 +45,8 @@ void InferenceSession::reset() {
 }
 
 std::vector<int32_t> InferenceSession::argmax_each(const std::vector<int32_t>& ids, uint32_t from,
-                                                   const std::function<void(uint32_t, const std::vector<float>&)>& on_logits) {
+                                                   const std::function<void(uint32_t, const std::vector<float>&)>& on_logits,
+                                                   std::vector<int32_t>* mtp) {
     std::lock_guard<std::timed_mutex> lock(impl_->M.en_uso);
     auto& s = *impl_;
     s.invalidate_graphs();
@@ -57,9 +58,17 @@ std::vector<int32_t> InferenceSession::argmax_each(const std::vector<int32_t>& i
     out.reserve(ids.size());
     std::vector<half> bits;
     std::vector<float> row;
+    if (mtp) mtp->clear();
+    const auto propose = [&](size_t i) {
+        // Tras el token i, el MTP con el i+1; su propuesta es la del i+2.
+        if (!mtp || i + 1 >= ids.size()) return;
+        if (!s.state->mtp_step(s.position() - 1, ids[i + 1])) { mtp = nullptr; return; }
+        mtp->push_back(s.sampler.sample((const half*)s.state->logits()->ptr, s.model_config.vocab_size(),
+                                        s.sample_config, s.M.engine_config.stream));
+    };
     for (size_t i = 0; i < ids.size(); ++i) {
         out.push_back(s.forward_one(ids[i], s.M.engine_config.stream));
-        if (!on_logits || i < from) continue;
+        if (!on_logits || i < from) { propose(i); continue; }
         s.sync_all();
         const TensorInfo* logits = s.state->logits();
         const size_t vocab = logits->shape.back();
@@ -74,6 +83,7 @@ std::vector<int32_t> InferenceSession::argmax_each(const std::vector<int32_t>& i
         }
         if (!copied) throw std::runtime_error("argmax_each: no pude bajar los logits");
         on_logits(uint32_t(i), row);
+        propose(i);
     }
     s.sync_all();
     return out;

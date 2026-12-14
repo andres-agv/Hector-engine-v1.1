@@ -39,6 +39,7 @@ namespace helios {
 
 std::string GraphBuilder::W(const ArchDescriptor& arch, uint32_t layer,
                              const std::string& component) const {
+    if (arch.has_mtp() && layer == arch.mtp_layer) return arch.prefix + ".mtp." + component;
     return arch.prefix + ".layer" + std::to_string(layer) + "." + component;
 }
 

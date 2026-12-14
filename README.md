@@ -84,6 +84,10 @@ safetensors; los convierte [Hector-convert-v10](https://github.com/andres-agv/He
   Los mezcladores (pesos FP16) van en decode por un GEMV propio (`kernels/gemv_fp16.cu`) en vez de
   cuBLAS: en la 2080 Ti, de 6,5 a 4 ms por token en ellos y de 32,5 a 35,5 tok/s el decode, con la
   misma fidelidad. `HELIOS_GEMV_FP16_CUBLAS=1` vuelve a cuBLAS.
+  Su capa MTP (convertida con `hnf10 convert --mtp`) ya corre en el motor, pero todavía solo para
+  medir: tras cada token, `argmax_sesion` con `ARGMAX_MTP` saca lo que propone para el token
+  siguiente al siguiente (`GraphBuilder::build_mtp`). La decodificación especulativa (verificar las
+  propuestas) aún no está. `HELIOS_MTP=no` la deja sin cargar.
 - **Generación de imagen.** FLUX.2 [klein] 4B (Apache 2.0) genera ya en el motor,
   de principio a fin, texto a imagen y edición a partir de fotos:
   `flux2_generate <hnf> "<prompt>" salida.png [--size N] [--ref foto.png|jpg]...`. El
@@ -261,7 +265,7 @@ está, CTest las lista como no ejecutadas en vez de darlas por buenas:
 | `HELIOS_TEST_QIMAGE21_HNF` | Qwen-Image-2.1 en HQ44 (en HQ8, la edición a 1024² no cabe en 12 GB) | `QImage21PipelineTest`, `RuntimeImageTest` (este con Python 3) |
 | `HELIOS_TEST_QIMAGE2512_HNF` | Qwen-Image-2512 con Lightning (`hq31_g16`) | `QImage2512PipelineTest` |
 | `HELIOS_TEST_INKLING2_HNF` | Inkling 2 (vale el sintético de `tools/inkling2/`) | `Inkling2CacheTest`, `Inkling2RingTest`, `RuntimeInkling2Test` |
-| `HELIOS_TEST_QWEN4_QSA_HNF` | Qwen4 sintético con presupuesto QSA de 64 (`tools/qwen4/qwen4_sintetico.py --presupuesto 64`) | `Qwen4QsaTest` |
+| `HELIOS_TEST_QWEN4_QSA_HNF` | Qwen4 sintético con presupuesto QSA de 64 y capa MTP (`tools/qwen4/qwen4_sintetico.py --presupuesto 64 --mtp`, convertido con `--mtp`) | `Qwen4QsaTest` |
 | `HELIOS_TEST_MINICPM5_HNF` | MiniCPM5 MoE (vale el sintético de `tools/minicpm5/`) | `RuntimeMiniCPM5Test`, `MiniCPM5TokenizerTest` |
 | `HELIOS_26B_VISION_HNF`, `HELIOS_26B_VISION_ORACLE` | 26B con visión y su oráculo FP32 | `Gemma4VisionRunner26BTest` |
 
@@ -508,7 +512,8 @@ rutas mantienen cada operación fusionada.
     `qwen35_dump` vale también para el Qwen4.
   - `tools/qwen4/`: el Qwen4 sintético (`--presupuesto 64` hace que el QSA elija desde los 68
     tokens) y sus referencias con transformers; `qwen4_ref_grande.py --solo-logits --logits-desde N`
-    da los logits del 35B para secuencias largas.
+    da los logits del 35B para secuencias largas. `qwen4_mtp_ref.py` mide cuánto acierta su capa MTP
+    (montada como en vLLM: transformers no la trae), propuesta a propuesta.
   - `tools/inkling2/`: el Inkling 2 sintético (con los expertos en NVFP4/MXFP8 como el real), su
     referencia con transformers (`--piezas N` vuelca las piezas de una capa) e `inkling2_dump`, que
     compara el motor con ella capa a capa y en decode (`INK_HUECOS=N`, caché de expertos con N huecos;

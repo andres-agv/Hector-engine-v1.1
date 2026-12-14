@@ -1,7 +1,7 @@
 // El indexador QSA del Qwen4 por las sesiones (Qwen4QsaTest), con el sintético de presupuesto 64:
 //
-//     tools/qwen4/qwen4_sintetico.py <carpeta> --tokenizer <Qwen4 real> --presupuesto 64
-//     hnf10 convert --model <carpeta> --out <hnf>            (Hector-convert-v10)
+//     tools/qwen4/qwen4_sintetico.py <carpeta> --tokenizer <Qwen4 real> --presupuesto 64 --mtp
+//     hnf10 convert --model <carpeta> --out <hnf> --mtp      (Hector-convert-v10)
 //
 // Con 64 el indexador elige desde los 68 tokens, así que prompts de unos cientos de tokens ya van
 // con atención dispersa. Contra la referencia de transformers se compara con qwen35_dump (los
@@ -11,6 +11,9 @@
 // - Rebobinar no deja nada viejo: volver al principio de un turno después de otro más largo, que
 //   escribió claves del indexador y grupos más allá, da lo mismo que volver sin ese turno en medio.
 // - El QSA hace algo: sin él (HELIOS_QSA=no) el texto es otro.
+// - La capa MTP propone tras cada token sin tocar lo que calcula el modelo (mismos argmax con y sin
+//   sus pasos) y siempre lo mismo. Que proponga lo que la referencia se mira con qwen4_mtp_ref.py y
+//   argmax_sesion (ARGMAX_MTP).
 //
 //     test_qwen4_qsa <sintético con presupuesto 64>
 #include "inference_session.hpp"
@@ -20,6 +23,7 @@
 #include <iostream>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 using helios::InferenceSession;
 
@@ -129,8 +133,20 @@ int main(int argc, char** argv) {
         const Reply everything = run(full, first, 64);
         require(everything.text != graphs.text, "sin QSA sale el mismo texto: el indexador no está eligiendo");
 
+        // El MTP, sobre 300 ids (pasan de largo el presupuesto, así que su capa también elige).
+        std::vector<int32_t> ids;
+        for (int i = 0; i < 300; ++i) ids.push_back(1000 + (i * 7919) % 150000);
+        std::vector<int32_t> proposals, again;
+        const auto with_mtp = plain.argmax_each(ids, 0, {}, &proposals);
+        require(proposals.size() == ids.size() - 1, "el sintético tiene que traer la capa MTP (--mtp al fabricarlo y "
+                                                     "al convertirlo): " + std::to_string(proposals.size()) + " propuestas");
+        const auto without = plain.argmax_each(ids);
+        require(with_mtp == without, "los pasos del MTP cambian lo que calcula el modelo");
+        plain.argmax_each(ids, 0, {}, &again);
+        require(again == proposals, "el MTP no propone siempre lo mismo");
+
         std::cout << "PASS Qwen4QsaTest: rebobinar tras un turno largo (" << direct.stats.prefill_reused
-                  << " reaprovechados), CUDA Graph y QSA activo\n";
+                  << " reaprovechados), CUDA Graph, QSA activo y MTP\n";
         return 0;
     } catch (const std::exception& e) {
         std::cerr << "FAIL Qwen4QsaTest: " << e.what() << std::endl;
