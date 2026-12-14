@@ -414,6 +414,13 @@ void register_linear_kernels(Engine& engine) {
         }
 
         int K = K_input;
+        // El peso tiene que ser [N, K] con la K de la entrada: con otra, el kernel leería
+        // el peso y la entrada con anchos distintos, fuera de sitio y sin avisar.
+        if (weight->shape.size() > 1 && K_weight != K_input) {
+            throw std::runtime_error("MATMUL: el peso es [" + std::to_string(N) + ", " +
+                                     std::to_string(K_weight) + "] y la entrada trae " +
+                                     std::to_string(K_input) + " columnas");
+        }
 
         // row_offset: procesar solo desde esa fila del input. Lo usa el
         // lm_head en prefill — de S posiciones solo importa la última, y
