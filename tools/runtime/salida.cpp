@@ -93,6 +93,10 @@ void emit_error(const std::string& rid, const std::string& code,
          state_json(before, now, max_seq) + "}");
 }
 
+void emit_load_failed(const std::string& msg) {
+    emit("{\"type\":\"load_failed\",\"message\":\"" + json_escape(msg) + "\"}");
+}
+
 // La línea de cabecera y los píxeles van juntos, sin que otro evento se cuele en medio.
 void emitir_imagen(const std::string& cabecera, const std::vector<uint8_t>& rgb) {
     std::lock_guard<std::mutex> lock(g_out);

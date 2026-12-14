@@ -61,6 +61,11 @@ void emit_error(const std::string& rid, const std::string& code,
                 const std::string& msg, uint32_t before, uint32_t now,
                 uint32_t max_seq);
 
+// El modelo no cargó: `{"type":"load_failed","message":…}`, la única línea que sale por
+// stdout en ese caso, justo antes de terminar con código 1. No es un `error` porque no
+// contesta a ninguna petición y `ready` no ha llegado.
+void emit_load_failed(const std::string& msg);
+
 // La línea de cabecera y los píxeles van juntos, sin que otro evento se cuele en medio.
 void emitir_imagen(const std::string& cabecera, const std::vector<uint8_t>& rgb);
 

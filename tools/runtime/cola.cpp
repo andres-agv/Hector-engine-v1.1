@@ -12,6 +12,7 @@ std::mutex g_cola_mtx;
 std::deque<Peticion> g_cola;
 std::atomic<bool> g_cerrar{false};
 std::atomic<bool> g_cancelar{false};
+std::atomic<bool> g_apagar_ya{false};
 std::string g_turno_activo;          // protegido por g_cola_mtx
 std::string g_sesion_generando;      // sesión del turno en vuelo; misma cerradura
 std::string g_pausa_pendiente;       // sesión a la que hay que anunciar pausa
@@ -169,6 +170,15 @@ void hilo_lector() {
                 g_pausa_pendiente = g_sesion_generando;
                 g_cancelar.store(true);
             }
+        }
+
+        // Un `shutdown` normal espera su turno en la cola: quien manda varias peticiones
+        // seguidas y un `shutdown` al final quiere que se atiendan todas. Con `immediate`
+        // se señala desde aquí, como `cancel`, para que el turno en curso pare ya.
+        if (p.tipo == "shutdown" && p.doc.get("immediate") && p.doc.get("immediate")->boo(false)) {
+            std::lock_guard<std::mutex> l(g_cola_mtx);
+            g_apagar_ya.store(true);
+            if (!g_turno_activo.empty()) g_cancelar.store(true);
         }
 
         p.llegada = std::chrono::steady_clock::now();

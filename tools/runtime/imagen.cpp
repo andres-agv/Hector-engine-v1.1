@@ -91,6 +91,7 @@ int modo_imagen(const std::string& hnf, const std::string& familia) {
         }
     } catch (const std::exception& e) {
         std::fprintf(stderr, "[runtime] no pude abrir el modelo de imagen: %s\n", e.what());
+        emit_load_failed(e.what());
         return 1;
     }
     const uint32_t lado = uint32_t(p.config.get<int64_t>("image_output_resolution", 1024));
@@ -114,6 +115,10 @@ int modo_imagen(const std::string& hnf, const std::string& familia) {
         if (!hay) {
             if (g_stdin_cerrado.load()) break;
             std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            continue;
+        }
+        if (g_apagar_ya.load() && q.tipo != "shutdown") {
+            emit(json_imagen_error(q.id, "shutting_down", "el runtime se está apagando"));
             continue;
         }
         if (q.tipo == "shutdown") {
@@ -199,7 +204,7 @@ int modo_imagen(const std::string& hnf, const std::string& familia) {
 
         {
             std::lock_guard<std::mutex> l(g_cola_mtx);
-            g_cancelar.store(false);
+            g_cancelar.store(g_apagar_ya.load());   // apagando: la imagen nace cancelada
             g_turno_activo = q.id;
         }
         const auto progreso = [&](const char* fase, uint32_t hecho, uint32_t total) {

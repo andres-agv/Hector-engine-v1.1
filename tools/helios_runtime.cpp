@@ -90,7 +90,10 @@ int main(int argc, char** argv) {
     std::string err;
     auto pesos = Model::load(cfg, &err);
     if (!pesos) {
+        // Las dos cosas: la línea de diagnóstico, que es la que leen los clientes de
+        // antes, y el evento, para quien solo mira stdout.
         std::fprintf(stderr, "[runtime] no pude cargar el modelo: %s\n", err.c_str());
+        emit_load_failed(err);
         return 1;
     }
 
@@ -142,7 +145,10 @@ int main(int argc, char** argv) {
 
     // La sesión por defecto se abre DESPUÉS de `ready`: el protocolo exige que
     // `ready` sea el primer evento, y `session_opened` es un evento.
-    if (!sesiones.abrir(kSesionPorDefecto)) return 1;
+    if (!sesiones.abrir(kSesionPorDefecto)) {
+        emit_error("", "session_unavailable", "no pude abrir la sesión por defecto", 0, 0, info.max_seq_len);
+        return 1;
+    }
 
     std::thread lector(hilo_lector);
 
@@ -159,6 +165,11 @@ int main(int argc, char** argv) {
             continue;
         }
         const auto sacada = std::chrono::steady_clock::now();
+        // Apagado inmediato: lo que esperaba delante del `shutdown` no se atiende.
+        if (g_apagar_ya.load() && p.tipo != "shutdown") {
+            emit_error(p.id, "shutting_down", "el runtime se está apagando", 0, 0, info.max_seq_len);
+            continue;
+        }
 
         // A qué sesión va esto. Sin campo, la de siempre: el protocolo viejo
         // sigue valiendo palabra por palabra.

@@ -29,6 +29,9 @@ extern std::mutex g_cola_mtx;
 extern std::deque<Peticion> g_cola;
 extern std::atomic<bool> g_cerrar;
 extern std::atomic<bool> g_cancelar;
+// `shutdown` con `immediate: true`: el turno en curso se cancela y lo que quede en la cola
+// se contesta con `shutting_down` sin atenderlo.
+extern std::atomic<bool> g_apagar_ya;
 extern std::string g_turno_activo;          // protegido por g_cola_mtx
 extern std::string g_sesion_generando;      // sesión del turno en vuelo; misma cerradura
 extern std::string g_pausa_pendiente;       // sesión a la que hay que anunciar pausa

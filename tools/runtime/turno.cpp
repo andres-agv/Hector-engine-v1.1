@@ -97,7 +97,7 @@ void atender_turno(const Peticion& p, const std::string& sid, InferenceSession& 
 
     {
         std::lock_guard<std::mutex> l(g_cola_mtx);
-        g_cancelar.store(false);
+        g_cancelar.store(g_apagar_ya.load());   // apagando: el turno nace cancelado
         g_turno_activo = p.id;
         g_sesion_generando = sid;
     }

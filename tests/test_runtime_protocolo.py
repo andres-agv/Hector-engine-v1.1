@@ -1,5 +1,6 @@
 """El protocolo de helios_runtime en lo que no depende del modelo: líneas rotas, adjuntos que no
-cuadran y sesiones que no existen. Vale cualquier HNF de texto; no se genera ni un token.
+cuadran, sesiones que no existen, arranque fallido y apagado. Vale cualquier HNF de texto; solo
+se genera en la parte del apagado, y ahí no se mira el texto.
 
     python tests/test_runtime_protocolo.py build/helios_runtime modelo.hnf
 
@@ -11,10 +12,14 @@ Lo que comprueba:
   `unknown_session` sin abrirla (no llega `session_opened`). `session_open` sí la abre.
 - `shutdown` con una sesión que no existe apaga igual.
 - Un adjunto cuya entrada se corta a medias se rechaza; antes se daba por bueno, relleno de ceros.
+- Un modelo que no carga deja una línea `load_failed` en stdout y sale con código 1.
+- `shutdown` con `immediate` cancela el turno en curso, contesta `shutting_down` a lo que estaba
+  en la cola y apaga; sin `immediate`, el turno se termina antes de apagar.
 """
 import json
 import subprocess
 import sys
+import time
 
 TOPE = 300 * 1024 * 1024
 
@@ -52,8 +57,63 @@ class Runtime:
                 return event
 
 
+def turno_largo(rid):
+    return {"type": "turn", "request_id": rid,
+            "messages": [{"role": "user", "content": "Cuenta del 1 al 400, un número por línea, sin saltarte ninguno."}],
+            "generation": {"temperature": 0, "max_visible_tokens": 1200, "max_thinking_tokens": 0}}
+
+
+def hasta_el_cierre(rt):
+    """Los eventos que quedan hasta que el runtime cierra su salida."""
+    events = []
+    for raw in rt.proc.stdout:
+        events.append(json.loads(raw.decode("utf-8", "replace")))
+    return events
+
+
+def apagado(exe, model):
+    # Inmediato: el turno se corta, lo de la cola no se atiende.
+    rt = Runtime(exe, model)
+    rt.raw((json.dumps(turno_largo("largo")) + "\n").encode("utf-8"))
+    while rt.event()["type"] != "text_delta":
+        pass
+    start = time.monotonic()
+    rt.raw((json.dumps({"type": "status", "request_id": "cola"}) + "\n" +
+            json.dumps({"type": "shutdown", "request_id": "ya", "immediate": True}) + "\n").encode("utf-8"))
+    events = hasta_el_cierre(rt)
+    check(rt.proc.wait(timeout=60) == 0, "el apagado inmediato no termina con código 0")
+    took = time.monotonic() - start
+    done = [e for e in events if e.get("request_id") == "largo" and e["type"] == "completed"]
+    check(done and done[0]["finish_reason"] == "cancelled", f"el turno en curso no se canceló: {done}")
+    check(done[0]["usage"]["generated_tokens"] < 1200, "el turno se generó entero antes de apagar")
+    queued = [e for e in events if e.get("request_id") == "cola"]
+    check(queued and queued[0]["type"] == "error" and queued[0]["code"] == "shutting_down",
+          f"lo que estaba en la cola no se contestó con shutting_down: {queued}")
+    check(events and events[-1].get("request_id") == "ya" and events[-1]["type"] == "result",
+          f"el último evento no es el result del shutdown: {events[-1:]}")
+
+    # Normal: el turno se termina y luego apaga. Corto, para no esperar.
+    rt = Runtime(exe, model)
+    short = turno_largo("corto")
+    short["generation"]["max_visible_tokens"] = 24
+    rt.raw((json.dumps(short) + "\n" + json.dumps({"type": "shutdown", "request_id": "fin"}) + "\n").encode("utf-8"))
+    events = hasta_el_cierre(rt)
+    check(rt.proc.wait(timeout=60) == 0, "el apagado normal no termina con código 0")
+    done = [e for e in events if e.get("request_id") == "corto" and e["type"] == "completed"]
+    check(done and done[0]["finish_reason"] != "cancelled", f"un shutdown normal cortó el turno: {done}")
+    return took
+
+
 def main():
     exe, model = sys.argv[1:3]
+
+    # Un modelo que no existe: una línea `load_failed` y código 1.
+    bad_load = subprocess.run([exe, "--model", model + ".no-existe"], stdin=subprocess.DEVNULL,
+                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=120)
+    lines = [json.loads(line) for line in bad_load.stdout.decode("utf-8", "replace").splitlines() if line.strip()]
+    check(bad_load.returncode == 1, f"un modelo que no carga sale con código {bad_load.returncode}")
+    check(len(lines) == 1 and lines[0]["type"] == "load_failed" and lines[0]["message"],
+          f"un modelo que no carga no deja un load_failed: {lines}")
 
     rt = Runtime(exe, model)
     rt.raw(b"esto no es json\n")
@@ -111,8 +171,10 @@ def main():
           f"un adjunto cortado a medias se dio por bueno: {half}")
     rt.proc.wait(timeout=120)
 
-    print("PASS RuntimeProtocolTest: línea rota, adjunto demasiado grande, sesiones que no existen, "
-          "apagado y adjunto cortado")
+    took = apagado(exe, model)
+
+    print("PASS RuntimeProtocolTest: carga fallida, línea rota, adjunto demasiado grande, sesiones que no "
+          f"existen, adjunto cortado y apagado (inmediato en {took:.1f} s)")
     return 0
 
 

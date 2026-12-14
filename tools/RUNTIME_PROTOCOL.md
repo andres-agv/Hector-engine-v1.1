@@ -13,6 +13,13 @@ su cabecera y un salto de línea; el escritor debe enviar el frame sin intercala
 otras peticiones. Un salto de línea tras el payload es opcional: el runtime ya
 no lo espera (antes se quedaba esperándolo y el adjunto no se confirmaba).
 
+Si el modelo no carga, `ready` no llega: sale una sola línea,
+`{"type":"load_failed","message":…}`, y el proceso termina con código 1 (desde el
+2026-12-14; antes no salía nada por stdout). El mismo motivo sigue yendo a stderr como
+`[runtime] no pude cargar el modelo: …`. Si lo que falla es la sesión por defecto, ya con
+`ready` enviado, llega un `error: session_unavailable` con `request_id` vacío y también
+termina con código 1.
+
 `ready` anuncia arquitectura, `max_seq_len`, `multimodal` y `vision_adapter`.
 `vision_dropped: true` dice que el HNF trae visión pero en esta carga no cupo en la VRAM:
 no es que el modelo no vea, es que hay que liberar memoria y volver a cargarlo.
@@ -86,12 +93,19 @@ mismos pesos; solo una genera a la vez. Hay eventos de sesión sin `request_id`
 | `attachment` | `kind: rgb8` o `rgba8`, `width`, `height`, `stride`, `bytes` + payload; o `kind: pcm_f32`, `sample_rate`, `channels: 1`, `bytes` + payload | `result` o `error` |
 | `attachment_drop` | `attachment_id` | `result`; eliminación idempotente |
 | `cancel` | `target`: ID de turno activo | `result` o `error: not_active` |
-| `shutdown` | — | `result` y cierre |
+| `shutdown` | `immediate` opcional | `result` y cierre |
 
 Solo `session_open` y `turn` abren una sesión que no existe. `status`, `reset`,
 `chat_template` y `session_close` sobre una sesión desconocida devuelven
 `unknown_session` sin reservarle un KV (desde el 2026-12-14; antes la abrían). `shutdown`
 apaga siempre, nombre la sesión que nombre.
+
+`shutdown` espera su turno en la cola: quien manda varias peticiones seguidas y un
+`shutdown` al final recibe todas las respuestas antes del cierre, y un turno a medias se
+termina de generar. Con `"immediate": true` (desde el 2026-12-14) no espera: el turno en
+curso se cancela y acaba con `finish_reason: "cancelled"`, lo que estuviera en la cola se
+contesta con `error: shutting_down` sin atenderlo, y después llegan el `result` del
+`shutdown` y el cierre. Un runtime anterior ignora el campo y apaga como siempre.
 
 La capacidad al abrir una sesión debe ser un entero positivo, no mayor que la
 del modelo; cambiarla en una sesión existente devuelve `session_exists`.
@@ -211,6 +225,7 @@ Códigos de `error`:
 |---|---|
 | `malformed_json` | la línea no es JSON; llega con `request_id` vacío |
 | `unknown_request` | `type` que el runtime no conoce |
+| `shutting_down` | la petición estaba en la cola cuando llegó un `shutdown` con `immediate` |
 | `unknown_session` | consulta, vaciado o cierre de una sesión que no existe |
 | `session_unavailable` | no se pudo abrir la sesión (normalmente, falta VRAM para su KV) |
 | `session_exists` | `session_open` con otra capacidad sobre una sesión abierta |
