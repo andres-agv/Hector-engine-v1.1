@@ -116,6 +116,17 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "uso: %s <inkling2.hnf>\n", argv[0]);
         return 2;
     }
+    // La prueba carga el modelo entero en la tarjeta. El sintético cabe en cualquiera; el real
+    // (17 GB) no entra en una de 8, y entonces no hay nada que comparar aquí.
+    {
+        size_t free_bytes = 0, total_bytes = 0;
+        const auto size = std::filesystem::file_size(argv[1]);
+        if (cudaMemGetInfo(&free_bytes, &total_bytes) == cudaSuccess && size > free_bytes) {
+            std::printf("SALTADA: el modelo (%.1f GB) no cabe entero en la VRAM libre (%.1f GB)\n", size / 1e9,
+                        free_bytes / 1e9);
+            return 0;
+        }
+    }
     try {
         const Run sync = generate(argv[1], Mode::Sync);
         require(sync.misses > 0, "la caché no falló ni una vez: la prueba no mira nada");

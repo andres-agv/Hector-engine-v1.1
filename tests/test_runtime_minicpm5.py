@@ -151,8 +151,16 @@ def main():
     finally:
         rt.close()
 
-    env = dict(os.environ, HELIOS_EXPERTOS_CACHE="12")
-    rt = Runtime(exe, model, env)
+    # Menos huecos que expertos y al menos top-k: 12 le valen al sintético (32 expertos, top-k 8).
+    # El modelo real elige más expertos por token y con 12 no arranca: se dobla hasta que cargue.
+    rt = None
+    for slots in (12, 24, 48, 96):
+        try:
+            rt = Runtime(exe, model, dict(os.environ, HELIOS_EXPERTOS_CACHE=str(slots)))
+            break
+        except AssertionError:
+            continue
+    check(rt is not None, "el runtime no arranca con la caché de expertos forzada a 12, 24, 48 ni 96 huecos")
     try:
         cached = rt.turn("c", follow, True)
         check(cached["visible_text"] == reference["visible_text"],

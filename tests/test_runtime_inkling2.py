@@ -103,8 +103,11 @@ def main():
         follow = prompt + first["visible_text"] + "<|end_message|><|content_model_end_sampling|>" \
             "<|message_user|><|content_text|>otra vez<|end_message|>"
         again = turn("g", follow, True, [], reuse=True)
-        check(again["usage"]["prefill_reused"] >= first["model_state"]["cache_position"] - 16,
-              f"no reaprovechó la imagen: {again['usage']}")
+        # Lo que tiene que reaprovechar es el prompt con su imagen. La respuesta, no siempre: el
+        # modelo real abre un razonamiento aunque el esfuerzo sea 0, el motor se lo corta, y en
+        # la caché quedan esos tokens, que el texto visible reenviado no trae.
+        check(again["usage"]["prefill_reused"] >= first["usage"]["prefill_tokens"],
+              f"no reaprovechó la imagen: {again['usage']} tras un prompt de {first['usage']['prefill_tokens']}")
 
         # Un marcador que no está en la caché y sin adjunto.
         reset("r6")

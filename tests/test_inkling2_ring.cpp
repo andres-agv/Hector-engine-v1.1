@@ -18,6 +18,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <filesystem>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -43,13 +44,19 @@ std::vector<std::vector<uint16_t>> generate(const std::string& path, bool ring, 
     HnfLoader loader;
     require(loader.open(path), loader.last_error());
     require(loader.load_block(BLOCK_TEXT_MODEL, engine), loader.last_error());
-    // El texto tres veces: unos 200 tokens.
+    // El texto tres veces, unos 200 tokens: con la ventana del sintético (16) da muchas vueltas
+    // al anillo. Con una ventana mayor se repite hasta pasar de cuatro vueltas.
     const std::string text = std::string(kPrompt) + " " + kPrompt + " " + kPrompt;
     std::vector<int32_t> prompt = loader.tokenizer("text")->encode(text);
+    const uint32_t window = uint32_t(loader.config().get<int64_t>("sliding_window", 0));
+    require(window > 0, "el HNF no trae sliding_window");
+    const std::vector<int32_t> once = prompt;
+    while (prompt.size() <= 4 * size_t(window + kRows)) prompt.insert(prompt.end(), once.begin(), once.end());
+    const uint32_t context = std::max<uint32_t>(kContext, uint32_t(prompt.size()) + kSteps + 8);
     Inkling2Model model;
     model.use_ring(ring);
-    model.prepare(engine, loader.config(), kRows, kContext);
-    *slots = model.ring(kContext);
+    model.prepare(engine, loader.config(), kRows, context);
+    *slots = model.ring(context);
     require(prompt.size() > 4 * (model.shape().window + kRows), "el prompt es demasiado corto para dar vueltas al anillo");
     const auto put = [&](const int32_t* ids, uint32_t n) {
         require(cudaMemcpy(engine.tensors().get("_ink.tokens@")->ptr, ids, n * 4, cudaMemcpyHostToDevice) == cudaSuccess,
@@ -94,6 +101,17 @@ int main(int argc, char** argv) {
     if (argc != 2) {
         std::fprintf(stderr, "uso: %s <inkling2.hnf>\n", argv[0]);
         return 2;
+    }
+    // La prueba carga el modelo entero en la tarjeta. El sintético cabe en cualquiera; el real
+    // (17 GB) no entra en una de 8, y entonces no hay nada que comparar aquí.
+    {
+        size_t free_bytes = 0, total_bytes = 0;
+        const auto size = std::filesystem::file_size(argv[1]);
+        if (cudaMemGetInfo(&free_bytes, &total_bytes) == cudaSuccess && size > free_bytes) {
+            std::printf("SALTADA: el modelo (%.1f GB) no cabe entero en la VRAM libre (%.1f GB)\n", size / 1e9,
+                        free_bytes / 1e9);
+            return 0;
+        }
     }
     try {
         uint32_t ring = 0, plain = 0;
