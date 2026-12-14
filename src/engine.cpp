@@ -100,23 +100,31 @@ void Engine::execute_graphed(const CommandBuffer& commands) {
     // Always capture a new graph (captures current kernel arguments)
     cudaGraph_t new_graph = nullptr;
     
-    cudaStreamBeginCapture(config_.stream, cudaStreamCaptureModeGlobal);
-    
-    for (const auto& cmd : commands.commands()) {
-        auto it = kernels_.find(cmd.op);
-        if (it == kernels_.end()) {
-            cudaStreamEndCapture(config_.stream, &new_graph);
-            if (new_graph) cudaGraphDestroy(new_graph);
-            execute(commands);
-            return;
-        }
-        
-        ExecContext ctx{tensors_, scratch_, config_.stream, &tensors_, nullptr, {}};
-        resolve_tensors(ctx, cmd);
-        // Only launch kernel — NO profiling, NO sync, NO error checks during capture
-        it->second(ctx, cmd);
+    if (cudaStreamBeginCapture(config_.stream, cudaStreamCaptureModeGlobal) != cudaSuccess) {
+        cudaGetLastError();
+        execute(commands);
+        return;
     }
-    
+    {
+        CaptureGuard guard{config_.stream};
+        for (const auto& cmd : commands.commands()) {
+            auto it = kernels_.find(cmd.op);
+            if (it == kernels_.end()) {
+                guard.armed = false;
+                cudaStreamEndCapture(config_.stream, &new_graph);
+                if (new_graph) cudaGraphDestroy(new_graph);
+                execute(commands);
+                return;
+            }
+
+            ExecContext ctx{tensors_, scratch_, config_.stream, &tensors_, nullptr, {}};
+            resolve_tensors(ctx, cmd);
+            // Only launch kernel — NO profiling, NO sync, NO error checks during capture
+            it->second(ctx, cmd);
+        }
+        guard.armed = false;
+    }
+
     cudaStreamEndCapture(config_.stream, &new_graph);
     
     if (!new_graph) {
@@ -238,20 +246,24 @@ void Engine::execute_graph_replay(const CommandBuffer& commands, uint32_t slot_i
     }
     
     bool capture_ok = true;
-    for (const auto& cmd : commands.commands()) {
-        if (is_noncapturable(cmd)) continue;
-        
-        auto it = kernels_.find(cmd.op);
-        if (it == kernels_.end()) {
-            capture_ok = false;
-            break;
+    {
+        CaptureGuard guard{config_.stream};
+        for (const auto& cmd : commands.commands()) {
+            if (is_noncapturable(cmd)) continue;
+
+            auto it = kernels_.find(cmd.op);
+            if (it == kernels_.end()) {
+                capture_ok = false;
+                break;
+            }
+
+            ExecContext ctx{tensors_, scratch_, config_.stream, &tensors_, nullptr, {}};
+            resolve_tensors(ctx, cmd);
+            it->second(ctx, cmd);
         }
-        
-        ExecContext ctx{tensors_, scratch_, config_.stream, &tensors_, nullptr, {}};
-        resolve_tensors(ctx, cmd);
-        it->second(ctx, cmd);
+        guard.armed = false;
     }
-    
+
     cudaError_t end_err = cudaStreamEndCapture(config_.stream, &new_graph);
 
     if (!new_graph || !capture_ok) {

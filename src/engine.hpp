@@ -216,6 +216,20 @@ private:
         bool valid = false;
     };
     std::array<GraphSlot, 2> graph_slots_{};
+    // Cierra la captura si se sale de ella por una excepción (un tensor que falta, un kernel que
+    // rechaza sus dimensiones). Sin esto el stream se queda capturando y falla todo lo que se
+    // lance después, de cualquier sesión, hasta reiniciar el proceso.
+    struct CaptureGuard {
+        cudaStream_t stream;
+        bool armed = true;
+        ~CaptureGuard() {
+            if (!armed) return;
+            cudaGraph_t dropped = nullptr;
+            cudaStreamEndCapture(stream, &dropped);
+            if (dropped) cudaGraphDestroy(dropped);
+            cudaGetLastError();
+        }
+    };
     // Decode con comandos que esperan a la CPU (el MoE con expertos en RAM): un grafo por
     // tramo entre esos comandos, que se ejecutan sueltos (engine_graph_segments.cpp).
     struct SegmentSet {

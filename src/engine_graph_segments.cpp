@@ -65,13 +65,18 @@ void Engine::execute_graph_segments(const CommandBuffer& commands, uint32_t slot
         const size_t start = i;
         bool captured = cudaStreamBeginCapture(config_.stream, cudaStreamCaptureModeThreadLocal) ==
                         cudaSuccess;
-        for (; i < cmds.size() && !is_host_synchronized(cmds[i], fetching); ++i) {
-            if (!captured || is_noncapturable(cmds[i])) continue;
-            auto it = kernels_.find(cmds[i].op);
-            if (it == kernels_.end()) { captured = false; continue; }
-            ExecContext ctx{tensors_, scratch_, config_.stream, &tensors_, nullptr, {}};
-            resolve_tensors(ctx, cmds[i]);
-            it->second(ctx, cmds[i]);
+        {
+            // Si BeginCapture falló no hay nada que cerrar.
+            CaptureGuard guard{config_.stream, captured};
+            for (; i < cmds.size() && !is_host_synchronized(cmds[i], fetching); ++i) {
+                if (!captured || is_noncapturable(cmds[i])) continue;
+                auto it = kernels_.find(cmds[i].op);
+                if (it == kernels_.end()) { captured = false; continue; }
+                ExecContext ctx{tensors_, scratch_, config_.stream, &tensors_, nullptr, {}};
+                resolve_tensors(ctx, cmds[i]);
+                it->second(ctx, cmds[i]);
+            }
+            guard.armed = false;
         }
         cudaGraph_t graph = nullptr;
         const cudaError_t end = cudaStreamEndCapture(config_.stream, &graph);
