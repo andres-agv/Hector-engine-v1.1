@@ -231,6 +231,21 @@ int main(int argc, char** argv) {
         auto limited = config(); limited.max_visible_tokens = 256;
         auto full = run(small, short_prompt, stop, limited);
         require(full.reason == InferenceSession::FinishReason::ContextFull, "context exhaustion was not distinguished from stop");
+
+        // El presupuesto de pensamiento se agota al borde del contexto: la frase de cierre ya
+        // no cabe. Tiene que acabar como contexto lleno sin escribir más allá del final (antes
+        // el KV recortaba la posición en silencio y las escrituras pisaban el principio).
+        const std::string proof = chatml("Prove in full detail that there are infinitely many primes.") + "<think>\n";
+        small.reset();
+        auto probe = config(); probe.thinking_open = true; probe.max_thinking_tokens = 1; probe.max_visible_tokens = 1;
+        const uint32_t proof_len = run(small, proof, stop, probe).stats.prefill_tokens;
+        require(proof_len + 40 < 128, "the thinking prompt leaves no room in the small session");
+        small.reset();
+        auto edge = config(); edge.thinking_open = true; edge.max_visible_tokens = 256;
+        edge.max_thinking_tokens = static_cast<int>(128 - proof_len - 10);
+        const auto at_edge = run(small, proof, stop, edge);
+        require(at_edge.reason == InferenceSession::FinishReason::ContextFull, "thinking cut at the edge did not end as context full");
+        require(at_edge.stats.cache_position < 128, "the thinking cut ran past the end of the context");
         std::cout << "PASS qwen35 session: before work, populated session, prefill rollback, next turn after a "
                      "cancelled one, last chunk, final callback, decode retry, reuse with the model's template, engine format "
                      "and context exhaustion\n";

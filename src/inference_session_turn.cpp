@@ -256,6 +256,17 @@ bool InferenceSession::run_turn(const std::vector<ChatMessage>& messages,
             const bool text_apart = s.multimodal->prefix_is_text();
             size_t from = 0;
             uint32_t fed = 0;
+            // El control de antes del turno cuenta cada adjunto como un token, y un adjunto
+            // ocupa cientos de puestos: lo que queda por alimentar se vuelve a medir antes de
+            // cada trozo de texto, con la posición ya avanzada por los adjuntos.
+            const auto no_room = [&](size_t tokens) {
+                if (s.position() + tokens + 8 < s.kv_config.max_seq_len) return false;
+                *error_code = "context_full";
+                *error = "el turno no cabe en el contexto restante";
+                if (s.position() != base) s.rewind(base);
+                stats->cache_position = s.position();
+                return true;
+            };
             for (size_t k = 0; k < attachments.size() && !prefill_cancelled; ++k) {
                 const bool last = k + 1 == attachments.size();
                 const auto at = marker < 0 ? ids.end()
@@ -275,6 +286,7 @@ bool InferenceSession::run_turn(const std::vector<ChatMessage>& messages,
                                                 ids.begin() + static_cast<long>(head_end));
                 const std::vector<int32_t> marked(ids.begin() + static_cast<long>(head_end),
                                                   ids.begin() + static_cast<long>(marked_end));
+                if (no_room(ids.size() - from)) return false;
                 uint32_t head_tokens = 0;
                 if (!head.empty() &&
                     !s.forward_batch(head, stream, cancel_flag, head_tokens, on_prefill_progress,
@@ -343,6 +355,7 @@ bool InferenceSession::run_turn(const std::vector<ChatMessage>& messages,
             }
             if (!prefill_cancelled) {
                 const std::vector<int32_t> after(ids.begin() + static_cast<long>(from), ids.end());
+                if (no_room(after.size())) return false;
                 uint32_t after_tokens = 0;
                 if (!after.empty()) {
                     // El texto tras el último adjunto: ahí está el final del prompt.
@@ -415,7 +428,12 @@ bool InferenceSession::run_turn(const std::vector<ChatMessage>& messages,
                 *reason = FinishReason::Stop;
                 break;
             }
-            if (s.position() + 4 >= s.kv_config.max_seq_len) {
+            // Mientras piensa hay que guardar sitio para cortarle el pensamiento: la frase de
+            // cierre, la marca y la cola entran de golpe en el KV cuando se agota el presupuesto.
+            const bool may_cut = s.think_close && (in_think || inline_think ||
+                                                   (s.think_open && next == *s.think_open));
+            const size_t cut_room = may_cut ? wrap_up.size() + s.M.think_cut_tail.size() + 2 : 0;
+            if (s.position() + 4 + cut_room >= s.kv_config.max_seq_len) {
                 *reason = FinishReason::ContextFull;
                 break;
             }

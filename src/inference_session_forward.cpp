@@ -13,6 +13,7 @@
 namespace helios {
 
 int32_t InferenceSession::Impl::forward_one(int32_t token, cudaStream_t stream) {
+    require_room(1);
     auto* input_info = engine->tensors().get("input_tokens");
     input_info->shape = {1, 1};
     cudaMemcpy(input_info->ptr, &token, sizeof(int32_t), cudaMemcpyHostToDevice);
@@ -55,6 +56,7 @@ std::optional<int32_t> InferenceSession::Impl::forward_batch(
             std::chrono::duration<double, std::milli>(
                 std::chrono::steady_clock::now() - start).count());
     };
+    require_room(ids.size());
     while (done < ids.size()) {
         if (cancel.load(std::memory_order_relaxed)) return std::nullopt;
         size_t n = std::min(static_cast<size_t>(kPrefillChunk), ids.size() - done);

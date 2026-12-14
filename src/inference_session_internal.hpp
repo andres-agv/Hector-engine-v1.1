@@ -23,6 +23,8 @@
 #include <limits>
 #include <mutex>
 #include <optional>
+#include <stdexcept>
+#include <string>
 
 #include <cuda_runtime.h>
 
@@ -258,6 +260,15 @@ struct InferenceSession::Impl {
     SessionModel session_model() const;
 
     uint32_t position() const { return state->position(); }
+    // Antes de escribir `n` puestos en el KV. Quien alimenta comprueba antes si cabe y lo dice
+    // como `context_full`; esto es la última barrera: sin ella el KV recorta la posición en
+    // silencio, las escrituras dan la vuelta y pisan el principio de la conversación.
+    void require_room(size_t n) const {
+        if (position() + n > kv_config.max_seq_len) {
+            throw std::runtime_error("el contexto se desborda: " + std::to_string(position()) + " + " +
+                                     std::to_string(n) + " de " + std::to_string(kv_config.max_seq_len));
+        }
+    }
     void advance(uint32_t n) {
         state->advance(n);
         published_position.store(position(), std::memory_order_relaxed);
