@@ -4,7 +4,7 @@
 // terminal. NO tiene mente: ni identidad, ni memoria, ni actos, ni registro.
 // Recibe mensajes con rol, aplica la plantilla del modelo y emite eventos.
 //
-// Protocolo: hexos-core/docs/E1_PROTOCOLO_RUNTIME.md
+// Protocolo: tools/RUNTIME_PROTOCOL.md
 //   stdin  = una petición JSON por línea
 //   stdout = un evento JSON por línea, y NADA más
 //   stderr = log humano

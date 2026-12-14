@@ -1,7 +1,7 @@
 # Contrato operativo de helios_runtime (NDJSON)
 
-Revisado el 2026-09-19 contra `tools/helios_runtime.cpp` e
-`src/inference_session.cpp` en `b822e1b`. `ready.protocol` sigue siendo **2**;
+Revisado el 2026-12-14 contra `tools/helios_runtime.cpp`, `tools/runtime/` e
+`src/inference_session_turn.cpp`. `ready.protocol` sigue siendo **2**;
 los eventos/campos opt-in posteriores amplían el contrato inicial.
 
 ## Transporte y sesiones
@@ -83,10 +83,15 @@ mismos pesos; solo una genera a la vez. Hay eventos de sesión sin `request_id`
 | `session_close` | `session` (no se elimina `0`) | `result` o `error` |
 | `reset`, `status` | `session` opcional | `result` o `error` |
 | `chat_template` | — | `result` con `chat_template`, o `error: no_chat_template` |
-| `attachment` | `kind: rgb8` o `rgba8`, `width`, `height`, `stride`, `bytes` + payload | `result` o `error` |
+| `attachment` | `kind: rgb8` o `rgba8`, `width`, `height`, `stride`, `bytes` + payload; o `kind: pcm_f32`, `sample_rate`, `channels: 1`, `bytes` + payload | `result` o `error` |
 | `attachment_drop` | `attachment_id` | `result`; eliminación idempotente |
 | `cancel` | `target`: ID de turno activo | `result` o `error: not_active` |
 | `shutdown` | — | `result` y cierre |
+
+Solo `session_open` y `turn` abren una sesión que no existe. `status`, `reset`,
+`chat_template` y `session_close` sobre una sesión desconocida devuelven
+`unknown_session` sin reservarle un KV (desde el 2026-12-14; antes la abrían). `shutdown`
+apaga siempre, nombre la sesión que nombre.
 
 La capacidad al abrir una sesión debe ser un entero positivo, no mayor que la
 del modelo; cambiarla en una sesión existente devuelve `session_exists`.
@@ -120,7 +125,7 @@ El muestreo de un turno va en `generation`, todo opcional:
 
 | Campo | Qué es | Si falta o vale 0 |
 |---|---|---|
-| `temperature` | 0 elige siempre lo más probable | la del runtime (`--temp`) |
+| `temperature` | 0 elige siempre lo más probable (el 0 sí se respeta) | si falta, la del runtime (`--temp`) |
 | `top_k` | solo se elige entre los `top_k` más probables; de 1 a 64 | el del modelo: 64 en Gemma 4 y 50 en los demás |
 | `top_p` | de esos, los que suman esa probabilidad; de 0 a 1 | el del modelo: 0,95 en Gemma 4 y 0,9 en los demás |
 | `repetition_penalty` | más de 1 frena lo ya dicho en la ventana reciente | el del modelo: 1, sin penalización |
@@ -168,6 +173,11 @@ el ID y `prefill_progress` entre tandas, con `processed_tokens`, `total_tokens`
 y `ms`. El total excluye prefijo reutilizado. `prefill` final precede al texto
 cuando hubo procesamiento; una cancelación previa no inventa ese evento.
 
+Mientras el modelo piensa fuera del texto visible llega, cada 16 tokens,
+`{"type":"thinking","request_id":…,"tokens":N}` con los que lleva. Con
+`generation.thinking_open` el cliente avisa de que su prompt preformateado deja abierto el
+pensamiento: ese razonamiento sale por `text_delta`, pero cuenta contra `max_thinking_tokens`.
+
 `text_delta.text` contiene fragmentos, no necesariamente un token cada uno.
 **En modo preformateado puede contener marcadores y contenido de canales del
 modelo.** El adaptador nativo de Hexos filtra pensamiento y sintaxis de herramientas
@@ -195,6 +205,26 @@ Un error posterior a texto incluye también el parcial y métricas. Errores de
 lector, como `not_active`, pueden usar estado cero porque no inspeccionan el KV.
 Los clientes no deben inferir el contexto a partir del número de caracteres.
 
+Códigos de `error`:
+
+| Código | Cuándo |
+|---|---|
+| `malformed_json` | la línea no es JSON; llega con `request_id` vacío |
+| `unknown_request` | `type` que el runtime no conoce |
+| `unknown_session` | consulta, vaciado o cierre de una sesión que no existe |
+| `session_unavailable` | no se pudo abrir la sesión (normalmente, falta VRAM para su KV) |
+| `session_exists` | `session_open` con otra capacidad sobre una sesión abierta |
+| `session_undeletable` | `session_close` de la sesión `"0"` |
+| `invalid_context` | `max_seq_len` fuera de rango en `session_open` |
+| `invalid_attachment`, `unknown_attachment`, `unsupported_attachment`, `mixed_attachments` | el adjunto no cuadra, no existe, el modelo no lo admite, o el turno mezcla imagen y audio |
+| `image_marker_mismatch` | marcadores del prompt y adjuntos del turno no coinciden |
+| `attachment_prefill_failed` | el adaptador no pudo procesar el adjunto; el KV de la sesión se vacía |
+| `context_full` | el turno no cabe en lo que queda de contexto; con adjuntos se mide otra vez tras cada uno |
+| `empty_turn`, `unsupported_role_sequence`, `invalid_preformatted`, `invalid_stop_token`, `invalid_greedy_token` | la petición de turno está mal formada |
+| `not_active` | `cancel` de un turno que no es el activo |
+| `no_chat_template` | el HNF no trae plantilla |
+| `engine_failure` | fallo del motor durante el turno; el mensaje dice cuál |
+
 ## Cancelación y KV
 
 `cancel` apunta al turno activo, no a cualquier petición en cola. Si llega antes
@@ -215,7 +245,11 @@ RGB8 requiere dimensiones positivas, `stride >= width*3`, `bytes == stride*heigh
 y tamaño máximo de 300 MiB en esta frontera. RGBA8 (desde el 2026-12-06), lo mismo con
 `stride >= width*4`. Un modelo de texto recibe un RGBA8 compuesto sobre blanco, como el
 `convert_to_rgb` de transformers; en modo imagen, hex-image usa el alfa (abajo). Los límites HTTP/Python pueden ser
-menores. El ID del adjunto es el `request_id` de su subida. Tras uso correcto se
+menores. Un adjunto que pasa del tope se rechaza con `invalid_attachment` y sus bytes se
+descartan, así que hay que mandarlos igual; si la entrada se corta antes de completar
+`bytes`, también se rechaza (las dos cosas desde el 2026-12-14). El audio (`pcm_f32`) es
+mono en float32, `bytes` múltiplo de 4, y el adaptador comprueba que `sample_rate` sea
+la del modelo. El ID del adjunto es el `request_id` de su subida. Tras uso correcto se
 consume; una cancelación sin generación permite reintentar. `attachment_drop`
 permite descartarlo explícitamente. La capacidad visual depende del HNF y su
 adaptador, no del nombre de archivo.

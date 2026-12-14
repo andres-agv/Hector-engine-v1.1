@@ -11,7 +11,7 @@ N» para juzgarlo a mano. Un fallo de carga o un texto distinto desde el princip
 
 Opciones: --modelos <carpeta> (por defecto %APPDATA%/Hex-core/models), --tokens N (200),
 --solo <texto> (solo los modelos cuyo nombre lo contenga). Los modelos de imagen se saltan:
-esos los prueba prueba_release.py.
+la imagen como entrada la prueba tools/prueba_release.py.
 """
 import argparse
 import json

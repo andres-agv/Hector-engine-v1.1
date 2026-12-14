@@ -905,6 +905,7 @@ add_test(NAME AttentionGlobalGroupedTest COMMAND test_global_grouped)
 foreach(bench
         tools/bench/bench_gemv.cu
         tools/bench/bench_gemv_hq51.cu
+        tools/bench/bench_gemv_hq44.cu
         tools/bench/gemv_batched_prototype.cu
         tools/quant_bench/argmax_all_positions.cu
         tools/quant_bench/argmax_all_positions_gemma4.cu
