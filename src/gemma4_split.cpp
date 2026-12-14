@@ -158,8 +158,7 @@ static uint64_t vision_vram_bytes(const HnfLoader& loader) {
     return std::min(whole, loader.block_working_bytes(BLOCK_VISION) + windows * largest);
 }
 
-Gemma4Placement gemma4_placement(const HnfLoader& loader, uint32_t max_seq, uint32_t prefill_tokens,
-                                 uint32_t scratch_tokens) {
+Gemma4Placement gemma4_placement(const HnfLoader& loader, uint32_t max_seq, uint32_t scratch_tokens) {
     int devices = 0;
     if (cudaGetDeviceCount(&devices) != cudaSuccess) devices = 0;
     Gemma4Placement single;
@@ -306,7 +305,13 @@ Gemma4Placement gemma4_placement(const HnfLoader& loader, uint32_t max_seq, uint
             ? layer_bytes.size() - gemma.num_kv_shared_layers : layer_bytes.size();
         for (size_t i = 0; i < first_shared; ++i) {
             const Gemma4LayerConfig& layer = gemma.layers[i];
-            const uint64_t kv_slots = layer.is_global_attention() ? max_seq : layer.sliding_window + prefill_tokens;
+            // Las mismas ranuras que reserva la sesión (Gemma4KVCache::ranuras): el anillo de
+            // una capa deslizante es ventana + la tanda más grande, sin pasar del contexto.
+            // Antes aquí se contaba siempre una tanda de texto, y con la torre que mete la
+            // imagen entera (6144) el plan daba por bueno un KV que luego no cabía.
+            const bool whole = layer.is_global_attention() || layer.sliding_window == 0;
+            const uint64_t kv_slots = whole ? max_seq
+                : std::min<uint64_t>(uint64_t(layer.sliding_window) + scratch_tokens, max_seq);
             layer_bytes[i] += 2 * sizeof(uint16_t) * kv_slots * layer.kv_heads_or(config.num_key_value_heads()) * layer.head_dim;
         }
         Gemma4Placement out = plan_gemma4_placement(layer_bytes, common_bytes, vision_vram_bytes(loader),

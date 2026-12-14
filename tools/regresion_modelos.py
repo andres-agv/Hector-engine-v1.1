@@ -9,10 +9,11 @@ N» para juzgarlo a mano. Un fallo de carga o un texto distinto desde el princip
     python tools/regresion_modelos.py --guardar  <helios_runtime> <carpeta_referencias>
     python tools/regresion_modelos.py --comparar <helios_runtime> <carpeta_referencias>
 
-Hay modelos que no dan siempre el mismo texto con el mismo motor: los hq3 eligen la geometría
-de su GEMV midiendo tiempos al arrancar, y cada una suma en otro orden (el MiniCPM5 hq31e alterna
-entre dos textos). Por eso, si un modelo sale distinto, se repite hasta --intentos veces: si
-alguna repetición da el texto guardado, el motor sigue sabiendo escribirlo y cuenta como igual.
+Si un modelo sale distinto, se repite hasta --intentos veces: si alguna repetición da el texto
+guardado, el motor sigue sabiendo escribirlo y cuenta como igual. Hace falta con los motores
+anteriores al 2026-12-14: sus hq3 elegían la geometría del GEMV midiendo tiempos al arrancar y
+cada una sumaba en otro orden (el MiniCPM5 hq31e alternaba entre dos textos). Desde esa fecha
+las geometrías suman igual y un modelo que varía de una ejecución a otra es algo que mirar.
 
 Opciones: --modelos <carpeta> (por defecto %APPDATA%/Hex-core/models), --tokens N (200),
 --solo <texto> (solo los modelos cuyo nombre lo contenga), --intentos N (3). Los modelos de imagen se saltan:

@@ -279,7 +279,7 @@ std::shared_ptr<Model> Model::load(const Config& config, std::string* error) {
         } else {
             if (auto_window) {
                 const uint32_t limit = s.loader.config().get<uint32_t>("max_position_embeddings", 0);
-                const Gemma4Placement roomy = gemma4_placement(s.loader, kVentanaMinima, kPrefillChunk,
+                const Gemma4Placement roomy = gemma4_placement(s.loader, kVentanaMinima,
                                                                max_prefill_tanda(s.loader, s.is_gemma4));
                 if (roomy.fit == Gemma4Fit::Single && roomy.expert_cache_slots == 0 && !roomy.vision_dropped) {
                     plan_seq = kVentanaMinima;
@@ -293,7 +293,7 @@ std::shared_ptr<Model> Model::load(const Config& config, std::string* error) {
                               << plan_seq << " tokens" << std::endl;
                 }
             }
-            s.placement = gemma4_placement(s.loader, plan_seq, kPrefillChunk, max_prefill_tanda(s.loader, s.is_gemma4));
+            s.placement = gemma4_placement(s.loader, plan_seq, max_prefill_tanda(s.loader, s.is_gemma4));
             if (s.placement.fit == Gemma4Fit::NoFit) {
                 *error = "el modelo no cabe en las GPUs disponibles con un contexto de " +
                          std::to_string(plan_seq) + " tokens";

@@ -69,11 +69,10 @@ Gemma4Placement plan_gemma4_placement(
 
 // El plan con la VRAM libre de verdad (GPU 0 principal, GPU 1 secundaria si existe), con
 // pesos más KV hasta `max_seq`.
-// `scratch_tokens`: las filas para las que cada motor reserva su memoria de trabajo (la tanda
-// más grande, max_prefill_tanda). Solo la usa el Qwen4, cuyas corrientes no caben en la
-// reserva fija de VRAM.
-Gemma4Placement gemma4_placement(const HnfLoader& loader, uint32_t max_seq, uint32_t prefill_tokens,
-                                 uint32_t scratch_tokens);
+// `scratch_tokens`: la tanda más grande que empuja un prefill (max_prefill_tanda). De ella
+// salen el anillo de las capas deslizantes de Gemma 4, igual que en la sesión, y las
+// corrientes del Qwen4, que no caben en la reserva fija de VRAM.
+Gemma4Placement gemma4_placement(const HnfLoader& loader, uint32_t max_seq, uint32_t scratch_tokens);
 
 // Registra solo los tensores de ese tramo: los comunes viven en la principal.
 bool gemma4_tensor_in_span(const TensorEntry& tensor, uint32_t first_layer, uint32_t end_layer,
