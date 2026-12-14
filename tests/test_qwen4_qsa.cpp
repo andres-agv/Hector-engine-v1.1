@@ -14,6 +14,7 @@
 //
 //     test_qwen4_qsa <sintético con presupuesto 64>
 #include "inference_session.hpp"
+#include "platform.hpp"
 
 #include <cstdlib>
 #include <iostream>
@@ -120,9 +121,9 @@ int main(int argc, char** argv) {
         require(graphs.text == no_graphs.text, "con y sin CUDA Graph, otro texto");
 
         // Sin QSA, otro texto.
-        setenv("HELIOS_QSA", "no", 1);
+        helios::platform::set_env("HELIOS_QSA", "no");
         auto full_model = load(argv[1], true);
-        unsetenv("HELIOS_QSA");
+        helios::platform::unset_env("HELIOS_QSA");
         InferenceSession full;
         require(full.attach(full_model, &error), "attach sin QSA: " + error);
         const Reply everything = run(full, first, 64);
