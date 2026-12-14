@@ -9,8 +9,13 @@ N» para juzgarlo a mano. Un fallo de carga o un texto distinto desde el princip
     python tools/regresion_modelos.py --guardar  <helios_runtime> <carpeta_referencias>
     python tools/regresion_modelos.py --comparar <helios_runtime> <carpeta_referencias>
 
+Hay modelos que no dan siempre el mismo texto con el mismo motor: los hq3 eligen la geometría
+de su GEMV midiendo tiempos al arrancar, y cada una suma en otro orden (el MiniCPM5 hq31e alterna
+entre dos textos). Por eso, si un modelo sale distinto, se repite hasta --intentos veces: si
+alguna repetición da el texto guardado, el motor sigue sabiendo escribirlo y cuenta como igual.
+
 Opciones: --modelos <carpeta> (por defecto %APPDATA%/Hex-core/models), --tokens N (200),
---solo <texto> (solo los modelos cuyo nombre lo contenga). Los modelos de imagen se saltan:
+--solo <texto> (solo los modelos cuyo nombre lo contenga), --intentos N (3). Los modelos de imagen se saltan:
 la imagen como entrada la prueba tools/prueba_release.py.
 """
 import argparse
@@ -93,6 +98,7 @@ def main():
     p.add_argument("--modelos", default=str(Path(os.environ.get("APPDATA", "")) / "Hex-core" / "models"))
     p.add_argument("--tokens", type=int, default=200)
     p.add_argument("--solo", default="")
+    p.add_argument("--intentos", type=int, default=3)
     args = p.parse_args()
 
     referencias = Path(args.referencias)
@@ -124,17 +130,31 @@ def main():
             fallos += 1
             continue
         antes = json.loads(guardado.read_text(encoding="utf-8"))["textos"]
+
+        def iguales(t):
+            return all(antes.get(n, {}).get("texto", "") == v["texto"] for n, v in t.items())
+
+        intento = 1
+        while not iguales(textos) and intento < args.intentos:
+            intento += 1
+            otra, problema = generar(args.motor, modelo, args.tokens, referencias / (modelo.stem + ".err"))
+            if problema:
+                break
+            if iguales(otra):
+                textos = otra
         partes = []
         for nombre, ahora in textos.items():
             viejo = antes.get(nombre, {}).get("texto", "")
             i = primera_diferencia(viejo, ahora["texto"])
-            if i is None:
-                partes.append(f"{nombre} igual")
-            else:
-                partes.append(f"{nombre} se aparta en el carácter {i} de {len(viejo)}")
-                if i < 40:
-                    fallos += 1
-        estado = "IGUAL    " if all(x.endswith("igual") for x in partes) else "DISTINTO "
+            partes.append(f"{nombre} igual" if i is None else f"{nombre} se aparta en el carácter {i} de {len(viejo)}")
+        if iguales(textos):
+            estado = "IGUAL    "
+            if intento > 1:
+                partes.append(f"al intento {intento}: este modelo varía de una ejecución a otra")
+        else:
+            estado = "DISTINTO "
+            fallos += 1
+            partes.append(f"en {intento} intentos")
         print(f"{estado} {modelo.name}: {'; '.join(partes)} ({velocidad}; {segundos:.0f} s)")
         if estado.startswith("DISTINTO"):
             for nombre, ahora in textos.items():
