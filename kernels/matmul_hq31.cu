@@ -10,6 +10,7 @@
 #include "hqs_common.cuh"
 #include "hqs_compact_common.cuh"
 #include "cublas_context.hpp"
+#include "kernels_matmul.hpp"
 #include "per_device.hpp"
 #include <cuda_fp16.h>
 #include <stdexcept>
@@ -34,6 +35,8 @@ static_assert(Hq31Layout<8>::BLOCK == hqs::HQ31_BLOCK_SIZE, "hq31 is 136 bytes")
 static_assert(Hq31Layout<16>::BLOCK == 120, "hq31_g16 is 120 bytes");
 
 constexpr int HQ31_MAX_K_SHARED = 16384;
+// En cuántas cadenas se reparte la suma de una fila (ver gemv_hq31_kernel).
+constexpr int HQ31_SUM_CHAINS = 4;
 
 // The coefficients of the 8 weights of `lane` and their packed 24-bit codes. The GEMV and the
 // dequantization both build each weight as fmaf(q, scoeff, min_f), so they agree bit for bit.
@@ -86,9 +89,21 @@ __global__ void gemv_hq31_kernel(const half* __restrict__ input, const uint8_t* 
     float* s_partial = reinterpret_cast<float*>(s_input + K);
     const int total_sb = (K + SUPER_BLOCK_SIZE - 1) / SUPER_BLOCK_SIZE;
     const uint8_t* row_weights = weights + (size_t)row * total_sb * L::BLOCK;
-    float acc = 0.0f;
 
-    for (int sb = warp_in_group; live && sb < total_sb; sb += WARPS_PER_ROW) {
+    // El orden de la suma es el mismo con cualquier WARPS_PER_ROW: los superbloques se
+    // reparten en HQ31_SUM_CHAINS cadenas por su índice, cada cadena se reduce entre los 32
+    // hilos por su lado y las cadenas se juntan en árbol (c0+c2)+(c1+c3). Un warp lleva
+    // HQ31_SUM_CHAINS / WARPS_PER_ROW cadenas. Sin esto cada geometría redondeaba distinto y,
+    // como `gemv_tuned` elige midiendo tiempos, el mismo modelo daba textos distintos de un
+    // arranque a otro.
+    constexpr int CHAINS = HQ31_SUM_CHAINS / WARPS_PER_ROW;
+    static_assert(CHAINS >= 1 && CHAINS * WARPS_PER_ROW == HQ31_SUM_CHAINS,
+                  "WARPS_PER_ROW tiene que dividir a HQ31_SUM_CHAINS");
+    float acc[CHAINS];
+    #pragma unroll
+    for (int c = 0; c < CHAINS; ++c) acc[c] = 0.0f;
+
+    const auto superblock = [&](int sb, float& sum) {
         float scoeff, min_f;
         const uint32_t packed = hq31_lane<GROUP>(row_weights + (size_t)sb * L::BLOCK, lane, scoeff, min_f);
         const int k_base = sb * SUPER_BLOCK_SIZE + lane * 8;
@@ -99,8 +114,8 @@ __global__ void gemv_hq31_kernel(const half* __restrict__ input, const uint8_t* 
                 const uint32_t q0 = (packed >> ((i * 2) * 3)) & 0x07;
                 const uint32_t q1 = (packed >> ((i * 2 + 1) * 3)) & 0x07;
                 const float2 x = __half22float2(in2[i]);
-                acc = fmaf(fmaf(float(q0), scoeff, min_f), x.x, acc);
-                acc = fmaf(fmaf(float(q1), scoeff, min_f), x.y, acc);
+                sum = fmaf(fmaf(float(q0), scoeff, min_f), x.x, sum);
+                sum = fmaf(fmaf(float(q1), scoeff, min_f), x.y, sum);
             }
         } else {
             #pragma unroll
@@ -108,16 +123,32 @@ __global__ void gemv_hq31_kernel(const half* __restrict__ input, const uint8_t* 
                 const int k_idx = k_base + i;
                 if (k_idx < K) {
                     const uint32_t q = (packed >> (i * 3)) & 0x07;
-                    acc = fmaf(fmaf(float(q), scoeff, min_f), __half2float(s_input[k_idx]), acc);
+                    sum = fmaf(fmaf(float(q), scoeff, min_f), __half2float(s_input[k_idx]), sum);
                 }
             }
+        }
+    };
+    // La cadena c de este warp lleva los superbloques warp_in_group + c*WARPS_PER_ROW (mod 4).
+    for (int sb = warp_in_group; live && sb < total_sb; sb += HQ31_SUM_CHAINS) {
+        #pragma unroll
+        for (int c = 0; c < CHAINS; ++c) {
+            const int at = sb + c * WARPS_PER_ROW;
+            if (at < total_sb) superblock(at, acc[c]);
         }
     }
 
     #pragma unroll
-    for (int offset = 16; offset > 0; offset >>= 1)
-        acc += __shfl_down_sync(0xFFFFFFFF, acc, offset);
-    if (lane == 0) s_partial[row_group * WARPS_PER_ROW + warp_in_group] = acc;
+    for (int c = 0; c < CHAINS; ++c) {
+        #pragma unroll
+        for (int offset = 16; offset > 0; offset >>= 1)
+            acc[c] += __shfl_down_sync(0xFFFFFFFF, acc[c], offset);
+    }
+    // Las cadenas de un mismo warp distan WARPS_PER_ROW: juntarlas aquí es el primer nivel
+    // del árbol, el mismo que hace abajo la reducción entre warps cuando son cuatro.
+    float joined = acc[0];
+    if constexpr (CHAINS == 2) joined = acc[0] + acc[1];
+    if constexpr (CHAINS == 4) joined = (acc[0] + acc[2]) + (acc[1] + acc[3]);
+    if (lane == 0) s_partial[row_group * WARPS_PER_ROW + warp_in_group] = joined;
     __syncthreads();
     if (warp_in_group == 0 && lane < WARPS_PER_ROW) {
         float value = s_partial[row_group * WARPS_PER_ROW + lane];
@@ -248,11 +279,19 @@ float benchmark(Launcher launcher, const half* input, const uint8_t* weights, ha
     return ms / 10.0f;
 }
 
+// Las geometrías entre las que se elige: warps por fila y filas por bloque. Todas dan el
+// mismo resultado bit a bit (test_hq31_orden); solo cambia cuánto tardan.
+template<int GROUP>
+Launcher gemv_geometry(int which) {
+    static const Launcher variants[kernels::HQ31_GEMV_GEOMETRIES] = {
+        launch_gemv<GROUP, 4, 4>, launch_gemv<GROUP, 2, 8>, launch_gemv<GROUP, 4, 1>};
+    return variants[which];
+}
+
 // Picks the fastest of three geometries for each device and shape, the first time it is seen.
 template<int GROUP>
 void gemv_tuned(const half* input, const uint8_t* weights, half* output, int K, int N, cudaStream_t stream) {
-    static const Launcher variants[] = {launch_gemv<GROUP, 4, 4>, launch_gemv<GROUP, 2, 8>,
-                                        launch_gemv<GROUP, 4, 1>};
+    const Launcher variants[] = {gemv_geometry<GROUP>(0), gemv_geometry<GROUP>(1), gemv_geometry<GROUP>(2)};
     static std::unordered_map<uint64_t, int> cache;
     const uint64_t key = (uint64_t(PerDevice<int>::current_device()) << 58) |
                          (uint64_t(uint32_t(K)) << 32) | uint32_t(N);
@@ -319,6 +358,12 @@ void launch_matmul_hq31(const half* input, const uint8_t* weights, half* output,
 void launch_matmul_hq31_g16(const half* input, const uint8_t* weights, half* output,
                             int M, int K, int N, cudaStream_t stream) {
     matmul<16>(input, weights, output, M, K, N, stream);
+}
+
+void launch_gemv_hq31_geometry(int geometry, bool g16, const half* input, const uint8_t* weights, half* output,
+                               int K, int N, cudaStream_t stream) {
+    if (geometry < 0 || geometry >= HQ31_GEMV_GEOMETRIES) throw std::invalid_argument("hq31: geometría desconocida");
+    (g16 ? gemv_geometry<16>(geometry) : gemv_geometry<8>(geometry))(input, weights, output, K, N, stream);
 }
 
 void launch_dequant_hq31(const uint8_t* weights, half* output, int K, int N, cudaStream_t stream) {
