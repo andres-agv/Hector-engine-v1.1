@@ -237,17 +237,20 @@ __global__ __launch_bounds__(FD_THREADS) void flash_decode_merge_kernel(
     const float* base = partials + size_t(h) * splits * (head_dim + 2);
     float gm = -INFINITY;
     for (int s = 0; s < active_splits; ++s) gm = fmaxf(gm, base[s * (head_dim + 2)]);
+    // Un trozo sin ninguna clave visible trae máximo -inf y no pesa. Si la máscara del QSA los
+    // tapara todos, gm sería -inf y expf(-inf - -inf) daría NaN en toda la salida: sale cero.
+    const auto weight_of = [gm](float split_max) { return split_max > -INFINITY ? expf(split_max - gm) : 0.0f; };
     float total = 0.0f;
     for (int s = 0; s < active_splits; ++s) {
         const float* p = base + s * (head_dim + 2);
-        total += p[1] * expf(p[0] - gm);
+        total += p[1] * weight_of(p[0]);
     }
     const float inv = total > 0.0f ? 1.0f / total : 0.0f;
     for (int d = threadIdx.x; d < head_dim; d += FD_THREADS) {
         float sum = 0.0f;
         for (int s = 0; s < active_splits; ++s) {
             const float* p = base + s * (head_dim + 2);
-            sum = fmaf(p[2 + d], expf(p[0] - gm), sum);
+            sum = fmaf(p[2 + d], weight_of(p[0]), sum);
         }
         output[size_t(h) * head_dim + d] = __float2half(sum * inv);
     }

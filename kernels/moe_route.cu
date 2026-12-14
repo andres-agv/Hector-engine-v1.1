@@ -47,6 +47,10 @@ __global__ void route_kernel(const float* __restrict__ logits, const float* __re
             const int other = __shfl_xor_sync(0xffffffff, best, o);
             if (other_score > best_score || (other_score == best_score && other < best)) { best_score = other_score; best = other; }
         }
+        // Sin ningún candidato (logits NaN no ganan ninguna comparación): un experto que
+        // exista, como hace el de softmax. Con 0x7fffffff de índice los GEMV indexados leían
+        // fuera de la matriz de expertos.
+        if (best == 0x7fffffff) best = k;
         float w = 0.0f;
 #pragma unroll
         for (int j = 0; j < kPerLane; ++j) {
