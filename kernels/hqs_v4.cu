@@ -5,8 +5,6 @@
 #include <stdexcept>
 namespace helios { namespace kernels {
 namespace {
-void checked(cudaError_t e) { if (e != cudaSuccess) throw std::runtime_error(cudaGetErrorString(e)); }
-
 // Eight consecutive weights of a superblock (lane 0..31) as packed FP16: the
 // same split as the GEMV lanes, shared by dequantization and row lookup.
 __device__ __forceinline__ uint4 hq44_eight(const uint8_t* block, int lane) {

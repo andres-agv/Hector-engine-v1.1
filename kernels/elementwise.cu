@@ -15,7 +15,6 @@ namespace kernels {
 // ============================================================================
 
 constexpr int ELEMENTWISE_BLOCK_SIZE = 256;
-constexpr int ELEMENTS_PER_THREAD = 4;
 
 // ============================================================================
 // PACKED PLE LAYER GATHER

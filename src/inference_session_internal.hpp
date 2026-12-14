@@ -76,7 +76,6 @@ inline uint32_t max_prefill_tanda(const HnfLoader& loader, bool is_gemma4) {
                ? kScratchTokens : kPrefillChunk;
 }
 
-// Declared before Engine in Model so the stream outlives every GPU resource.
 // Inkling 2 (inference_model_inkling2.cpp).
 bool is_inkling2(const HnfLoader& loader);
 // Su formato de chat: `<|message_user|><|content_text|>…<|end_message|>`, con el esfuerzo de

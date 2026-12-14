@@ -166,16 +166,7 @@ void hilo_lector() {
                 // mientras la sesión todavía está terminando su token, y quien
                 // lea la traza deduciría que después de `session_paused` no
                 // puede venir texto de A — que es justo lo que pasaría.
-                // HELIOS_PAUSA_TEMPRANA es un GRIFO DE SABOTAJE: reproduce el
-                // fallo causal —anunciar la pausa al PEDIRLA— para que la
-                // batería pueda verse fallar. Sin la variable no cambia nada.
-                if (getenv("HELIOS_PAUSA_TEMPRANA")) {
-                    emit("{\"type\":\"session_paused\",\"session\":\"" +
-                         json_escape(g_sesion_generando) +
-                         "\",\"reason\":\"switch\"}");
-                } else {
-                    g_pausa_pendiente = g_sesion_generando;
-                }
+                g_pausa_pendiente = g_sesion_generando;
                 g_cancelar.store(true);
             }
         }

@@ -1,9 +1,9 @@
 // src/sampler.hpp
 // ============================================================================
-// HELIOS SAMPLER - Polimórfico y Extensible
+// HELIOS SAMPLER
 // ============================================================================
-// Estrategias de sampling registrables en runtime.
-// Sin hardcoding de métodos específicos.
+// Muestreo sobre los logits en GPU: temperatura, top-k, top-p y penalizaciones
+// de repetición y frecuencia sobre la ventana reciente.
 //
 
 #pragma once
@@ -61,13 +61,6 @@ struct SamplingConfig {
         return config;
     }
 
-    static SamplingConfig balanced(float temp = 0.7f, int k = 40) {
-        SamplingConfig config;
-        config.temperature = temp;
-        config.top_k = k;
-        config.repetition_penalty = 1.2f;
-        return config;
-    }
 
     static SamplingConfig deterministic() {
         SamplingConfig config;
@@ -101,13 +94,6 @@ public:
         cudaStream_t stream = nullptr
     );
     
-    // Greedy (argmax) with repetition penalty
-    int32_t sample_greedy(
-        const half* logits,
-        int vocab_size,
-        cudaStream_t stream = nullptr
-    );
-    
     // ========================================
     // CONTEXT MANAGEMENT
     // ========================================
@@ -130,7 +116,6 @@ public:
     // ========================================
     
     void set_seed(uint64_t seed);
-    void reset_rng();
     
 private:
     // GPU scratch memory for sampling operations
@@ -202,11 +187,6 @@ inline Sampler::~Sampler() {
 
 inline void Sampler::set_seed(uint64_t seed) {
     rng_.seed(seed);
-}
-
-inline void Sampler::reset_rng() {
-    std::random_device rd;
-    rng_.seed(rd());
 }
 
 inline void Sampler::add_context(int32_t token_id) {

@@ -34,7 +34,8 @@ struct KVCacheConfig {
     // Computed
     size_t bytes_per_layer() const {
         // K + V para una layer: [batch, seq, kv_heads, head_dim] * 2
-        return 2 * max_batch_size * max_seq_len * num_kv_heads * head_dim * sizeof(half);
+        // En 64 bits desde el primer factor: en 32 el producto da la vuelta con contextos largos.
+        return size_t(2) * max_batch_size * max_seq_len * num_kv_heads * head_dim * sizeof(half);
     }
     
     size_t total_bytes() const {
@@ -107,7 +108,6 @@ public:
     uint32_t num_kv_heads() const { return config_.num_kv_heads; }
     uint32_t head_dim() const { return config_.head_dim; }
     uint32_t max_seq_len() const { return config_.max_seq_len; }
-    uint32_t current_seq_len() const { return position_; }
     
 private:
     KVCacheConfig config_;
@@ -172,7 +172,7 @@ inline bool KVCache::allocate(const KVCacheConfig& config) {
     
     // Calculate sizes
     // Per layer: [batch, max_seq, kv_heads, head_dim]
-    layer_stride_ = config_.max_batch_size * config_.max_seq_len * 
+    layer_stride_ = size_t(config_.max_batch_size) * config_.max_seq_len *
                     config_.num_kv_heads * config_.head_dim;
     
     size_t total_elements = config_.num_layers * layer_stride_;

@@ -4,7 +4,6 @@
 #include <stdexcept>
 namespace helios { namespace kernels {
 namespace {
-void checked(cudaError_t e) { if(e!=cudaSuccess) throw std::runtime_error(cudaGetErrorString(e)); }
 template<int Bits,int Group>
 __device__ float decode_v3(const uint8_t* block,int index) {
     constexpr int header=Group==16?12:8;

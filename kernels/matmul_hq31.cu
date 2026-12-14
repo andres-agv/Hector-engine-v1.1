@@ -221,8 +221,6 @@ __global__ void gemv_hq31_indexed_kernel(const half* __restrict__ input, const i
     if (lane == 0) output[size_t(slot) * N + row] = __float2half(acc);
 }
 
-void checked(cudaError_t e) { if (e != cudaSuccess) throw std::runtime_error(cudaGetErrorString(e)); }
-
 template<int GROUP, int WPR, int RPB>
 void launch_gemv(const half* input, const uint8_t* weights, half* output, int K, int N, cudaStream_t stream) {
     const int blocks = (N + RPB - 1) / RPB;

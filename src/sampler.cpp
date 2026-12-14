@@ -62,7 +62,7 @@ void Sampler::apply_penalties(
     // Determine window: last N tokens from context
     int window_start = std::max(0, (int)context_.size() - penalty_window_);
 
-    // v2: deduplicar la ventana en CPU (≤128 elementos, coste trivial) y subir
+    // v2: deduplicar la ventana en CPU (unos cientos de elementos, coste trivial) y subir
     // SOLO los pares (id, count) — ~1 KB. La v1 subía counts[vocab] = 608 KB
     // por token, que hundía el decode del chat a un tercio de su velocidad.
     std::vector<int32_t> ids;
@@ -96,21 +96,6 @@ void Sampler::apply_penalties(
         config.presence_penalty,
         stream
     );
-}
-
-// ============================================================================
-// GREEDY SAMPLING (with penalties)
-// ============================================================================
-
-int32_t Sampler::sample_greedy(
-    const half* logits,
-    int vocab_size,
-    cudaStream_t stream
-) {
-    SamplingConfig cfg;
-    cfg.temperature = 0.0f;
-    cfg.repetition_penalty = 1.2f;
-    return sample(logits, vocab_size, cfg, stream);
 }
 
 // ============================================================================

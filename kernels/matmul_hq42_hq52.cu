@@ -127,7 +127,6 @@ __device__ __forceinline__ float symmetric_row_dot(
     const half* __restrict__ input, const uint8_t* __restrict__ row_weights, int total_sb, int lane
 ) {
     using namespace hqs;
-    const uint4* input4 = reinterpret_cast<const uint4*>(input);
     // q_step del grupo `lane`: 5 bits a partir del bit lane*5 de los bytes 4..24.
     const int q_word = 1 + (lane * 5) / 32;
     const int q_shift = (lane * 5) % 32;
@@ -139,7 +138,7 @@ __device__ __forceinline__ float symmetric_row_dot(
         const uint32_t* block32 = reinterpret_cast<const uint32_t*>(row_weights + size_t(sb) * BLOCK_BYTES);
         uint4 x4;
         if constexpr (VEC) {
-            x4 = __ldg(input4 + sb * (SUPER_BLOCK_SIZE / 8) + lane);
+            x4 = __ldg(reinterpret_cast<const uint4*>(input) + sb * (SUPER_BLOCK_SIZE / 8) + lane);
         } else {
             half* staged = reinterpret_cast<half*>(&x4);
             #pragma unroll

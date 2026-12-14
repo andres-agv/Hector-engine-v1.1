@@ -13,7 +13,7 @@
 #   cmake --build build
 #
 # Run tests:
-#   ./test_tensor
+#   ctest --test-dir build --output-on-failure
 #
 
 cmake_minimum_required(VERSION 3.18)

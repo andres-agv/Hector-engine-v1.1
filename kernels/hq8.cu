@@ -6,8 +6,6 @@
 #include <stdexcept>
 namespace helios { namespace kernels {
 namespace {
-void checked(cudaError_t e) { if (e != cudaSuccess) throw std::runtime_error(cudaGetErrorString(e)); }
-
 // One thread per 8 weights, the same split as the GEMV lanes.
 __global__ void dequant_hq8(const uint8_t* weights, half* output, int K, int N) {
     const int row = blockIdx.x;
