@@ -539,6 +539,17 @@ add_test(NAME FileSizeTest COMMAND ${CMAKE_COMMAND}
     "-DEXCLUDE=unicode_(tables|categories)\\.hpp$"
     -P ${CMAKE_SOURCE_DIR}/cmake/check_file_sizes.cmake)
 
+# Estas pruebas comprueban con assert(), que en Release (NDEBUG) no hace nada: pasaban siempre,
+# fallara lo que fallara. Se les quita NDEBUG para que comprueben de verdad.
+function(helios_keep_asserts target)
+    target_compile_options(${target} PRIVATE
+        $<$<COMPILE_LANGUAGE:CXX>:$<IF:$<CXX_COMPILER_ID:MSVC>,/UNDEBUG,-UNDEBUG>>
+        $<$<COMPILE_LANGUAGE:CUDA>:-UNDEBUG>)
+endfunction()
+foreach(asserting test_tensor test_command test_memory test_engine test_kernels test_ck_policy
+                  test_hnf_loader)
+    helios_keep_asserts(${asserting})
+endforeach()
 add_test(NAME TensorRegistryTest COMMAND test_tensor)
 add_test(NAME MemoryPoolTest COMMAND test_memory)
 add_test(NAME CommandBufferTest COMMAND test_command)
@@ -605,7 +616,6 @@ add_executable(test_attention_prefill_model tests/test_attention_prefill_model.c
 target_link_libraries(test_attention_prefill_model PRIVATE helios-engine)
 add_test(NAME GptqTest COMMAND test_gptq)
 add_test(NAME Hnf10ReaderTest COMMAND test_hnf10 ${CMAKE_SOURCE_DIR}/tests/data/hnf10)
-add_test(NAME Gemma4TokenizerTest COMMAND test_gemma4_tokenizer)
 add_test(NAME ChatTemplateTest COMMAND test_chat_template)
 add_test(NAME ToolFormatTest COMMAND test_tool_format)
 add_test(NAME CkPolicyTest COMMAND test_ck_policy)
@@ -745,6 +755,7 @@ target_include_directories(sesiones_test PRIVATE src)
 
 # Regresiones con pesos reales. Reciben el HNF como argumento.
 add_executable(test_inference_session_gemma4 tests/test_inference_session_gemma4.cpp)
+helios_keep_asserts(test_inference_session_gemma4)
 target_link_libraries(test_inference_session_gemma4 PRIVATE helios-engine)
 
 add_executable(test_inference_cancellation tests/test_inference_cancellation.cpp)

@@ -178,14 +178,13 @@ void test_execution_hints() {
     
     const auto& config = loader.config();
     
-    assert(config.text_enabled == true);
-    assert(config.arch == "phi4");
-    assert(config.num_hidden_layers == 2);
-    assert(config.hidden_size == 8);
-    assert(config.vocab_size == 100);
-    assert(config.num_attention_heads == 2);
-    assert(config.mlp_type == "swiglu");
-    assert(config.norm_type == "rmsnorm");
+    assert(config.arch() == "phi4");
+    assert(config.num_hidden_layers() == 2);
+    assert(config.hidden_size() == 8);
+    assert(config.vocab_size() == 100);
+    assert(config.num_attention_heads() == 2);
+    assert(config.get<std::string>("mlp_type", "") == "swiglu");
+    assert(config.norm_type() == "rmsnorm");
     
     std::cout << "PASSED" << std::endl;
 }

@@ -234,7 +234,9 @@ void test_matmul_fp16_kernel() {
     int N = 32;
     
     engine.tensors().allocate_and_register("A", {(uint32_t)M, (uint32_t)K}, dtype::FP16());
-    engine.tensors().allocate_and_register("B", {(uint32_t)K, (uint32_t)N}, dtype::FP16());
+    // El peso va como [salida, entrada], que es como lo lee el kernel. Con [K, N] (como estaba)
+    // calculaba 64 columnas sobre un C de 32 y leía fuera de B; con assert apagado no se veía.
+    engine.tensors().allocate_and_register("B", {(uint32_t)N, (uint32_t)K}, dtype::FP16());
     engine.tensors().allocate_and_register("C", {(uint32_t)M, (uint32_t)N}, dtype::FP16());
     
     auto* A = engine.tensors().get("A");
@@ -368,10 +370,11 @@ void test_engine_forward_simulation() {
     engine.tensors().allocate_and_register("hidden", {(uint32_t)batch, (uint32_t)seq, (uint32_t)dim}, dtype::FP16());
     engine.tensors().allocate_and_register("ln_w", {(uint32_t)dim}, dtype::FP16());
     engine.tensors().allocate_and_register("h_norm", {(uint32_t)batch, (uint32_t)seq, (uint32_t)dim}, dtype::FP16());
-    engine.tensors().allocate_and_register("ff_w1", {(uint32_t)dim, (uint32_t)ff_dim}, dtype::FP16());
+    // Los pesos, [salida, entrada]: al revés el matmul escribía fuera de sus tensores.
+    engine.tensors().allocate_and_register("ff_w1", {(uint32_t)ff_dim, (uint32_t)dim}, dtype::FP16());
     engine.tensors().allocate_and_register("ff_h", {(uint32_t)batch * (uint32_t)seq, (uint32_t)ff_dim}, dtype::FP16());
     engine.tensors().allocate_and_register("ff_act", {(uint32_t)batch * (uint32_t)seq, (uint32_t)ff_dim}, dtype::FP16());
-    engine.tensors().allocate_and_register("ff_w2", {(uint32_t)ff_dim, (uint32_t)dim}, dtype::FP16());
+    engine.tensors().allocate_and_register("ff_w2", {(uint32_t)dim, (uint32_t)ff_dim}, dtype::FP16());
     engine.tensors().allocate_and_register("ff_out", {(uint32_t)batch * (uint32_t)seq, (uint32_t)dim}, dtype::FP16());
     engine.tensors().allocate_and_register("output", {(uint32_t)batch, (uint32_t)seq, (uint32_t)dim}, dtype::FP16());
     

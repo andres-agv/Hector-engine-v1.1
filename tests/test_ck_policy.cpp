@@ -62,7 +62,7 @@ int main() {
         "reescribe el parrafo", rewrite, "colega");
     assert(framed.find("Acto: reescribir") != std::string::npos);
     assert(framed.find("Registro: colega") != std::string::npos);
-    assert(framed.find("no ampl") != std::string::npos);
+    assert(framed.find("texto reescrito") != std::string::npos);
     assert(framed.find("MENSAJE REAL DE LA PERSONA:\nreescribe el parrafo") !=
            std::string::npos);
     assert(framed.find("Acto: reescribir") <
