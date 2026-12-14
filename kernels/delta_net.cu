@@ -155,6 +155,112 @@ __global__ void gated_delta_rule_kernel(
     }
 }
 
+// La misma regla con más hilos por cabeza: dv × (dk/RPT), el hilo (j, r) lleva las filas
+// r·RPT … r·RPT+RPT-1 de la columna j de S en registros. El estado se lee una vez al empezar y
+// se escribe una vez al acabar (el de arriba lo leía dos veces por token y lo escribía una), y
+// las sumas de q·q, k·k y o·o las hacen warps en vez de un hilo. En el decode del 9B (32
+// cabezas de 128×128) el de arriba tenía 4 warps por SM leyendo de uno en uno; este, 16.
+// Las sumas van en otro orden que arriba, así que no da los mismos bits que él; prefill y
+// decode usan este mismo y entre ellos sí coinciden.
+template<int RPT>
+__global__ void __launch_bounds__(1024) gated_delta_rule_rows_kernel(
+    const half* __restrict__ mixed, const half* __restrict__ z,
+    const half* __restrict__ a, const half* __restrict__ b,
+    const half* __restrict__ a_log, const half* __restrict__ dt_bias, const half* __restrict__ norm_w,
+    float* __restrict__ state, half* __restrict__ out,
+    int L, int nk, int nv, int dk, int dv, float eps, bool gate_sigmoid
+) {
+    const int h = blockIdx.x;
+    const int j = threadIdx.x, r = threadIdx.y, R = blockDim.y;
+    const int tid = r * dv + j, nthreads = R * dv;
+    const int warp = tid >> 5, lane = tid & 31;
+    const int key_dim = nk * dk, value_dim = nv * dv;
+    const int C = 2 * key_dim + value_dim;
+    const int kh = h / (nv / nk);
+    float* S = state + size_t(h) * dk * dv + size_t(r) * RPT * dv + j;
+
+    __shared__ float q_s[DELTA_MAX_DIM];
+    __shared__ float k_s[DELTA_MAX_DIM];
+    __shared__ float part_r[1024];          // lo recordado, por trozo de filas
+    __shared__ float part_o[1024];          // la salida, por trozo de filas
+    __shared__ float warp_sum[32];
+    __shared__ float scalars[2];
+
+    float s[RPT];
+    #pragma unroll
+    for (int ii = 0; ii < RPT; ++ii) s[ii] = S[size_t(ii) * dv];
+
+    const float A = expf(__half2float(a_log[h]));
+    const float bias = __half2float(dt_bias[h]);
+    const float weight = __half2float(norm_w[j]);
+    const float inv_sqrt_dk = rsqrtf(float(dk));
+    const float* q_mine = q_s + r * RPT;
+    const float* k_mine = k_s + r * RPT;
+
+    for (int t = 0; t < L; ++t) {
+        const half* row = mixed + size_t(t) * C;
+        for (int i = tid; i < dk; i += nthreads) {
+            q_s[i] = __half2float(row[kh * dk + i]);
+            k_s[i] = __half2float(row[key_dim + kh * dk + i]);
+        }
+        __syncthreads();
+        if (warp < 2) {
+            const float* src = warp == 0 ? q_s : k_s;
+            float acc = 0.0f;
+            for (int i = lane; i < dk; i += 32) acc += src[i] * src[i];
+            #pragma unroll
+            for (int o = 16; o > 0; o >>= 1) acc += __shfl_xor_sync(0xffffffffu, acc, o);
+            if (lane == 0) scalars[warp] = warp == 0 ? rsqrtf(acc + 1e-6f) * inv_sqrt_dk : rsqrtf(acc + 1e-6f);
+        }
+        __syncthreads();
+        const float q_scale = scalars[0], k_scale = scalars[1];
+
+        const float pre = __half2float(a[size_t(t) * nv + h]) + bias;
+        const float softplus = pre > 20.0f ? pre : log1pf(expf(pre));
+        const float decay = expf(-A * softplus);
+        const float beta = 1.0f / (1.0f + expf(-__half2float(b[size_t(t) * nv + h])));
+        const float v = __half2float(row[2 * key_dim + h * dv + j]);
+
+        float partial = 0.0f;
+        #pragma unroll
+        for (int ii = 0; ii < RPT; ++ii) partial += s[ii] * decay * (k_mine[ii] * k_scale);
+        part_r[tid] = partial;
+        __syncthreads();
+        float remembered = 0.0f;
+        for (int rr = 0; rr < R; ++rr) remembered += part_r[rr * dv + j];
+        const float delta = (v - remembered) * beta;
+        float o = 0.0f;
+        #pragma unroll
+        for (int ii = 0; ii < RPT; ++ii) {
+            s[ii] = s[ii] * decay + (k_mine[ii] * k_scale) * delta;
+            o += s[ii] * (q_mine[ii] * q_scale);
+        }
+        part_o[tid] = o;
+        __syncthreads();
+        // La fila r = 0 junta la salida de su columna y la norma RMS de la cabeza.
+        float total = 0.0f;
+        if (r == 0) {
+            for (int rr = 0; rr < R; ++rr) total += part_o[rr * dv + j];
+            float sq = total * total;
+            #pragma unroll
+            for (int o2 = 16; o2 > 0; o2 >>= 1) sq += __shfl_xor_sync(0xffffffffu, sq, o2);
+            if (lane == 0) warp_sum[warp] = sq;
+        }
+        __syncthreads();
+        if (r == 0) {
+            float ss = 0.0f;
+            for (int w = 0; w < dv / 32; ++w) ss += warp_sum[w];
+            const float rms = rsqrtf(ss / float(dv) + eps);
+            const float gate = __half2float(z[size_t(t) * value_dim + h * dv + j]);
+            const float g = gate_sigmoid ? sigmoid_f(gate) : silu_f(gate);
+            out[size_t(t) * value_dim + h * dv + j] = __float2half(total * rms * weight * g);
+        }
+        __syncthreads();
+    }
+    #pragma unroll
+    for (int ii = 0; ii < RPT; ++ii) S[size_t(ii) * dv] = s[ii];
+}
+
 // q_proj saca, por cabeza, la consulta y después una puerta del mismo tamaño.
 __global__ void split_query_gate_kernel(
     const half* __restrict__ doubled, half* __restrict__ query, half* __restrict__ gate, size_t count, int head_dim
@@ -202,8 +308,16 @@ void launch_gated_delta_rule(const half* mixed, const half* z, const half* a, co
         dk > DELTA_MAX_DIM || dv > DELTA_MAX_DIM) {
         throw std::invalid_argument("gated_delta_rule: dimensiones inválidas");
     }
-    gated_delta_rule_kernel<<<nv, dv, 0, stream>>>(mixed, z, a, b, a_log, dt_bias, norm_w, state, out,
-                                                  L, nk, nv, dk, dv, eps, gate_sigmoid);
+    // Con trozos de 16 filas por hilo si caben en un bloque (las cabezas de 128×128 de la
+    // familia: 1024 hilos); si no, el de un hilo por columna.
+    constexpr int RPT = 16;
+    if (dv % 32 == 0 && dk % RPT == 0 && dv * (dk / RPT) <= 1024 && dv * (dk / RPT) >= 64) {
+        gated_delta_rule_rows_kernel<RPT><<<nv, dim3(dv, dk / RPT), 0, stream>>>(
+            mixed, z, a, b, a_log, dt_bias, norm_w, state, out, L, nk, nv, dk, dv, eps, gate_sigmoid);
+    } else {
+        gated_delta_rule_kernel<<<nv, dv, 0, stream>>>(mixed, z, a, b, a_log, dt_bias, norm_w, state, out,
+                                                      L, nk, nv, dk, dv, eps, gate_sigmoid);
+    }
     check(cudaGetLastError(), "gated_delta_rule");
 }
 
