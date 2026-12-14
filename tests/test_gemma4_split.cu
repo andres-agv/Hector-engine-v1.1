@@ -146,12 +146,11 @@ struct Device {
         helios::kernels::register_all_kernels(engine);
         for (const auto& [name, weight] : model_weights()) {
             const size_t mark = name.find(".layer");
-            const bool ours = mark == std::string::npos
-                ? common
-                : [&] {
-                      const uint32_t layer = uint32_t(std::atoi(name.c_str() + mark + 6));
-                      return layer >= first && layer < end;
-                  }();
+            bool ours = common;
+            if (mark != std::string::npos) {
+                const uint32_t layer = uint32_t(std::atoi(name.c_str() + mark + 6));
+                ours = layer >= first && layer < end;
+            }
             if (!ours) continue;
             void* device = engine.tensors().allocate_and_register(name, weight.first, FP16());
             cuda_require(cudaMemcpy(device, weight.second.data(), weight.second.size() * sizeof(half),
