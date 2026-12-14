@@ -136,8 +136,10 @@ private:
         const TensorInfo& input = m_.engine.tensors().at("input_tokens");
         // El búfer entero («@»): la vista con las filas del paso la registra step().
         const TensorInfo& tokens = m_.engine.tensors().at(std::string(Inkling2Model::kTokens) + "@");
-        if (cudaMemcpy(tokens.ptr, static_cast<const int32_t*>(input.ptr) + offset, rows * sizeof(int32_t),
-                       cudaMemcpyDeviceToDevice) != cudaSuccess) {
+        // En el stream del motor: queda en cola delante de las capas del paso, sin parar el
+        // hilo a esperarla. Quien llena input_tokens lo hace con una copia que ya ha terminado.
+        if (cudaMemcpyAsync(tokens.ptr, static_cast<const int32_t*>(input.ptr) + offset, rows * sizeof(int32_t),
+                            cudaMemcpyDeviceToDevice, m_.engine.config().stream) != cudaSuccess) {
             throw std::runtime_error("Inkling 2: no pude copiar los tokens del paso");
         }
         model_.use_state(prefix_, max_seq_len_);

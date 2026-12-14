@@ -3,6 +3,7 @@
 
 #include "gemma4_kv_cache.hpp"
 #include "gemma4_split.hpp"
+#include "qsa_state.hpp"
 #include "graph_builder.hpp"
 #include "kernels.hpp"
 
@@ -300,6 +301,12 @@ void test_plan() {
             half_way->secondary_bytes == 600, "justo de sitio: el único corte que cabe");
     // Con holgura, el margen se reparte en vez de llenar la principal hasta el tope: el corte
     // 9 dejaría 50 libres en la principal y 800 en la otra; el 5 deja 450 y 400.
+    // Las claves del indexador QSA por token: 2 bytes por valor más su parte de la clave de
+    // grupo. Con ratio 8 la división entera de antes contaba 128 en vez de 160.
+    require(helios::QsaState::key_bytes_per_token(64, 4) == 192, "QSA: ratio 4 sigue contando lo mismo");
+    require(helios::QsaState::key_bytes_per_token(64, 8) == 160, "QSA: con ratio 8 se cuenta la clave de grupo");
+    require(helios::QsaState::key_bytes_per_token(64, 3) == 214, "QSA: un ratio que no divide redondea hacia arriba");
+    require(helios::QsaState::key_bytes_per_token(64, 0) == 0, "QSA: sin ratio no hay división por cero");
     auto balanced = plan_gemma4_split(layers, 50, 1000, 900);
     require(balanced && balanced->boundary == 5 && balanced->primary_bytes == 550 &&
             balanced->secondary_bytes == 500, "el margen se reparte entre las dos tarjetas");

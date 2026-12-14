@@ -45,12 +45,21 @@ public:
     static uint32_t mask_words(const ArchDescriptor& arch, uint32_t max_seq) {
         return 1 + (groups(arch, max_seq) + 31) / 32;
     }
+    // Las claves de una capa por token de contexto: la del token (FP16, `dim` valores) y su parte
+    // de la del grupo (FP32, una cada `ratio` tokens), redondeada hacia arriba. Antes era
+    // `dim * (2 + 4 / ratio)` con división entera: exacta con ratio 1, 2 o 4, y con 8 contaba
+    // cero bytes para las claves de grupo.
+    static uint64_t key_bytes_per_token(uint64_t dim, uint64_t ratio) {
+        if (ratio == 0) return 0;
+        return dim * sizeof(uint16_t) + (dim * sizeof(float) + ratio - 1) / ratio;
+    }
     // Lo que añade por token de contexto en las capas de atención de [first, end), para el plan de memoria.
     static uint64_t bytes_per_token(const ArchDescriptor& arch, uint32_t first = 0, uint32_t end = UINT32_MAX) {
         if (!arch.has_qsa()) return 0;
         uint64_t layers = 0;
         for (uint32_t l = first; l < std::min(end, arch.num_layers); ++l) layers += arch.is_linear(l) ? 0 : 1;
-        return layers * arch.qsa_dim * (2 + 4 / arch.qsa_ratio) + 3 * 4 + uint64_t(kScoreRows) * 4 / arch.qsa_ratio;
+        return layers * key_bytes_per_token(arch.qsa_dim, arch.qsa_ratio) + 3 * 4 +
+               uint64_t(kScoreRows) * 4 / arch.qsa_ratio;
     }
 
     // Reserva lo de las capas de atención de [first, end) en el motor activo. `rows`, las filas del

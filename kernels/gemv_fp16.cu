@@ -110,7 +110,9 @@ __global__ void gemv_fp16_split_kernel(const half* __restrict__ x, const half* _
         for (int m = 0; m < M; ++m) {
             float s = 0.0f;
             for (int i = 0; i < kSplitThreads / 32; ++i) s += partial[i][m];
-            g_split_partial[size_t(m) * kSplitMaxParts + slot] = s;
+            // Volátil, como la lectura de abajo: otro bloque lee este parcial y la escritura
+            // tiene que salir a memoria antes del contador.
+            *static_cast<volatile float*>(g_split_partial + size_t(m) * kSplitMaxParts + slot) = s;
         }
         __threadfence();
         last = atomicAdd(&g_split_count[row], 1u) == unsigned(parts - 1);
