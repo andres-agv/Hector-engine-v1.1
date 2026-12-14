@@ -92,14 +92,24 @@ void hilo_lector() {
                 ? rate > 0 && ch == 1 && by > 0 && by % 4 == 0 && by <= kTope
                 : (kind == "rgb8" || alfa) && w > 0 && h > 0 && st >= w * (alfa ? 4 : 3) && by == st * h && by <= kTope;
             std::vector<unsigned char> buf;
+            bool entero = false;
             if (by > 0 && by <= kTope) {
                 buf.resize((size_t)by);
                 std::cin.read(reinterpret_cast<char*>(buf.data()), by);
+                // Lo que de verdad llegó: si la entrada se cierra a medias, el
+                // búfer ya tiene su tamaño y sin esto pasaría por entero,
+                // relleno de ceros.
+                entero = std::cin.gcount() == by;
                 // Sin peek(): esperaría el siguiente byte y, si el cliente no
                 // pone salto tras el payload, el adjunto nunca se confirmaría.
                 // El salto opcional llega como línea vacía y el bucle la salta.
+            } else if (by > kTope) {
+                // Demasiado grande para guardarlo, pero sus bytes vienen igual
+                // detrás de la cabecera: se tiran para que no se lean como
+                // líneas JSON y el canal siga en su sitio.
+                std::cin.ignore(by);
             }
-            if (!geo_ok || (long long)buf.size() != by) {
+            if (!geo_ok || !entero) {
                 emit_error(p.id, "invalid_attachment",
                            audio ? "audio PCM float32 mono incoherente o payload incompleto"
                                  : "geometría RGB8/RGBA8 incoherente o payload incompleto",

@@ -180,10 +180,29 @@ int main(int argc, char** argv) {
                 continue;
             }
         }
-        InferenceSession* ses = sesiones.abrir(sid, capacity);
+        // Solo `session_open` y `turn` abren una sesión que no existe. Preguntar
+        // el estado, vaciar, cerrar o apagar no reserva un KV para contestar: en
+        // 8 GB esa reserva puede fallar, y un `shutdown` que falla no apaga.
+        const bool abre = p.tipo == "session_open" || p.tipo == "turn";
+        InferenceSession* ses = abre ? sesiones.abrir(sid, capacity) : sesiones.buscar(sid);
+        if (!ses && p.tipo == "shutdown") {
+            emit_result(p.id, true, 0, 0, info.max_seq_len);
+            g_cerrar.store(true);
+            break;
+        }
         if (!ses) {
-            emit_error(p.id, "session_unavailable",
-                       "no pude abrir la sesión " + sid, 0, 0, info.max_seq_len);
+            const bool conocido = p.tipo == "status" || p.tipo == "reset" ||
+                                  p.tipo == "chat_template" || p.tipo == "session_close";
+            if (abre) {
+                emit_error(p.id, "session_unavailable",
+                           "no pude abrir la sesión " + sid, 0, 0, info.max_seq_len);
+            } else if (conocido) {
+                emit_error(p.id, "unknown_session",
+                           "la sesión " + sid + " no existe", 0, 0, info.max_seq_len);
+            } else {
+                emit_error(p.id, "unknown_request", "tipo no soportado: " + p.tipo,
+                           0, 0, info.max_seq_len);
+            }
             continue;
         }
         InferenceSession& session = *ses;

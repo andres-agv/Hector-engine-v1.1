@@ -803,6 +803,18 @@ if(Python3_Interpreter_FOUND)
              "-DPRE=${CMAKE_CURRENT_SOURCE_DIR}/tests/test_runtime_image.py;$<TARGET_FILE:helios_runtime>"
              "-DMODEL=${HELIOS_TEST_QIMAGE21_HNF}" -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_with_model.cmake)
     set_tests_properties(RuntimeImageTest PROPERTIES SKIP_REGULAR_EXPRESSION "SALTADA:" TIMEOUT 900)
+    # Lo del protocolo que no depende del modelo (líneas rotas, adjuntos que no cuadran, sesiones
+    # que no existen): con el primer HNF de texto que haya configurado.
+    set(HELIOS_PROTOCOL_HNF "")
+    foreach(candidate "${HELIOS_TEST_QWEN35_HNF}" "${HELIOS_TEST_GEMMA4_HNF}" "${HELIOS_TEST_MINICPM5_HNF}")
+        if(NOT HELIOS_PROTOCOL_HNF AND candidate)
+            set(HELIOS_PROTOCOL_HNF "${candidate}")
+        endif()
+    endforeach()
+    add_test(NAME RuntimeProtocolTest COMMAND ${CMAKE_COMMAND} -DEXE=${Python3_EXECUTABLE}
+             "-DPRE=${CMAKE_CURRENT_SOURCE_DIR}/tests/test_runtime_protocolo.py;$<TARGET_FILE:helios_runtime>"
+             "-DMODEL=${HELIOS_PROTOCOL_HNF}" -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_with_model.cmake)
+    set_tests_properties(RuntimeProtocolTest PROPERTIES SKIP_REGULAR_EXPRESSION "SALTADA:" TIMEOUT 900)
     # El protocolo de texto con el E4B: cancelar, progreso, orden, reaprovechar e imágenes en el KV.
     add_test(NAME RuntimeCancellationTest COMMAND ${CMAKE_COMMAND} -DEXE=${Python3_EXECUTABLE}
              "-DPRE=${CMAKE_CURRENT_SOURCE_DIR}/tests/test_runtime_cancellation.py;$<TARGET_FILE:helios_runtime>"
