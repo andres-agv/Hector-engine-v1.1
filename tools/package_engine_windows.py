@@ -16,13 +16,14 @@ CLAUDE.md, «Publicar una versión del motor para Hex».
 """
 import glob, hashlib, json, os, shutil, subprocess, sys
 
+from package_engine_common import release_architectures
+
 REPO = "andres-agv/Hector-engine-v1.1"
 CUDA_VERSION = "13.5"
 CUDA_BIN = rf"C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v{CUDA_VERSION}\bin\x64"
 VC_REDIST = r"C:\Program Files\Microsoft Visual Studio\2022\*\VC\Redist\MSVC\*\x64\Microsoft.VC143.CRT"
 # Sube con tools/RUNTIME_PROTOCOL.md: Hex no carga un motor de otro protocolo.
 PROTOCOL = 2
-ARCHITECTURES = [75, 86, 89, 120]
 
 
 def sha256(path):
@@ -41,6 +42,11 @@ def main():
     commit = subprocess.check_output(["git", "rev-parse", "--short", "HEAD"], text=True).strip()
     if subprocess.check_output(["git", "status", "--porcelain", "--untracked-files=no"], text=True).strip():
         sys.exit("Hay cambios sin commit: la release tiene que salir de un commit publicado.")
+
+    architectures = release_architectures(build)
+    # Lo que haya en la carpeta se sube entero a la release: tiene que estar vacía.
+    if os.path.isdir(out) and os.listdir(out):
+        sys.exit(f"{out} ya tiene ficheros: bórrala o usa otra carpeta de salida.")
 
     vc = sorted(glob.glob(VC_REDIST))
     if not vc:
@@ -70,7 +76,7 @@ def main():
             "protocol": PROTOCOL,
             "runtime": "helios_runtime.exe",
             "cuda": CUDA_VERSION,
-            "cuda_architectures": ARCHITECTURES,
+            "cuda_architectures": architectures,
             "min_driver": "580",
             "notes": {
                 "en": "NVIDIA RTX 2000 series or newer, driver 580 or later.",

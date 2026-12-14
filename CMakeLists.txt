@@ -95,8 +95,22 @@ if(MSVC)
     # un desbordamiento de pila aparezca solo en este sistema.
     add_link_options(/STACK:8388608)
 else()
+    # Procesador para el que se compila el código de CPU. x86-64-v2 vale en cualquiera desde
+    # 2009, que es lo que hace falta para repartir el binario; con "native" usa todo lo que
+    # tenga el de este equipo y en uno más antiguo se cierra con «instrucción ilegal».
+    if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
+        set(HELIOS_CPU_ARCH "x86-64-v2" CACHE STRING
+            "Procesador de destino (-march): x86-64-v2 para repartir, native para este equipo")
+    else()
+        set(HELIOS_CPU_ARCH "" CACHE STRING "Procesador de destino (-march); vacío, el del compilador")
+    endif()
+    set(HELIOS_MARCH_FLAG "")
+    if(HELIOS_CPU_ARCH)
+        set(HELIOS_MARCH_FLAG "-march=${HELIOS_CPU_ARCH}")
+    endif()
+
     # C++ flags
-    set(CMAKE_CXX_FLAGS_RELEASE "-O3 -march=native -DNDEBUG")
+    set(CMAKE_CXX_FLAGS_RELEASE "-O3 ${HELIOS_MARCH_FLAG} -DNDEBUG")
     set(CMAKE_CXX_FLAGS_DEBUG "-g -O0 -DDEBUG")
 
     # CUDA flags

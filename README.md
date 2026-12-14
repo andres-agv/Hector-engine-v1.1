@@ -193,7 +193,9 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j 6
 ```
 
-El binario queda atado al procesador que compila (`-march=native`).
+El código de CPU se compila para `x86-64-v2`, que vale en cualquier procesador desde
+2009. Con `-DHELIOS_CPU_ARCH=native` usa todo lo que tenga el de la máquina, pero ese
+binario ya no sirve en otra más antigua.
 
 ### Windows
 

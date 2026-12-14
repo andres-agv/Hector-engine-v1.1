@@ -14,10 +14,11 @@ del motor para Hex».
 """
 import hashlib, json, os, re, shutil, stat, subprocess, sys
 
+from package_engine_common import cache_value, release_architectures
+
 REPO = "andres-agv/Hector-engine-v1.1"
 # Sube con tools/RUNTIME_PROTOCOL.md: Hex no carga un motor de otro protocolo.
 PROTOCOL = 2
-ARCHITECTURES = [75, 86, 89, 120]
 # Lo que se lleva el paquete; lo demás (glibc, libstdc++, zlib, libcuda) es del sistema.
 SHIPPED = re.compile(r"^lib(cudart|cublas|cublasLt|xxhash)\.so")
 SYSTEM_OK = re.compile(r"^(linux-vdso|ld-linux[-\w]*|libc|libm|libdl|librt|libpthread|libstdc\+\+|libgcc_s|libz|libcuda)\.so")
@@ -54,6 +55,12 @@ def main():
         sys.exit("Hay cambios sin commit: la release tiene que salir de un commit publicado.")
     if not shutil.which("patchelf"):
         sys.exit("Falta patchelf (apt install patchelf).")
+    architectures = release_architectures(build)
+    # Con `native` el binario usa las instrucciones del procesador de este equipo y en uno más
+    # antiguo se cierra con «instrucción ilegal».
+    cpu = cache_value(build, "HELIOS_CPU_ARCH") or ""
+    if cpu == "native":
+        sys.exit("El build está compilado con HELIOS_CPU_ARCH=native: no sirve para repartirlo.")
     nvcc = subprocess.check_output(["nvcc", "--version"], text=True)
     cuda = re.search(r"release (\d+\.\d+)", nvcc).group(1)
 
@@ -105,7 +112,7 @@ def main():
             "protocol": PROTOCOL,
             "runtime": "helios_runtime",
             "cuda": cuda,
-            "cuda_architectures": ARCHITECTURES,
+            "cuda_architectures": architectures,
             "min_driver": "580",
             "notes": {
                 "en": "NVIDIA RTX 2000 series or newer, driver 580 or later, glibc 2.34 or later.",
