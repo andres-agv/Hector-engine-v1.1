@@ -82,9 +82,6 @@ public:
     virtual void prefill(uint32_t pos, uint32_t n) = 0;
     // Los logits del último token del último paso: FP16, uno por palabra del vocabulario.
     virtual TensorInfo* logits() = 0;
-    // Qwen4 con capa MTP: tras el paso del modelo en `pos`, el del MTP con el token siguiente
-    // (`next`); deja su propuesta en logits(). false si el modelo no la trae.
-    virtual bool mtp_step(uint32_t pos, int32_t next) { (void)pos; (void)next; return false; }
     // Tras un prefill o al vaciar: el decode reconstruye sus vistas y su grafo.
     virtual void invalidate_graphs() = 0;
     // Vuelve a intentar el grafo CUDA aunque haya fallado antes, y pone a cero las cuentas.

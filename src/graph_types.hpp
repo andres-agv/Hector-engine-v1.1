@@ -143,7 +143,6 @@ struct ArchDescriptor {
     bool moe_sigmoid = false;
     float moe_route_scale = 1.0f;
     bool layer_has_moe(uint32_t layer) const {
-        if (has_mtp() && layer == mtp_layer) return has_moe();
         return has_moe() && (moe_layers.empty() || (layer < moe_layers.size() && moe_layers[layer]));
     }
     // Qwen3.5 con torre visual: la rotación del texto usa posiciones en tres ejes, que la
@@ -180,11 +179,6 @@ struct ArchDescriptor {
     // qsa_budget 0: sin QSA (o apagado con HELIOS_QSA=no).
     uint32_t qsa_budget = 0, qsa_ratio = 0, qsa_heads = 0, qsa_dim = 0;
     bool has_qsa() const { return qsa_budget > 0; }
-    // Qwen4: la capa MTP (pesos `mtp.*`), que propone el token después del siguiente. En el grafo
-    // es la capa `mtp_layer` (= num_layers): su KV y su estado QSA van con ese número, y W() da
-    // sus pesos. 0: el HNF no la trae (o HELIOS_MTP=no).
-    uint32_t mtp_layer = 0;
-    bool has_mtp() const { return mtp_layer > 0; }
 };
 
 // ============================================================================

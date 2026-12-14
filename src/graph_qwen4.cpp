@@ -50,19 +50,6 @@ std::vector<int64_t> integer_list(const ModelConfig& config, const std::string& 
 
 Qwen4GraphBuilder GraphBuilder::qwen4() { return Qwen4GraphBuilder(*this); }
 
-CommandBuffer GraphBuilder::build_mtp(Engine& engine, const ModelConfig& config, const ArchDescriptor& arch,
-                                      const std::string& kv_prefix, uint32_t cache_position, uint32_t max_cache_len,
-                                      uint32_t seq_len) {
-    set_active_scratch_shape(engine, 1, seq_len);
-    TensorInfo* tokens = engine.tensors().get(S("mtp_tokens"));
-    if (!tokens) throw std::runtime_error("GraphBuilder: sin scratch del MTP");
-    tokens->shape = {1, seq_len};
-    const KVCacheParams cache{kv_prefix, cache_position, max_cache_len};
-    CommandBuffer cb;
-    qwen4().build_mtp(cb, config, arch, seq_len, cache_position, &cache);
-    return cb;
-}
-
 // Lo que traen las propiedades del HNF y las formas de los tensores.
 // El indexador QSA, si el HNF trae sus pesos (attn.indexer.*) en las capas de atención.
 // HELIOS_QSA=no lo apaga: la atención mira entonces todo el contexto, para compararlo.
@@ -113,14 +100,6 @@ void Qwen4GraphBuilder::detect(const TensorLookup& tensors, const std::string& p
         throw std::runtime_error("las hyper-connections no cuadran con hc_count");
     }
     detect_qsa(tensors, prefix, config, arch);
-    // La capa MTP, si el HNF la trae (hnf10 convert --mtp). HELIOS_MTP=no la deja fuera.
-    const char* mtp = getenv("HELIOS_MTP");
-    if (tensors.get(prefix + ".mtp.fc_hidden.weight") && !(mtp && std::string(mtp) == "no")) {
-        if (arch.has_qsa() && !tensors.get(prefix + ".mtp.attn.indexer.qk.weight")) {
-            throw std::runtime_error("la capa MTP no trae su indexador QSA");
-        }
-        arch.mtp_layer = arch.num_layers;
-    }
     arch.ple_layer = (int32_t)config.get<int64_t>("ple_layer", -1);
     if (!arch.has_ple()) return;
     if (!arch.is_linear(uint32_t(arch.ple_layer))) throw std::runtime_error("la PLE solo va en una capa lineal");
@@ -168,15 +147,6 @@ void Qwen4GraphBuilder::allocate_scratch(Engine& engine, const ArchDescriptor& a
     alloc("hc_low",    {B, L, arch.hc_lowrank}, half_type);
     alloc("hc_up",     {B, L, N * D}, half_type);
     alloc("hc_inj",    {B, L, N}, half_type);
-    if (arch.has_mtp()) {
-        // El MTP: las corrientes normalizadas y proyectadas (cuatro filas de D por token, por eso
-        // cuatro dimensiones: el ajuste de forma de cada paso no las toca y la matriz lee D
-        // columnas), el embedding del token siguiente y ese token.
-        alloc("mtp_hn",     {B, L, N, D}, half_type);
-        alloc("mtp_hf",     {B, L, N, D}, half_type);
-        alloc("mtp_emb",    {B, L, D}, half_type);
-        alloc("mtp_tokens", {B, L}, dtype::INT32());
-    }
     if (arch.has_qsa()) {
         // El indexador QSA: sus consultas y su clave del paso, y las consultas ya rotadas en FP32.
         alloc("qsa_qk", {B, L, (arch.qsa_heads + 1) * arch.qsa_dim}, half_type);
@@ -304,50 +274,6 @@ void Qwen4GraphBuilder::build_layer(CommandBuffer& cb, const ModelConfig& config
     build_mixer(cb, config, arch, W(arch, layer_idx, "hc_mlp."), true, seq_len);
     b_.build_mlp_block(cb, config, arch, layer_idx, batch_size, seq_len);
     build_inject(cb, arch, S("mlp_out"));
-}
-
-// El MTP, como el Qwen4ExpMultiTokenPredictor de vLLM (tools/qwen4/qwen4_mtp_ref.py): las corrientes
-// que hay en `hc` (las del modelo antes de su último mezclador, o las del paso anterior del MTP),
-// normalizadas las cuatro a la vez y proyectadas cada una con fc_hidden, más el embedding de
-// `mtp_tokens` normalizado y proyectado con fc_embedding en cada corriente; una capa de atención
-// con su MoE; su último mezclador y la cabeza del modelo. Deja en `hc` sus corrientes para el
-// paso siguiente y en `logits` la propuesta.
-void Qwen4GraphBuilder::build_mtp(CommandBuffer& cb, const ModelConfig& config, const ArchDescriptor& arch,
-                                  uint32_t seq_len, uint32_t position_offset, const KVCacheParams* cache) {
-    if (!arch.has_mtp()) throw std::runtime_error("GraphBuilder: el modelo no trae la capa MTP");
-    const auto& ops = OpTypeRegistry::instance();
-    const uint32_t N = arch.hc_count, D = arch.hc_width, L = arch.mtp_layer;
-    const float eps = config.rms_norm_eps();
-    auto& hidden_norm = cb.add_op(ops.get_id("hc_rmsnorm"), S("mtp_hn"));
-    hidden_norm.in({S("hc"), W(arch, L, "norm_hidden.weight")});
-    hidden_norm.set("group", N * D);
-    hidden_norm.set("eps", eps);
-    cb.add_matmul(S("mtp_hf"), S("mtp_hn"), W(arch, L, "fc_hidden.weight"));
-    cb.commands().back().set("seq_len", seq_len * N);
-    cb.add_embedding(S("mtp_emb"), S("mtp_tokens"), b_.WG(arch, arch.embedding_name));
-    auto& embedding_norm = cb.add_op(ops.get_id("hc_rmsnorm"), S("mtp_emb"));
-    embedding_norm.in({S("mtp_emb"), W(arch, L, "norm_embedding.weight")});
-    embedding_norm.set("group", D);
-    embedding_norm.set("eps", eps);
-    cb.add_matmul(S("hidden"), S("mtp_emb"), W(arch, L, "fc_embedding.weight"));
-    cb.commands().back().set("seq_len", seq_len);
-    auto& expand = cb.add_op(ops.get_id("hc_expand"), S("hc"));
-    expand.in({S("hidden")});
-    expand.set("streams", N);
-    expand.set("width", D);
-    cb.add_add(S("hc"), S("hc"), S("mtp_hf"));
-
-    build_mixer(cb, config, arch, W(arch, L, "hc_attn."), true, seq_len);
-    b_.build_attention_block(cb, config, arch, L, 1, seq_len, position_offset, cache);
-    build_inject(cb, arch, S("attn_proj"));
-    build_mixer(cb, config, arch, W(arch, L, "hc_mlp."), true, seq_len);
-    b_.build_mlp_block(cb, config, arch, L, 1, seq_len);
-    build_inject(cb, arch, S("mlp_out"));
-
-    build_mixer(cb, config, arch, W(arch, L, "hc_out."), false, seq_len);
-    cb.add_matmul(S("logits"), S("normed"), b_.WG(arch, arch.lm_head_name.empty() ? arch.embedding_name : arch.lm_head_name));
-    cb.commands().back().set("seq_len", 1u);
-    if (seq_len > 1) cb.commands().back().set("row_offset", seq_len - 1);
 }
 
 void Qwen4GraphBuilder::build_final_mixer(CommandBuffer& cb, const ModelConfig& config, const ArchDescriptor& arch,

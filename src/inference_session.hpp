@@ -286,12 +286,8 @@ public:
     // colocación y la caché de expertos de la carga.
     // Con `on_logits`, además, los logits de cada posición desde `from` (en FP32, los de la posición
     // i predicen el token i+1), para medir la fidelidad con el texto forzado (compare_forced.py).
-    // Con `mtp` y un Qwen4 con capa MTP, tras cada token i (menos el último) un paso del MTP con el
-    // token i+1: en (*mtp)[i], su propuesta para el i+2 (para medir cuánto acierta). Vacío si el
-    // modelo no la trae.
     std::vector<int32_t> argmax_each(const std::vector<int32_t>& ids, uint32_t from = 0,
-                                     const std::function<void(uint32_t, const std::vector<float>&)>& on_logits = {},
-                                     std::vector<int32_t>* mtp = nullptr);
+                                     const std::function<void(uint32_t, const std::vector<float>&)>& on_logits = {});
 
     // Añade `messages` al KV y genera. Devuelve false y llena `error_code` /
     // `error` si el turno no pudo ejecutarse.

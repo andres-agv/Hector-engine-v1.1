@@ -26,8 +26,6 @@ public:
         for (uint32_t l = 0; l < m_.arch.num_layers; ++l) {
             if (!m_.arch.is_linear(l)) (l < boundary ? cached : secondary_cached).push_back(l);
         }
-        // La capa MTP lleva su KV en la principal (repartido, el MTP no va: ver mtp_step).
-        if (m_.arch.has_mtp()) cached.push_back(m_.arch.mtp_layer);
         // La posición de la sesión la lleva la caché de la principal.
         if (!reserve(kv_cache_, m_.engine, cached)) {
             *error = "no pude reservar el KV";
@@ -66,9 +64,8 @@ public:
         }
         // Todas las capas del modelo: con capas lineales la caché solo cubre las de atención y
         // sus nombres no son correlativos.
-        for (uint32_t l = 0; l < m_.arch.num_layers + (m_.arch.has_mtp() ? 1 : 0); ++l) {
-            Engine& owner = m_.split && l >= m_.split_boundary && l < m_.arch.num_layers ? *m_.secondary_engine
-                                                                                         : m_.engine;
+        for (uint32_t l = 0; l < m_.arch.num_layers; ++l) {
+            Engine& owner = m_.split && l >= m_.split_boundary ? *m_.secondary_engine : m_.engine;
             const std::string base = prefix_ + ".layer" + std::to_string(l);
             owner.tensors().remove(base + ".k");
             owner.tensors().remove(base + ".v");
@@ -106,15 +103,6 @@ public:
     }
 
     bool keeps_snapshots() const override { return linear_.active(); }
-
-    bool mtp_step(uint32_t pos, int32_t next) override {
-        if (!m_.arch.has_mtp() || m_.split) return false;
-        TensorInfo* tokens = m_.engine.tensors().get("_s.mtp_tokens");
-        if (!tokens || cudaMemcpy(tokens->ptr, &next, sizeof(int32_t), cudaMemcpyHostToDevice) != cudaSuccess) return false;
-        // El paso del MTP va sin grafo CUDA: es otro mando que el del decode del modelo.
-        m_.engine.execute(m_.gb.build_mtp(m_.engine, m_.model_config, m_.arch, prefix_, pos, max_seq_len_));
-        return true;
-    }
 
     void snapshot(bool anchor) override {
         if (!linear_.active()) return;
