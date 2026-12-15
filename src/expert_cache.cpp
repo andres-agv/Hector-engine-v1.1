@@ -74,11 +74,13 @@ ExpertCache::ExpertCache(Engine& engine, const ArchDescriptor& arch, uint32_t sl
         }
     }
     if (!reserve_) used_ = slots_;
-    // Con menos de la mitad de los expertos en VRAM fallan muchos por token (72 de 240 en
-    // el 26B con 21 de 128 huecos) y compensa parar en cada capa; con más, fallan pocos y
-    // gana el decode en CUDA Graph. HELIOS_RESERVA_PREVIA / HELIOS_RESERVA_DIRECTA lo fuerzan.
+    // Con menos de cinco sextos de los expertos en VRAM compensa parar en cada capa e
+    // intercambiar los que faltan antes de calcular; con más, fallan pocos y gana el decode
+    // en CUDA Graph. MiniCPM5 en la 5070 Laptop (2026-12-15), directa y previa en tok/s: 90 de
+    // 160 huecos, 48 y 62; 115, 67 y 80; 130, 85 y 89; 142, 98 y 93. El límite era la mitad.
+    // HELIOS_RESERVA_PREVIA / HELIOS_RESERVA_DIRECTA lo fuerzan.
     reserve_before_ = reserve_ && (std::getenv("HELIOS_RESERVA_PREVIA") ||
-                                   (!std::getenv("HELIOS_RESERVA_DIRECTA") && 2 * size_t(slots_) < E));
+                                   (!std::getenv("HELIOS_RESERVA_DIRECTA") && 6 * size_t(slots_) < 5 * E));
     if (mapeo_ && !indices.empty()) {
         // El anillo: sitio para todos los que no están en VRAM de una capa (en el prefill
         // pueden faltar todos), del tamaño de la capa más grande.

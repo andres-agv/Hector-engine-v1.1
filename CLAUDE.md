@@ -212,7 +212,8 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
   los expertos (~20 GB) y encima la reserva (~13,7 GB) en 30 GB.
 - **Los expertos fuera de VRAM van donde quepan** (2026-12-04, rama
   `engine/safe-moe-memory`): `choose_expert_memory` elige copia completa (solo
-  con holgura: margen más un quinto de la RAM, mínimo 4 GiB), reserva leída del
+  con holgura: margen más un quinto de la RAM, mínimo 4 GiB, y desde el 2026-12-15 como
+  mucho la mitad de lo que ancla la copia), reserva leída del
   fichero (el cargador no lee esos expertos; la caché los trae a VRAM y a la
   reserva con `pread`, así que nunca se juntan copia y reserva) o fichero mapeado
   (solo Linux). `HELIOS_EXPERTOS_RAM` fuerza un modo. El plan del Qwen baja ya
@@ -290,7 +291,8 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
   carga el motor 2026.12.08.1 en adelante (comprobado con el de 2026.12.09: mismos tokens). En Turing va
   más lento que el HQ44 (72 frente a 84 tok/s en la 2080 Ti); en Ada, más rápido (88 frente a 81).
 - **Reserva con intercambio antes de calcular** (2026-12-07, `expert_cache_policy.cpp`,
-  `fetch_reserve`): si caben en VRAM menos de la mitad de los expertos, la reserva usa
+  `fetch_reserve`): si caben en VRAM menos de cinco sextos de los expertos (la mitad hasta
+  el 2026-12-15; el MiniCPM5 gana con 90-130 de 160 huecos y pierde con 142), la reserva usa
   el enganche del mapeo y sube los que faltan antes de cada capa, en vez de leerlos
   del host con el kernel y cambiarlos después (tres cruces del PCIe por fallo). Gemma
   26B en la 5070 Laptop (21 de 128 huecos): 10-12 a 17-21 tok/s, texto idéntico; el

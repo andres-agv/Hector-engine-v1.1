@@ -32,10 +32,10 @@
 //   intercambio se hace en cada capa, tras el router y antes de calcular (fetch_reserve),
 //   así que el kernel lee los expertos de la VRAM en vez de cruzar el PCIe a por ellos y
 //   luego subirlos: tres pasos por el PCIe por fallo pasan a dos. Como en mapeo, el decode
-//   deja de ir en CUDA Graph, así que solo se hace con menos de la mitad de los expertos en
-//   VRAM (con más, fallan pocos por token). Medido en una RTX 5070 Laptop con el 26B (21 de
-//   128 huecos): de 10-12 a 17-21 tok/s, texto idéntico. HELIOS_RESERVA_PREVIA=1 y
-//   HELIOS_RESERVA_DIRECTA=1 fuerzan uno u otro.
+//   deja de ir en CUDA Graph, así que solo se hace con menos de cinco sextos de los expertos
+//   en VRAM (con más, fallan pocos por token). Medido en una RTX 5070 Laptop, texto idéntico:
+//   el 26B con 21 de 128 huecos, de 10-12 a 17-21 tok/s; el MiniCPM5 hq31e con 115 de 160,
+//   de 67 a 80. HELIOS_RESERVA_PREVIA=1 y HELIOS_RESERVA_DIRECTA=1 fuerzan uno u otro.
 //
 //   FICHERO (solo Linux). La copia completa es el fichero mapeado: cada lectura son fallos
 //   de página atendidos de 4 KiB en 4 KiB, y si el fichero no cabe en la caché de disco,

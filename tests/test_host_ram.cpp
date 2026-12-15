@@ -62,6 +62,17 @@ int main(int argc, char** argv) {
         // El 26B deja de sobra: copia completa, la rápida.
         c = choose(gemma26b, 26 * GiB);
         require(c.ok && c.mode == ExpertMemory::Completa && c.pinned == 13 * GiB + GiB / 2, "26B en 30 GiB: debía ir completo");
+        // A un modelo pequeño no se le pide la holgura de uno grande. MiniCPM5 hq31e en un
+        // equipo de 32 GB con 12.650 MiB disponibles (2026-12-15): ancla 6.527, quedan libres
+        // 4.075 además del margen, y va completo. Con 11 GiB ya no llega y va a la reserva.
+        ExpertMemoryNeeds minicpm;
+        minicpm.base = 302ull << 20;
+        minicpm.full = 6225ull << 20;
+        minicpm.reserve = 2721ull << 20;
+        c = choose_expert_memory(minicpm, 12650ull << 20, 32366ull << 20, 2 * GiB, -1);
+        require(c.ok && c.mode == ExpertMemory::Completa, "MiniCPM5 con 12,6 GB libres: debía ir completo");
+        c = choose_expert_memory(minicpm, 11 * GiB, 32366ull << 20, 2 * GiB, -1);
+        require(c.ok && c.mode == ExpertMemory::Reserva, "MiniCPM5 con 11 GiB libres: debía ir a la reserva");
         // Con 12 GiB disponibles el 35B no cabe ni con reserva: en Linux, al fichero; donde
         // no se puede mapear, no carga, y lo dice.
         c = choose(qwen35b, 12 * GiB);

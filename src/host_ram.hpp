@@ -94,6 +94,8 @@ inline uint64_t host_ram_total() {
 // La completa solo se elige con holgura: lo que deja libre tiene que cubrir el margen y
 // además una quinta parte de la RAM del equipo (al menos 4 GiB), porque esa RAM ya no
 // vuelve mientras el modelo esté cargado y el resto del sistema sigue necesitando la suya.
+// Esa holgura no pasa de la mitad de lo que ancla la copia: a un modelo pequeño no se le
+// pide la de uno de 20 GB (el MiniCPM5 ancla 6,5 GB y exigía 15 libres en un equipo de 32).
 // Si no, la reserva; si tampoco cabe, el fichero (Linux); luego el mapeo; si nada cabe,
 // no se carga. El fichero va antes que el mapeo porque es lo que se ha medido en Linux;
 // en Windows no existe, así que allí el mapeo es lo que queda cuando la reserva no entra.
@@ -160,8 +162,8 @@ inline ExpertMemoryChoice choose_expert_memory(const ExpertMemoryNeeds& needs, u
     const uint64_t usable = available > margin ? available - margin : 0;
     const auto pinnable = [&](uint64_t bytes) { return pin_limit == 0 || bytes <= pin_limit; };
     const auto fits = [&](uint64_t bytes) { return bytes <= usable && pinnable(bytes); };
-    const uint64_t comfort = std::max<uint64_t>(4ull << 30, total / 5);
     const uint64_t complete = needs.base + needs.full;
+    const uint64_t comfort = std::min(std::max<uint64_t>(4ull << 30, total / 5), complete / 2);
     const uint64_t reserve = needs.base + needs.reserve;
     const uint64_t ring = needs.base + needs.ring;
     const auto mib = [](uint64_t bytes) { return std::to_string(bytes >> 20) + " MiB"; };
