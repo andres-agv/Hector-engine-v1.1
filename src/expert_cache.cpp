@@ -3,6 +3,7 @@
 // huecos de VRAM por capa y los tensores que ve el grafo.
 
 #include "expert_cache.hpp"
+#include "expert_cache_cpu.hpp"
 #include "../kernels/kernels.hpp"
 
 #include <algorithm>
@@ -16,6 +17,7 @@ ExpertCache::ExpertCache(Engine& engine, const ArchDescriptor& arch, uint32_t sl
                          uint32_t visits)
     : engine_(engine), loader_(loader), visits_(std::max(visits, 1u)) {
     const uint32_t E = arch.moe_experts;
+    arch_prefix_ = arch.prefix;
     K_ = arch.moe_top_k;
     E_ = E;
     slots_ = std::min(slots, E);
@@ -194,6 +196,10 @@ void ExpertCache::build_layers(const ArchDescriptor& arch, const std::vector<uin
 void ExpertCache::release() {
     engine_.activate();
     stop_async();
+    if (cpu_) {
+        cpu_->report();
+        cpu_.reset();
+    }
     if (maps_) {
         for (size_t i = 0; i < layers_.size(); ++i) kernels::set_moe_fetch_hook(maps_ + i * E_, nullptr, nullptr);
     }

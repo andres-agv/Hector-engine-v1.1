@@ -105,7 +105,25 @@ inline uint64_t host_ram_total() {
 // 31,6 GiB pasaba la cuenta de RAM y luego cudaHostAlloc fallaba a los 14.394 MiB de
 // reserva, con 15.414 de presupuesto. Lo que no entra en ese tope no se elige.
 
+// Expertos en la CPU (expert_cache_cpu.cpp): con el mapeo, los que no están en VRAM los calcula la
+// CPU en decode. En una RTX 5070 Laptop dobla la velocidad del Gemma 26B, el Qwen4 35B y el Inkling
+// si los que no están en VRAM caben en la RAM disponible; si no, la CPU espera al disco y puede ir peor
+// que sin ella. Qwen4 35B (2026-12-17), media de ocho preguntas: 17 tok/s con 16 GB disponibles, 21-30
+// con 18 y 31-34 con 20, contra unos 21 sin la CPU; necesita 18,4 entre el anillo y los expertos. La regla
+// (HELIOS_EXPERTOS_CPU=auto) la usa cuando caben, salvo que la copia completa entre y
+// al menos la mitad de los expertos esté en VRAM: ahí los fallos son pocos, y la completa lee antes
+// el prompt.
+
 enum class ExpertMemory { Completa, Reserva, Fichero, Mapeo };
+enum class ExpertCpuRequest { No, Auto, Siempre };
+
+// HELIOS_EXPERTOS_CPU: auto sigue la regla, 1 la pone siempre que se pueda y 0 (o nada) no la usa.
+inline ExpertCpuRequest expert_cpu_request() {
+    const char* value = std::getenv("HELIOS_EXPERTOS_CPU");
+    if (!value) return ExpertCpuRequest::No;
+    const std::string text(value);
+    return text == "auto" ? ExpertCpuRequest::Auto : text == "1" ? ExpertCpuRequest::Siempre : ExpertCpuRequest::No;
+}
 
 inline const char* expert_memory_name(ExpertMemory mode) {
     switch (mode) {
@@ -125,11 +143,14 @@ struct ExpertMemoryNeeds {
     bool can_reserve = true;  // hay más huecos que top-k: la reserva necesita uno libre
     bool can_map = false;     // la tarjeta lee memoria paginable (Linux con HMM)
     bool can_ring = false;    // hay fichero del que leer y menos huecos que expertos
+    bool can_cpu = false;     // la CPU sabe calcularlos: formato, AVX2 y una sola tarjeta
+    bool mostly_cached = false;  // al menos la mitad de los expertos va en VRAM
 };
 
 struct ExpertMemoryChoice {
     bool ok = false;
     ExpertMemory mode = ExpertMemory::Completa;
+    bool cpu = false;       // los que no están en VRAM, en la CPU (solo con Mapeo)
     uint64_t pinned = 0;    // lo que va a quedar anclado
     std::string error;      // si !ok, por qué
 };
@@ -157,7 +178,8 @@ inline int expert_memory_request() {
 // `pin_limit` es lo que el sistema deja anclar como mucho (host_pin_limit); 0 sin límite.
 inline ExpertMemoryChoice choose_expert_memory(const ExpertMemoryNeeds& needs, uint64_t available,
                                                uint64_t total, uint64_t margin, int forced,
-                                               uint64_t pin_limit = 0) {
+                                               uint64_t pin_limit = 0,
+                                               ExpertCpuRequest cpu = ExpertCpuRequest::No) {
     ExpertMemoryChoice out;
     const uint64_t usable = available > margin ? available - margin : 0;
     const auto pinnable = [&](uint64_t bytes) { return pin_limit == 0 || bytes <= pin_limit; };
@@ -173,6 +195,9 @@ inline ExpertMemoryChoice choose_expert_memory(const ExpertMemoryNeeds& needs, u
         out.pinned = pinned;
         return out;
     };
+    // Para la CPU, además del anillo tienen que entrar en la caché de disco los que no están en VRAM,
+    // que son los de la reserva. Sin margen: esa caché no se ancla y el sistema la recupera.
+    const bool cpu_fits = ring + needs.reserve <= available;
     if (forced == -2) {
         out.error = "HELIOS_EXPERTOS_RAM solo admite completa, reserva, fichero o mapeo";
         return out;
@@ -195,7 +220,11 @@ inline ExpertMemoryChoice choose_expert_memory(const ExpertMemoryNeeds& needs, u
         const uint64_t pinned = mode == ExpertMemory::Completa ? complete
                               : mode == ExpertMemory::Reserva ? reserve
                               : mode == ExpertMemory::Mapeo ? ring : needs.base;
-        if (fits(pinned)) return take(mode, pinned);
+        if (fits(pinned)) {
+            out.cpu = mode == ExpertMemory::Mapeo && needs.can_cpu &&
+                      (cpu == ExpertCpuRequest::Siempre || (cpu == ExpertCpuRequest::Auto && cpu_fits));
+            return take(mode, pinned);
+        }
         if (pinned <= usable && !pinnable(pinned)) {
             out.error = std::string("el sistema no deja anclar los expertos en ") + expert_memory_name(mode) +
                         ": hacen falta " + mib(pinned) + " y la tarjeta solo puede ver " + mib(pin_limit) +
@@ -207,7 +236,14 @@ inline ExpertMemoryChoice choose_expert_memory(const ExpertMemoryNeeds& needs, u
                     " disponibles (se dejan " + mib(margin) + " para el sistema)";
         return out;
     }
-    if (complete <= usable && usable - complete >= comfort && pinnable(complete)) {
+    const bool comfortable = complete <= usable && usable - complete >= comfort && pinnable(complete);
+    if (needs.can_cpu && needs.can_ring && fits(ring) &&
+        (cpu == ExpertCpuRequest::Siempre ||
+         (cpu == ExpertCpuRequest::Auto && cpu_fits && !(comfortable && needs.mostly_cached)))) {
+        out.cpu = true;
+        return take(ExpertMemory::Mapeo, ring);
+    }
+    if (comfortable) {
         return take(ExpertMemory::Completa, complete);
     }
     if (needs.can_reserve && fits(reserve)) return take(ExpertMemory::Reserva, reserve);

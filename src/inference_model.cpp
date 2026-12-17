@@ -18,6 +18,7 @@
 
 #include "gemma4_validator.hpp"
 #include "host_ram.hpp"
+#include "moe_cpu.hpp"
 #include "model_capabilities.hpp"
 #include "../kernels/kernels.hpp"
 
@@ -136,6 +137,7 @@ bool Model::finish_graph_model(Impl& s, uint32_t layers, std::string* error) {
         const char* sincronas = getenv("HELIOS_SUBIDAS_SINCRONAS");
         const bool antes = !(sincronas && *sincronas && *sincronas != '0') && !s.secondary_expert_cache &&
                            s.expert_cache->set_upload_before(true);
+        if (s.loader.expert_cpu() && !s.expert_cache->set_cpu_compute()) throw std::runtime_error("no pude pasar los expertos a la CPU");
         const size_t reserva = s.expert_cache->reserve_bytes() +
             (s.secondary_expert_cache ? s.secondary_expert_cache->reserve_bytes() : 0);
         std::cerr << "[modelo] caché de expertos: " << s.arch.moe_cache_slots << " de " << cache_arch.moe_experts
@@ -208,9 +210,11 @@ static bool pageable_memory_readable() {
 // `ring`: el anillo del modo mapeo, los que no están en VRAM de la capa más grande, y el
 // mismo búfer de paso.
 static ExpertMemoryNeeds expert_memory_needs(const HnfLoader& loader, uint32_t slots, uint32_t experts,
-                                             uint32_t top_k) {
+                                             uint32_t top_k, bool split) {
     ExpertMemoryNeeds needs;
     needs.can_map = pageable_memory_readable();
+    needs.can_cpu = !split && moe_cpu::supported();
+    needs.mostly_cached = slots * 2 >= experts;
     const char* mapped = getenv("HELIOS_EMBED_MMAP");
     const bool embed_mapped = mapped && *mapped == '1' && needs.can_map;
     uint64_t base = 0, base_largest = 0, full_largest = 0;
@@ -219,6 +223,7 @@ static ExpertMemoryNeeds expert_memory_needs(const HnfLoader& loader, uint32_t s
         if (tensor.block != "text_model" || !loader.tensor_lives_in_host_ram(tensor)) continue;
         if (loader.is_cached_expert(tensor)) {
             needs.full += tensor.size;
+            if (moe_cpu::format_named(tensor.dtype) == moe_cpu::Format::None) needs.can_cpu = false;
             full_largest = std::max<uint64_t>(full_largest, tensor.size);
             if (experts) needs.reserve += tensor.size / experts * (experts - (slots - 1));
             if (experts && slots < experts) {
@@ -321,7 +326,7 @@ std::shared_ptr<Model> Model::load(const Config& config, std::string* error) {
                 top_k = uint32_t(s.loader.config().get<int64_t>("moe_top_k", 0));
             }
             const uint32_t slots = s.placement.expert_cache_slots;
-            const ExpertMemoryNeeds needs = expert_memory_needs(s.loader, slots, experts, top_k);
+            const ExpertMemoryNeeds needs = expert_memory_needs(s.loader, slots, experts, top_k, s.split_active());
             const uint64_t available = host_ram_available();
             const uint64_t margin = host_ram_margin();
             // En Windows, además, lo anclado no puede pasar de la memoria compartida que el
@@ -341,14 +346,16 @@ std::shared_ptr<Model> Model::load(const Config& config, std::string* error) {
             const uint64_t pin_limit = host_pin_limit(shared_budget);
             if (slots && needs.full) {
                 const ExpertMemoryChoice choice = choose_expert_memory(
-                    needs, available, host_ram_total(), margin, expert_memory_request(), pin_limit);
+                    needs, available, host_ram_total(), margin, expert_memory_request(), pin_limit, expert_cpu_request());
                 if (!choice.ok) {
                     *error = choice.error;
                     return nullptr;
                 }
                 s.loader.set_expert_memory(choice.mode);
                 s.secondary_loader.set_expert_memory(choice.mode);
-                std::cerr << "[modelo] expertos fuera de VRAM: " << expert_memory_name(choice.mode) << ", "
+                s.loader.set_expert_cpu(choice.cpu);
+                std::cerr << "[modelo] expertos fuera de VRAM: " << expert_memory_name(choice.mode)
+                          << (choice.cpu ? " y calculados en la CPU, " : ", ")
                           << (choice.pinned >> 20) << " MiB anclados (copia completa " << (needs.full >> 20)
                           << ", reserva " << (needs.reserve >> 20) << "; disponibles " << (available >> 20)
                           << ", margen " << (margin >> 20);

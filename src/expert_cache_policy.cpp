@@ -3,6 +3,7 @@
 // como víctima, intercambio con la reserva y, en mapeo, la copia al anillo (fetch).
 
 #include "expert_cache.hpp"
+#include "expert_cache_cpu.hpp"
 #include "../kernels/kernels.hpp"
 
 #include <algorithm>
@@ -13,6 +14,10 @@ namespace helios {
 
 void ExpertCache::after_token() {
     if (layers_.empty()) return;
+    if (cpu_) {
+        cpu_->after_token();
+        return;
+    }
     check(cudaMemcpy(host_records_.data(), records_, host_records_.size() * sizeof(int32_t),
                      cudaMemcpyDeviceToHost), "leer los registros de la caché");
     if (async_) settle_uploads();

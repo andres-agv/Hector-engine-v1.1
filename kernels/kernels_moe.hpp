@@ -89,6 +89,7 @@ struct MoeExpertCache {
     const void* down = nullptr;          // [huecos, H, P]
     int32_t* record = nullptr;           // [K], solo decode: el experto de cada puesto, con
                                          // MOE_CACHE_MISS si hubo que leerlo de la RAM
+    bool settled = false;                // todos los `indices` están en VRAM: ni enganches ni registro
 };
 constexpr int32_t MOE_CACHE_MISS = 1 << 30;
 // Modo mapeo (expert_cache.hpp): los expertos que no están en VRAM no se pueden leer de la
@@ -116,6 +117,48 @@ void launch_moe_experts_decode(const half* input, const int32_t* indices, const 
                                half* gate_up_scratch, half* hidden_scratch, half* rows_scratch, half* output,
                                int K, int H, int I, int P, cudaStream_t stream, MoeActivation act = {},
                                const MoeExpertCache* cache = nullptr, MoeFactors factors = {});
+// Decode repartido (moe_host.cu): la tarjeta calcula los expertos que tiene y la CPU, a la vez, los
+// demás. Lo que se cruzan va en RAM anclada que la tarjeta ve en la misma dirección.
+struct MoeHostBuffers {
+    MoeHostBuffers(int H, int K);
+    ~MoeHostBuffers();
+    MoeHostBuffers(const MoeHostBuffers&) = delete;
+    MoeHostBuffers& operator=(const MoeHostBuffers&) = delete;
+    uint16_t* input = nullptr;           // [H] FP16, de la tarjeta
+    int32_t* indices = nullptr;          // [K] del enrutador
+    float* weights = nullptr;            // [K] del enrutador
+    int32_t* gpu_indices = nullptr;      // los que van a la tarjeta, con sus pesos
+    float* gpu_weights = nullptr;
+    float* sums = nullptr;               // [H]: lo que calculó la CPU
+    int32_t* device_indices = nullptr;   // copia en VRAM de gpu_indices y gpu_weights
+    float* device_weights = nullptr;
+private:
+    void* base_ = nullptr;
+};
+struct MoeHostShape {
+    int H = 0, I = 0, P = 0;
+    MoeWeights gate_up = MoeWeights::FP16, down = MoeWeights::FP16;
+    MoeActivation act;
+};
+// Lo pone quien lleva la caché, uno por mapa de capa, además del enganche de set_moe_fetch_hook (que
+// sigue sirviendo al prefill y es lo que saca el decode del CUDA Graph).
+class MoeHostCompute {
+public:
+    virtual ~MoeHostCompute() = default;
+    virtual MoeHostBuffers& buffers(int H, int K) = 0;
+    // Con los ids ya en la CPU: deja en gpu_indices/gpu_weights los que están en VRAM y dice cuántos son.
+    virtual int split(const int32_t* slot_map, MoeHostBuffers& buffers, int K) = 0;
+    // Calcula los demás en buffers.sums.
+    virtual void compute(const int32_t* slot_map, MoeHostBuffers& buffers, const MoeHostShape& shape) = 0;
+};
+void set_moe_host_compute(const int32_t* slot_map, MoeHostCompute* host);   // nullptr: lo quita
+MoeHostCompute* moe_host_compute(const int32_t* slot_map);
+void launch_moe_experts_hybrid(MoeHostCompute& host, const half* input, const int32_t* indices, const float* weights,
+                               const void* gate_up, MoeWeights gate_up_format,
+                               const void* down, MoeWeights down_format,
+                               half* gate_up_scratch, half* hidden_scratch, half* rows_scratch, half* output,
+                               int K, int H, int I, int P, cudaStream_t stream, MoeActivation act,
+                               const MoeExpertCache& cache, MoeFactors factors);
 // gate_up es [E, 2I, H] y down [E, H, P]. Sincroniza: no es capturable en un grafo.
 void run_moe_experts_reference(const half* input, const int32_t* indices, const float* weights,
                                const void* gate_up, MoeWeights gate_up_format,

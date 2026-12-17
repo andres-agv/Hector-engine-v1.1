@@ -299,6 +299,23 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
   decode pierde el CUDA Graph. `HELIOS_RESERVA_PREVIA=1` / `HELIOS_RESERVA_DIRECTA=1`
   lo fuerzan; `RuntimeReservaTest` compara los dos textos. Sin medir en el sobremesa
   ni en Linux.
+- **Expertos en la CPU** (2026-12-17, en pruebas, apagado): con `HELIOS_EXPERTOS_CPU=auto`, si la
+  regla de `host_ram.hpp` lo ve bien (o con `1`, siempre que se pueda), en decode los expertos que no están en VRAM los calcula la CPU
+  leyéndolos del fichero mapeado, a la vez que la tarjeta hace los suyos. `kernels/moe_host.cu`
+  parte la capa tras el router, `src/moe_cpu.cpp` es el producto AVX2 (hq44 y hq52; nvfp4 y mxfp8 en
+  `moe_cpu_fp4.cpp`; se mira la CPU al ejecutar), `src/cpu_pool.cpp` los hilos y `src/expert_cache_cpu.cpp` la política: un fallo no
+  sube nada, y tras cada token suben los pocos que se usan bastante más que el menos usado de su
+  capa (cuenta con olvido; `HELIOS_EXPERTOS_CPU_SUBIDAS`, 16 como mucho por token).
+  `HELIOS_EXPERTOS_CPU_HILOS` cambia los hilos (uno por núcleo rápido, hasta 8). En la 5070 Laptop,
+  en caliente, el Gemma 26B de 16-19 a 37-52 tok/s, el Qwen4 35B de 19-29 a 34-51 y el Inkling de 10 a 20.
+  Pide que los expertos quepan en la RAM libre: con 6 GB de menos el Qwen4 bajó a 10-38, porque la
+  CPU espera al disco. Por eso la regla solo la usa si los expertos que no están en VRAM entran en
+  la RAM disponible (18,4 GB en el Qwen4), y no toca los modelos que van completos con la mitad de los
+  expertos en VRAM (MiniCPM5). Decide al cargar; si la RAM se llena después, no cambia. El prefill va
+  como antes, por el anillo. El redondeo depende de dónde se calcule cada experto, así que a
+  temperatura 0 el texto puede variar entre repeticiones. `MoeCpuTest` lo compara con la GPU.
+  Falta: medir la calidad contra la referencia, la 2080 Ti, contexto largo, los modos completa y
+  reserva, y hq31 (MiniCPM5 hq31e).
 - **Lo que describe al modelo va en el HNF** (decidido el 2026-12-04): el motor lo
   lee y lo cuenta, no lo lleva escrito. Aplicado a los modelos ChatML el 2026-12-05:
   el conversor (Hector-convert-v10) guarda las marcas del chat como propiedades `chat_*`

@@ -58,7 +58,8 @@
 //
 // Implementación: expert_cache.cpp (montaje y registro), expert_cache_policy.cpp (qué
 // experto ocupa cada hueco: after_token, fetch), expert_cache_async.cpp (subidas en
-// segundo plano) y expert_cache_io.cpp (lecturas del fichero y consejos al sistema).
+// segundo plano), expert_cache_cpu.cpp (expertos calculados en la CPU) y expert_cache_io.cpp
+// (lecturas del fichero y consejos al sistema).
 #pragma once
 
 #include "engine.hpp"
@@ -66,16 +67,20 @@
 #include "hnf_loader.hpp"
 #include "host_ram.hpp"
 #include "platform.hpp"
+#include "../kernels/kernels.hpp"
 
 #include <cuda_runtime.h>
 
 #include <chrono>
 #include <cstdint>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <vector>
 
 namespace helios {
+
+class ExpertCpu;   // expert_cache_cpu.cpp
 
 class ExpertCache {
 public:
@@ -119,11 +124,18 @@ public:
     // las subidas en segundo plano. false si el modo no lo permite (reserva o mapeo).
     bool set_upload_before(bool on);
 
+    // Expertos en la CPU (solo en mapeo; cuándo, en host_ram.hpp): en decode, los que no
+    // están en VRAM los calcula la CPU leyéndolos del fichero mapeado mientras la tarjeta hace los
+    // suyos (kernels/moe_host.cu). Nada sube antes de calcular; tras cada token suben unos pocos, los
+    // que se usan más que el menos usado de la VRAM. false si el modo, el formato o la CPU no dan.
+    bool set_cpu_compute();
+
     // Tras un token de decode ya terminado, con el motor activo: apunta qué se usó y sube
     // lo que hubo que leer de la RAM.
     void after_token();
 
 private:
+    friend class ExpertCpu;
     struct Part {
         const uint8_t* all = nullptr;    // la copia completa, en RAM (en mapeo, el fichero mapeado); nullptr con reserva
         uint8_t* reserve = nullptr;      // [E - used] en RAM anclada; nullptr sin reserva
@@ -148,8 +160,11 @@ private:
     void release();
     void close_file();
 
+    static std::string expert_name(const std::string& prefix, uint32_t layer, const char* which) {
+        return prefix + ".layer" + std::to_string(layer) + ".moe.experts." + which + ".weight";
+    }
     static std::string expert_name(const ArchDescriptor& arch, uint32_t layer, const char* which) {
-        return arch.prefix + ".layer" + std::to_string(layer) + ".moe.experts." + which + ".weight";
+        return expert_name(arch.prefix, layer, which);
     }
 
     // El hueco ocupado que lleva más tiempo sin usarse.
@@ -216,6 +231,7 @@ private:
     Engine& engine_;
     const HnfLoader* loader_ = nullptr;
     int fd_ = -1;                    // el fichero del modelo, solo mientras se llena la reserva
+    std::string arch_prefix_;
     uint32_t E_ = 0, K_ = 0, slots_ = 0, visits_ = 1;
     uint32_t used_ = 0;              // huecos ocupados: slots_, o slots_ - 1 con reserva
     bool reserve_ = false;
@@ -239,6 +255,7 @@ private:
     std::vector<std::string> names_;
     int32_t* maps_ = nullptr;
     int32_t* records_ = nullptr;
+    std::unique_ptr<ExpertCpu> cpu_;
     bool async_ = false;
     cudaStream_t upload_stream_ = nullptr;
     std::vector<cudaEvent_t> upload_done_;   // por capa: la última tanda de subidas

@@ -187,6 +187,10 @@ set(ENGINE_SOURCES
     src/expert_cache_policy.cpp
     src/expert_cache_async.cpp
     src/expert_cache_io.cpp
+    src/expert_cache_cpu.cpp
+    src/moe_cpu.cpp
+    src/moe_cpu_fp4.cpp
+    src/cpu_pool.cpp
     src/inference_session.cpp
     src/inference_model.cpp
     src/inference_model_inkling2.cpp
@@ -234,6 +238,7 @@ set(KERNEL_SOURCES
     kernels/moe_fp4.cu
     kernels/moe_route.cu
     kernels/moe_shared.cu
+    kernels/moe_host.cu
     kernels/delta_net.cu
     kernels/hyper_conn.cu
     kernels/flux2.cu
@@ -419,7 +424,9 @@ target_link_libraries(test_gemma4_primitives PRIVATE helios-engine)
 add_executable(test_gemma4_moe tests/test_gemma4_moe.cu)
 target_link_libraries(test_gemma4_moe PRIVATE helios-engine)
 add_executable(test_moe_fp4 tests/test_moe_fp4.cu)
+add_executable(test_moe_cpu tests/test_moe_cpu.cu)
 target_link_libraries(test_moe_fp4 PRIVATE helios-engine)
+target_link_libraries(test_moe_cpu PRIVATE helios-engine)
 # El muestreador: top_k recortado a su tope, top_k 0 y top_p, sin modelo
 add_executable(test_sampler tests/test_sampler.cu)
 target_link_libraries(test_sampler PRIVATE helios-engine)
@@ -587,6 +594,7 @@ add_test(NAME Gemma4PrimitivesTest COMMAND test_gemma4_primitives)
 add_test(NAME Gemma4SplitTest COMMAND test_gemma4_split)
 add_test(NAME Gemma4MoeTest COMMAND test_gemma4_moe ${CMAKE_SOURCE_DIR}/tests/data/gemma4_moe_small.bin)
 add_test(NAME MoeFp4Test COMMAND test_moe_fp4)
+add_test(NAME MoeCpuTest COMMAND test_moe_cpu)
 add_test(NAME SamplerTest COMMAND test_sampler)
 add_test(NAME DeltaNetTest COMMAND test_delta_net)
 add_test(NAME HyperConnTest COMMAND test_hyper_conn)
@@ -911,6 +919,7 @@ foreach(bench
         tools/bench/bench_gemv.cu
         tools/bench/bench_gemv_hq51.cu
         tools/bench/bench_gemv_hq44.cu
+        tools/bench/bench_expertos_cpu.cpp
         tools/bench/bench_gemv_hq31.cu
         tools/bench/gemv_batched_prototype.cu
         tools/quant_bench/argmax_all_positions.cu

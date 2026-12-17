@@ -466,8 +466,16 @@ void launch_moe_experts_decode(const half* input, const int32_t* indices, const 
     if (K <= 0 || H <= 0 || I <= 0 || P < I) throw std::invalid_argument("MoE decode: dimensiones inválidas");
     if (cache) {
         if (K > 256) throw std::invalid_argument("MoE decode: demasiados expertos por token para la caché");
-        moe_ready(cache->slot_map, stream);
-        if (moe_fetch_registered(cache->slot_map)) {
+        if (!cache->settled) {
+            if (MoeHostCompute* host = moe_host_compute(cache->slot_map)) {
+                launch_moe_experts_hybrid(*host, input, indices, weights, gate_up, gate_up_format, down, down_format,
+                                          gate_up_scratch, hidden_scratch, rows_scratch, output, K, H, I, P, stream, act,
+                                          *cache, factors);
+                return;
+            }
+            moe_ready(cache->slot_map, stream);
+        }
+        if (!cache->settled && moe_fetch_registered(cache->slot_map)) {
             // Mapeo (o reserva): los que faltan se traen antes de calcular.
             cudaStreamCaptureStatus capturing = cudaStreamCaptureStatusNone;
             check(cudaStreamIsCapturing(stream, &capturing), "mirar si se captura");
@@ -480,7 +488,7 @@ void launch_moe_experts_decode(const half* input, const int32_t* indices, const 
             check(cudaStreamSynchronize(stream), "esperar al router");
             moe_fetch(cache->slot_map, host_indices, size_t(K));
         }
-        moe_cache_record_kernel<<<1, K, 0, stream>>>(indices, cache->slot_map, cache->record, K);
+        if (!cache->settled) moe_cache_record_kernel<<<1, K, 0, stream>>>(indices, cache->slot_map, cache->record, K);
         indexed_gemv(input, indices, gate_up, gate_up_format, gate_up_scratch, 0, K, 2 * I, H, stream,
                      cache->slot_map, cache->gate_up, factors.gate_up);
         moe_gate_up_mul_kernel<<<blocks_for(size_t(K) * P), MOE_BLOCK, 0, stream>>>(

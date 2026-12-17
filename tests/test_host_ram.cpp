@@ -73,6 +73,42 @@ int main(int argc, char** argv) {
         require(c.ok && c.mode == ExpertMemory::Completa, "MiniCPM5 con 12,6 GB libres: debía ir completo");
         c = choose_expert_memory(minicpm, 11 * GiB, 32366ull << 20, 2 * GiB, -1);
         require(c.ok && c.mode == ExpertMemory::Reserva, "MiniCPM5 con 11 GiB libres: debía ir a la reserva");
+        // Expertos en la CPU, con los números de una RTX 5070 Laptop y 32 GB (2026-12-17).
+        {
+            const uint64_t MB = 1ull << 20, total = 32366 * MB, limit = 15084 * MB;
+            const auto cpu = [&](const ExpertMemoryNeeds& n, uint64_t mib, ExpertCpuRequest r, int forced = -1) {
+                return choose_expert_memory(n, mib * MB, total, 2 * GiB, forced, limit, r);
+            };
+            ExpertMemoryNeeds qwen4;   // 33 de 256 huecos; la reserva no se puede anclar en Windows
+            qwen4.base = 1000 * MB;
+            qwen4.full = 19824 * MB;
+            qwen4.reserve = 17144 * MB;
+            qwen4.ring = 519 * MB;
+            qwen4.can_ring = qwen4.can_cpu = true;
+            c = cpu(qwen4, 21900, ExpertCpuRequest::Auto);
+            require(c.ok && c.cpu && c.mode == ExpertMemory::Mapeo && c.pinned == 1519 * MB, "Qwen4 con 21,9 GB: debía ir a la CPU");
+            require(cpu(qwen4, 18663, ExpertCpuRequest::Auto).cpu, "Qwen4 con lo justo: debía ir a la CPU");
+            require(!cpu(qwen4, 18662, ExpertCpuRequest::Auto).cpu, "Qwen4 con 1 MB de menos: no debía ir a la CPU");
+            c = cpu(qwen4, 16600, ExpertCpuRequest::Auto);
+            require(c.ok && !c.cpu && c.mode == ExpertMemory::Mapeo, "Qwen4 con 16,6 GB: no debía ir a la CPU");
+            require(cpu(qwen4, 16600, ExpertCpuRequest::Siempre).cpu, "Qwen4: con 1 debía ir a la CPU aunque no quepa");
+            require(!cpu(qwen4, 21900, ExpertCpuRequest::No).cpu, "sin pedirla no debía ir a la CPU");
+            require(!cpu(qwen4, 16600, ExpertCpuRequest::Auto, int(ExpertMemory::Mapeo)).cpu, "mapeo forzado sin RAM: sin CPU");
+            c = cpu(qwen4, 21900, ExpertCpuRequest::Siempre, int(ExpertMemory::Completa));
+            require(!c.cpu, "con otro modo forzado no hay CPU");
+            qwen4.can_cpu = false;
+            require(!cpu(qwen4, 21900, ExpertCpuRequest::Siempre).cpu, "sin AVX2 o con otro formato no hay CPU");
+            // El MiniCPM5 hq4 (98 de 160) entra completo y falla poco: se queda como estaba.
+            ExpertMemoryNeeds small = minicpm;
+            small.full = 7885 * MB;
+            small.reserve = 3093 * MB;
+            small.ring = 175 * MB;
+            small.can_ring = small.can_cpu = small.mostly_cached = true;
+            c = cpu(small, 25057, ExpertCpuRequest::Auto);
+            require(c.mode == ExpertMemory::Completa && !c.cpu, "MiniCPM5 con RAM de sobra: debía ir completo");
+            c = cpu(small, 9000, ExpertCpuRequest::Auto);
+            require(c.mode == ExpertMemory::Mapeo && c.cpu, "MiniCPM5 sin RAM para la completa: debía ir a la CPU");
+        }
         // Con 12 GiB disponibles el 35B no cabe ni con reserva: en Linux, al fichero; donde
         // no se puede mapear, no carga, y lo dice.
         c = choose(qwen35b, 12 * GiB);

@@ -211,6 +211,9 @@ public:
     // reserva. Con Fichero se mapean; con Completa se anclan enteros.
     void set_expert_memory(ExpertMemory mode) { expert_memory_ = mode; }
     ExpertMemory expert_memory() const { return expert_memory_; }
+    // ¿Calcula la CPU los que no están en VRAM? (solo con Mapeo)
+    void set_expert_cpu(bool on) { expert_cpu_ = on; }
+    bool expert_cpu() const { return expert_cpu_; }
     // HELIOS_EXPERTOS_CACHE fuerza los huecos (0 la prohíbe). Sin ella, -1: la colocación
     // usa la caché solo si el modelo no cabe entero, con los más huecos que entren.
     static int expert_cache_request() {
@@ -302,6 +305,7 @@ private:
     uint64_t file_size_ = 0;
     uint32_t expert_cache_slots_ = 0;
     ExpertMemory expert_memory_ = ExpertMemory::Completa;
+    bool expert_cpu_ = false;
     std::string chat_template_;
     ModelConfig config_;                                    // Default/text config
     std::unordered_map<BlockID, ModelConfig> block_configs_; // Per-block configs
