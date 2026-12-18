@@ -316,6 +316,21 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
   temperatura 0 el texto puede variar entre repeticiones. `MoeCpuTest` lo compara con la GPU.
   Falta: medir la calidad contra la referencia, la 2080 Ti, contexto largo, los modos completa y
   reserva, y hq31 (MiniCPM5 hq31e).
+- **Perfil de expertos y precarga** (2026-12-18, rama `perfil-expertos`, sin fusionar;
+  `src/expert_cache_profile.cpp`):
+  - Perfil: `HELIOS_PERFIL_EXPERTOS_GUARDAR=<fichero>` cuenta en decode los usos de cada experto y los
+    guarda al cerrar; `HELIOS_PERFIL_EXPERTOS=<fichero>` llena la VRAM al cargar con los más usados de
+    cada capa (sin perfil, eran los primeros) y siembra la cuenta de la CPU.
+  - Precarga: en mapeo, un hilo trae a la caché de disco los que no están en VRAM, sin pasar de la RAM
+    disponible menos el margen. `HELIOS_EXPERTOS_PRECARGA=0` la apaga.
+  - Medido en la 2080 Ti con el Gemma 26B y la CPU (8 preguntas): en frío, de 55,0 a 59,4 tok/s, y la
+    primera pregunta de 32 a 50. Las cuatro últimas no cambian (68). La copia completa sigue en 66, por
+    delante.
+  - Con el Qwen4 35B, lo que gane la CPU depende de lo que haya en la caché de disco. Con otro modelo
+    cacheado, el sistema echaba las páginas del Qwen4 y la CPU bajaba a 14-22 tok/s.
+  - Llenar primero con los de siempre y cambiarlos después sale peor: lo cambiado sale de la caché de
+    disco (los expertos se leen con `POSIX_FADV_DONTNEED`).
+  - `RuntimeMiniCPM5Test` carga un perfil en completa, reserva y mapeo y exige el mismo texto.
 - **Lo que describe al modelo va en el HNF** (decidido el 2026-12-04): el motor lo
   lee y lo cuenta, no lo lleva escrito. Aplicado a los modelos ChatML el 2026-12-05:
   el conversor (Hector-convert-v10) guarda las marcas del chat como propiedades `chat_*`

@@ -115,6 +115,7 @@ ExpertCache::ExpertCache(Engine& engine, const ArchDescriptor& arch, uint32_t sl
     // llega a ejecutarse: se suelta aquí todo lo pedido, incluida la parte de la reserva
     // que aún no adoptó ningún tensor, para que un servidor pueda cargar otro modelo.
     try {
+        load_profile(indices);
         build_layers(arch, indices, pool);
     } catch (...) {
         for (size_t j = adopted_; j < pool.size(); ++j) cudaFreeHost(pool[j]);
@@ -123,6 +124,8 @@ ExpertCache::ExpertCache(Engine& engine, const ArchDescriptor& arch, uint32_t sl
         throw;
     }
     if (layers_.empty()) return;
+    uses_.assign(layers_.size() * E_, 0);
+    if (mapeo_) start_warmup();
     if (reserve_) {
         std::cerr << "[caché de expertos] " << layers_.size() << " capas: anclar la reserva " << pool_s
                   << " s, llenar la VRAM " << fill_s_ << " s, llenar la reserva " << reserve_s_ << " s" << std::endl;
@@ -162,6 +165,7 @@ void ExpertCache::build_layers(const ArchDescriptor& arch, const std::vector<uin
         layers_.emplace_back();
         Layer& layer = layers_.back();
         layer.index = l;
+        filling_ = initial_.empty() ? nullptr : &initial_[i];
         layer.gate_up = part(expert_name(arch, l, "gate_up"), GraphBuilder::expert_cache_name(arch, l, "gate_up"),
                              reserve_ ? pool[2 * i] : nullptr, ring_gate_up_, ring_gate_up_device_, ring_gate_up_bytes_);
         layer.down = part(expert_name(arch, l, "down"), GraphBuilder::expert_cache_name(arch, l, "down"),
@@ -169,10 +173,21 @@ void ExpertCache::build_layers(const ArchDescriptor& arch, const std::vector<uin
         layer.slot_of.resize(E);
         layer.expert_in.assign(slots_, -1);
         layer.last_used.assign(slots_, 0);
-        for (uint32_t s = 0; s < used_; ++s) { layer.slot_of[s] = int32_t(s); layer.expert_in[s] = int32_t(s); }
-        // Los demás, en la RAM: en su sitio de la reserva o, sin ella, en el suyo de siempre.
+        // Los de VRAM: los primeros o, con perfil, los suyos (en el orden en que fill() los subió).
+        std::vector<char> in_vram(E, 0);
+        for (uint32_t s = 0; s < used_; ++s) {
+            const int32_t e = filling_ ? (*filling_)[s] : int32_t(s);
+            layer.slot_of[size_t(e)] = int32_t(s);
+            layer.expert_in[s] = e;
+            in_vram[size_t(e)] = 1;
+        }
+        filling_ = nullptr;
+        // Los demás, en la RAM: en su sitio de la reserva (por orden) o, sin ella, en el suyo de siempre.
         // En mapeo no están en ningún sitio que la tarjeta lea hasta que fetch() los trae.
-        for (uint32_t e = used_; e < E; ++e) layer.slot_of[e] = mapeo_ ? -1 : -1 - int32_t(reserve_ ? e - used_ : e);
+        int32_t place = 0;
+        for (uint32_t e = 0; e < E; ++e) {
+            if (!in_vram[e]) layer.slot_of[e] = mapeo_ ? -1 : -1 - (reserve_ ? place++ : int32_t(e));
+        }
         layer.spare = used_;
     }
     close_file();
@@ -194,6 +209,8 @@ void ExpertCache::build_layers(const ArchDescriptor& arch, const std::vector<uin
 }
 
 void ExpertCache::release() {
+    stop_warmup();   // antes de soltar el mapa que está leyendo
+    save_profile();
     engine_.activate();
     stop_async();
     if (cpu_) {

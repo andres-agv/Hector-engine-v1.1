@@ -28,6 +28,9 @@ void ExpertCache::after_token() {
         // Las K elecciones de cada pasada por la capa, seguidas.
         const int32_t* record = host_records_.data() + i * visits_ * K_;
         const uint32_t choices = visits_ * K_;
+        for (uint32_t k = 0; k < choices; ++k) {
+            if (record[k] >= 0) count_use(i, record[k] & ~kernels::MOE_CACHE_MISS);
+        }
         // Primero lo que sí estaba: que no se desaloje en este mismo token.
         for (uint32_t k = 0; k < choices; ++k) {
             if (record[k] < 0 || (record[k] & kernels::MOE_CACHE_MISS)) continue;

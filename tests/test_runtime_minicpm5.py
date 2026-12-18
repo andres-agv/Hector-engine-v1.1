@@ -12,6 +12,10 @@ Que las cuentas coincidan con transformers lo mira qwen35_dump contra tools/mini
 - Reenviar la conversación entera reaprovecha lo que ya está en la caché.
 - Con la caché de expertos forzada (HELIOS_EXPERTOS_CACHE, menos huecos que expertos; la capa 0 es
   densa y no tiene), el mismo texto que con todos en VRAM.
+- Perfil de expertos (src/expert_cache_profile.cpp): se guarda al cerrar (HELIOS_PERFIL_EXPERTOS_GUARDAR)
+  con una línea por capa MoE, y cargándolo (HELIOS_PERFIL_EXPERTOS) la VRAM empieza con otros expertos
+  y el texto es el mismo en la copia completa, la reserva y el mapeo (cada uno coloca de otra forma los
+  que no van a VRAM).
 - Repartido (HELIOS_REPARTO_FORZADO=2) con los dos motores en la misma GPU, el mismo texto que sin
   repartir. Cada motor solo tiene sus capas: el motor tomaba las de la otra tarjeta por densas y se
   saltaba sus expertos (2026-12-10). Como también pasa en una sola GPU, la prueba lo coge en cualquier
@@ -25,6 +29,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 
 
 def check(ok, message):
@@ -168,6 +173,32 @@ def main():
     finally:
         rt.close()
 
+    # Perfil: se guarda con la caché forzada y se carga en los tres modos de RAM.
+    with tempfile.TemporaryDirectory() as folder:
+        profile = os.path.join(folder, "perfil.prof")
+        cache = dict(os.environ, HELIOS_EXPERTOS_CACHE=str(slots))
+        rt = Runtime(exe, model, dict(cache, HELIOS_PERFIL_EXPERTOS_GUARDAR=profile))
+        try:
+            rt.turn("p", follow, True)
+        finally:
+            rt.close()
+        rt.proc.wait(timeout=60)
+        with open(profile, encoding="utf-8") as f:
+            lines = f.read().split("\n")
+        check(lines[0] == "perfil-expertos-helios 1", f"cabecera del perfil: {lines[0]!r}")
+        experts = int(lines[1].split()[3])
+        rows = [l.split() for l in lines[2:] if l.strip()]
+        check(rows and all(len(r) == experts + 1 for r in rows), "perfil: cada capa lleva su índice y un número por experto")
+        check(sum(int(v) for r in rows for v in r[1:]) > 0, "perfil: no apuntó ningún uso")
+        for mode in ("completa", "reserva", "mapeo"):
+            rt = Runtime(exe, model, dict(cache, HELIOS_PERFIL_EXPERTOS=profile, HELIOS_EXPERTOS_RAM=mode))
+            try:
+                with_profile = rt.turn("q", follow, True)
+                check(with_profile["visible_text"] == reference["visible_text"],
+                      f"con perfil en {mode} otro texto: {with_profile['visible_text']!r} / {reference['visible_text']!r}")
+            finally:
+                rt.close()
+
     # Los dos motores en la misma GPU: mismas cuentas que sin repartir, mismo texto en cualquier equipo.
     one = dict(os.environ, HELIOS_REPARTO_FORZADO="2", CUDA_VISIBLE_DEVICES=first_visible_gpu())
     rt = Runtime(exe, model, one)
@@ -193,7 +224,7 @@ def main():
                 split += " y en dos GPUs de distinta generación (sin exigir el mismo texto)"
         finally:
             rt.close()
-    print(f"PASS runtime MiniCPM5: marcas, <s>, formato del motor, reaprovechar, caché de expertos {split}")
+    print(f"PASS runtime MiniCPM5: marcas, <s>, formato del motor, reaprovechar, caché de expertos, perfil de expertos {split}")
     return 0
 
 

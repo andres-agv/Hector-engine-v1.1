@@ -66,6 +66,12 @@ ExpertCpu::ExpertCpu(ExpertCache& cache)
                 throw std::runtime_error("expertos en CPU: no pude leer los factores");
         }
     }
+    // Con perfil, la cuenta empieza donde se quedaría tras muchos tokens con esos usos: si empezara en
+    // cero, cualquier experto que fallara un par de veces echaría a los del perfil.
+    if (!cache_.profile_counts_.empty() && cache_.profile_tokens_) {
+        const float scale = 1.0f / ((1.0f - kKeep) * float(cache_.profile_tokens_));
+        for (size_t j = 0; j < scores_.size(); ++j) scores_[j] = float(cache_.profile_counts_[j]) * scale;
+    }
     for (size_t i = 0; i < cache_.layers_.size(); ++i) kernels::set_moe_host_compute(cache_.maps_ + i * cache_.E_, this);
 }
 
@@ -88,6 +94,7 @@ int ExpertCpu::split(const int32_t* slot_map, kernels::MoeHostBuffers& b, int K)
         const int32_t expert = b.indices[k];
         if (expert < 0 || uint32_t(expert) >= cache_.E_) throw std::runtime_error("expertos en CPU: id fuera de la capa");
         score(i, expert) += 1.0f;
+        cache_.count_use(i, expert);
         if (layer.slot_of[size_t(expert)] >= 0) {
             b.gpu_indices[on_gpu] = expert;
             b.gpu_weights[on_gpu++] = b.weights[k];

@@ -71,9 +71,11 @@
 
 #include <cuda_runtime.h>
 
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <memory>
+#include <thread>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -158,6 +160,19 @@ private:
 
     // Suelta lo que es de la caché (lo adoptado por el registro lo suelta el registro).
     void release();
+
+    // Perfil de expertos (expert_cache_profile.cpp): con cuáles empieza la VRAM y la cuenta de usos
+    // que se guarda al soltar la caché.
+    void load_profile(const std::vector<uint32_t>& indices);
+    // En mapeo: trae a la caché de disco, en un hilo aparte, los expertos que no están en VRAM (con
+    // perfil, los más usados antes). Sin esto, la CPU los va leyendo del disco en los primeros tokens.
+    void start_warmup();
+    void stop_warmup();
+    bool read_profile(const std::string& path, const std::vector<uint32_t>& indices);
+    void save_profile();
+    void count_use(size_t layer, int32_t expert) {
+        if (!uses_.empty() && expert >= 0 && uint32_t(expert) < E_) ++uses_[layer * E_ + size_t(expert)];
+    }
     void close_file();
 
     static std::string expert_name(const std::string& prefix, uint32_t layer, const char* which) {
@@ -211,6 +226,11 @@ private:
     // la caché de disco. false si no se puede: quien llama tiene otro camino.
     bool read_from_file(const std::string& name, size_t offset, void* destination, size_t bytes);
 
+    // Sube a los huecos 0.. de `device` los expertos `experts` de un tensor, leídos del fichero de uno
+    // en uno a través de un búfer anclado del tamaño de un experto.
+    void upload_experts_from_file(const std::string& name, const std::vector<int32_t>& experts, uint8_t* device,
+                                  size_t stride);
+
     // Sube a la VRAM `bytes` de un tensor leídos del fichero, a trozos y a través de un búfer
     // anclado pequeño: es lo único que pasa por la RAM.
     void upload_from_file(const std::string& name, size_t offset, uint8_t* device, size_t bytes);
@@ -262,6 +282,14 @@ private:
     std::vector<uint8_t> pending_;           // por capa: subidas cuyo mapa aún no está en la tarjeta
     int32_t* staged_maps_ = nullptr;         // [capas, E] en RAM anclada: el mapa al acabar de subir
     std::vector<int32_t> host_records_;
+    std::vector<uint32_t> uses_;             // [capas, E]: elecciones de cada experto en decode
+    std::vector<uint64_t> profile_counts_;   // [capas, E]: el perfil leído al cargar, si hay
+    uint64_t profile_tokens_ = 0;
+    bool profile_saved_ = false;
+    std::thread warmup_;
+    std::atomic<bool> warmup_stop_{false};
+    std::vector<std::vector<int32_t>> initial_;   // por capa: los que van a VRAM al cargar (vacío: los primeros)
+    const std::vector<int32_t>* filling_ = nullptr;   // los de la capa que fill() está llenando
     uint64_t clock_ = 0, tokens_ = 0, misses_ = 0, uploads_ = 0;
 };
 

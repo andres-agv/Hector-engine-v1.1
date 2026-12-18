@@ -44,7 +44,17 @@ void ExpertCache::fill(Part& p, const TensorInfo& all, const std::string& source
     // cada página de 4 KiB se pide al disco por separado: llenar la caché del 35B
     // tardaba 226 s con un disco que lee esos 16 GiB en 45. Se quita mientras dura.
     const auto t_fill = std::chrono::steady_clock::now();
-    if (from_file) {
+    if (filling_) {
+        // Con perfil (expert_cache_profile.cpp): los elegidos, de uno en uno.
+        if (from_file) {
+            upload_experts_from_file(source, *filling_, p.cache, p.stride);
+        } else {
+            for (size_t s = 0; s < filling_->size(); ++s) {
+                check(cudaMemcpy(p.cache + s * p.stride, p.all + size_t((*filling_)[s]) * p.stride, p.stride,
+                                 cudaMemcpyDefault), "llenar la caché de expertos");
+            }
+        }
+    } else if (from_file) {
         upload_from_file(source, 0, p.cache, p.stride * used_);
     } else {
         advise(all, 0, p.stride * used_, MADV_SEQUENTIAL);
@@ -69,7 +79,22 @@ void ExpertCache::fill(Part& p, const TensorInfo& all, const std::string& source
         // Ese tramo va a vivir en la reserva, así que no debe quedarse además en la caché
         // de disco: ocuparía dos veces en RAM y echaría de la caché lo que la siguiente
         // carga sí va a leer (medido: 7-10 GiB releídos del disco en cada carga).
-        const bool read = (from_file || all.file_mapped) && read_from_file(source, p.stride * used_, reserve, bytes);
+        if (filling_) {
+            // Con perfil, los que no van a VRAM, por orden, cada uno en su sitio de la reserva.
+            std::vector<char> in_vram(E_, 0);
+            for (int32_t e : *filling_) in_vram[size_t(e)] = 1;
+            const uint8_t* host = all.host_mapped && all.allocation_ptr
+                ? static_cast<const uint8_t*>(all.allocation_ptr) : p.all;
+            size_t place = 0;
+            for (uint32_t e = 0; e < E_; ++e) {
+                if (in_vram[e]) continue;
+                uint8_t* to = static_cast<uint8_t*>(reserve) + place++ * p.stride;
+                const bool got = (from_file || all.file_mapped) && read_from_file(source, size_t(e) * p.stride, to, p.stride);
+                if (!got && from_file) throw std::runtime_error(source + ": no pude leer los expertos del fichero");
+                if (!got) std::memcpy(to, host + size_t(e) * p.stride, p.stride);
+            }
+        }
+        const bool read = filling_ || ((from_file || all.file_mapped) && read_from_file(source, p.stride * used_, reserve, bytes));
         if (!read && from_file) throw std::runtime_error(source + ": no pude leer los expertos del fichero");
         if (!read) {
             // Sin fichero que leer: del mapa, o de la copia anclada del cargador por su
@@ -129,6 +154,24 @@ bool ExpertCache::read_from_file(const std::string& name, size_t offset, void* d
     (void)posix_fadvise(fd_, start, off_t(bytes), POSIX_FADV_DONTNEED);
     return true;
 #endif
+}
+
+void ExpertCache::upload_experts_from_file(const std::string& name, const std::vector<int32_t>& experts, uint8_t* device,
+                                           size_t stride) {
+    void* staging = nullptr;
+    check(cudaHostAlloc(&staging, stride, cudaHostAllocDefault), "anclar el búfer de paso");
+    try {
+        for (size_t s = 0; s < experts.size(); ++s) {
+            if (!read_from_file(name, size_t(experts[s]) * stride, staging, stride)) {
+                throw std::runtime_error(name + ": no pude leer los expertos del fichero");
+            }
+            check(cudaMemcpy(device + s * stride, staging, stride, cudaMemcpyHostToDevice), "subir expertos a la caché");
+        }
+    } catch (...) {
+        cudaFreeHost(staging);
+        throw;
+    }
+    cudaFreeHost(staging);
 }
 
 void ExpertCache::upload_from_file(const std::string& name, size_t offset, uint8_t* device, size_t bytes) {

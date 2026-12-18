@@ -188,6 +188,7 @@ set(ENGINE_SOURCES
     src/expert_cache_async.cpp
     src/expert_cache_io.cpp
     src/expert_cache_cpu.cpp
+    src/expert_cache_profile.cpp
     src/moe_cpu.cpp
     src/moe_cpu_fp4.cpp
     src/cpu_pool.cpp
