@@ -10,6 +10,7 @@
 #include "hqs_common.cuh"
 #include "per_device.hpp"
 #include "hqs_v3_gemv.cuh"
+#include "hq43_g32_gemv.cuh"
 #include "hqs_v4_gemv.cuh"
 #include "hqs_v4_multi.cuh"
 #include "hq8_gemv.cuh"
@@ -20,6 +21,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <string>
+#include <unordered_map>
 
 namespace helios {
 namespace kernels {
@@ -50,6 +52,26 @@ static void matmul_v3(const half* input,const uint8_t* weights,half* output,
     }
     for (int m=0;m<M;++m) functions[it->second](input+size_t(m)*K,weights,output+size_t(m)*N,K,N,stream);
 }
+// hq43_g32 con K de superbloques enteros: su propio GEMV (hq43_g32_gemv.cuh). Las geometrías dan
+// el mismo resultado bit a bit; se elige midiendo con la L2 fría, la primera vez de cada forma.
+static void matmul_hq43_g32(const half* input,const uint8_t* weights,half* output,
+                            int M,int K,int N,cudaStream_t stream) {
+    using Fn = void(*)(const half*,const uint8_t*,half*,int,int,cudaStream_t);
+    static const Fn functions[] = {hq43_g32::launch_gemv<8,2>, hq43_g32::launch_gemv<8,4>,
+                                   hq43_g32::launch_gemv<4,4>};
+    constexpr int count = sizeof(functions)/sizeof(functions[0]);
+    static std::unordered_map<uint64_t,int> cache;
+    const uint64_t key = tune_key(K, N);
+    auto it = cache.find(key);
+    if (it == cache.end()) {
+        int best = 0; float times[count];
+        for (int i=0;i<count;++i) times[i]=benchmark_cold_l2(functions[i],input,weights,output,K,N,stream);
+        for (int i=1;i<count;++i) if (times[i]<times[best]) best=i;
+        it = cache.emplace(key,best).first;
+    }
+    for (int m=0;m<M;++m) functions[it->second](input+size_t(m)*K,weights,output+size_t(m)*N,K,N,stream);
+}
+
 void launch_matmul_hqs_v3(const half* input,const uint8_t* weights,half* output,
                           int M,int K,int N,int bits,int group,cudaStream_t stream) {
     if (M<=0 || K<=0 || N<=0) return;
@@ -57,6 +79,8 @@ void launch_matmul_hqs_v3(const half* input,const uint8_t* weights,half* output,
     if(bits==3 && group==16) return matmul_v3<3,16>(input,weights,output,M,K,N,stream);
     if(bits==3 && group==32) return matmul_v3<3,32>(input,weights,output,M,K,N,stream);
     if(bits==4 && group==16) return matmul_v3<4,16>(input,weights,output,M,K,N,stream);
+    if(bits==4 && group==32 && M < COMPACT_GEMM_THRESHOLD && hq43_g32::fits(input,K))
+        return matmul_hq43_g32(input,weights,output,M,K,N,stream);
     if(bits==4 && group==32) return matmul_v3<4,32>(input,weights,output,M,K,N,stream);
     if(bits==5 && group==16) return matmul_v3<5,16>(input,weights,output,M,K,N,stream);
     if(bits==5 && group==32) return matmul_v3<5,32>(input,weights,output,M,K,N,stream);

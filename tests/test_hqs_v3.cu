@@ -41,7 +41,16 @@ int main(){try{
   for(int M:{1,8,9,17}){
    kernels::launch_matmul_hqs_v3(dx,dw,dy,M,K,N,bits,group);
    auto base=rbits==4?kernels::launch_matmul_hq42:kernels::launch_matmul_hq52;base(dx,dr,dyref,M,K,N,nullptr);ck(cudaDeviceSynchronize());
-   std::vector<half>a(M*N),b(M*N);ck(cudaMemcpy(a.data(),dy,a.size()*2,cudaMemcpyDeviceToHost));ck(cudaMemcpy(b.data(),dyref,b.size()*2,cudaMemcpyDeviceToHost));need(!memcmp(a.data(),b.data(),a.size()*2),"matmul mismatch");comparisons+=a.size();
+   std::vector<half>a(M*N),b(M*N);ck(cudaMemcpy(a.data(),dy,a.size()*2,cudaMemcpyDeviceToHost));ck(cudaMemcpy(b.data(),dyref,b.size()*2,cudaMemcpyDeviceToHost));
+   // hq43_g32 en GEMV con superbloques enteros va por su propio kernel (hq43_g32_gemv.cuh), que
+   // suma en otro orden: se compara con el producto en double y la tolerancia del GEMV en FP32.
+   const bool own_gemv=bits==4&&group==32&&K%256==0&&M<9;
+   if(own_gemv){
+    for(int m=0;m<M;++m)for(int n=0;n<N;++n){double r=0,mag=0;for(int k=0;k<K;++k){double p=double(__half2float(input[size_t(m)*K+k]))*__half2float(expanded[size_t(n)*K+k]);r+=p;mag+=std::fabs(p);}
+     need(std::fabs(__half2float(a[size_t(m)*N+n])-r)<=1e-3*mag+std::fabs(r)*1e-3+1e-4,"hq43_g32 GEMV far from the CPU product");}
+    b=a;  // la captura en grafo tiene que dar lo mismo que el lanzamiento directo
+   } else need(!memcmp(a.data(),b.data(),a.size()*2),"matmul mismatch");
+   comparisons+=a.size();
    // Warm allocations/tuning first, then check the real captured launcher.
    cudaStream_t stream;ck(cudaStreamCreate(&stream));cudaGraph_t graph;cudaGraphExec_t exec;
    ck(cudaStreamBeginCapture(stream,cudaStreamCaptureModeGlobal));kernels::launch_matmul_hqs_v3(dx,dw,dy,M,K,N,bits,group,stream);ck(cudaStreamEndCapture(stream,&graph));ck(cudaGraphInstantiate(&exec,graph,nullptr,nullptr,0));
