@@ -75,7 +75,8 @@ Matrix matrix_named(const hnf10::Contents& index, uint32_t layer, const std::str
     const std::string name = "text.layer" + std::to_string(layer) + "." + part + ".weight";
     Matrix m;
     for (const auto& t : index.tensors) {
-        if (t.name != name || t.dtype != "hq44") continue;
+        if (t.name != name || (t.dtype != "hq44" && t.dtype != "hq31_g16")) continue;
+        m.hq3 = t.dtype == "hq31_g16";
         const bool packed = t.shape.size() == 3;
         if (!packed && t.shape.size() != 2) throw std::runtime_error(name + ": forma inesperada");
         m.name = name; m.source = t.source; m.offset = t.offset; m.size = t.size;

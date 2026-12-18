@@ -1,4 +1,4 @@
-// GPTQ de la MLP de una capa: las matrices HQ44 de la MLP densa (o del experto compartido) y
+// GPTQ de la MLP de una capa: las matrices HQ44 y hq31_g16 de la MLP densa (o del experto compartido) y
 // de los expertos, cada una con lo que de verdad le entra.
 #pragma once
 
@@ -16,6 +16,8 @@ struct RefineTarget {
     const Checkpoint& checkpoint;
     int fd;                             // la salida, abierta para escribir
     double damp;
+    bool dynamic_grid = false;          // hq31_g16: nibbles de grupo recalculados (gptq::DynamicGrid)
+    bool act_order = false;             // columnas de mayor a menor diagonal de H
 };
 
 struct MlpRefined {
@@ -23,7 +25,7 @@ struct MlpRefined {
     uint32_t idle_experts = 0;          // expertos a los que la calibración no mandó ningún token
 };
 
-// Refina lo que esté en HQ44 en la MLP de la capa `layer`, con lo capturado al pasar la
+// Refina lo que esté en HQ44 o hq31_g16 en la MLP de la capa `layer`, con lo capturado al pasar la
 // calibración por ella:
 //
 //   mlp.gate, mlp.up   con la entrada de la MLP. En un MoE son el experto compartido.

@@ -1,7 +1,6 @@
 #include "mlp.hpp"
 
 #include <algorithm>
-#include <cmath>
 #include <cstring>
 #include <stdexcept>
 #include <string>
@@ -17,36 +16,62 @@ using refine::check;
 
 namespace {
 
-// H = XᵀX en el triángulo superior (orden de columnas) de una X [n, cols] ya en la GPU.
-void hessian(cublasHandle_t blas, const double* d_x, size_t n, int cols, double* d_h) {
-    check(cudaMemset(d_h, 0, size_t(cols) * cols * sizeof(double)), "H a cero");
-    const double one = 1.0, zero = 0.0;
-    // X fila a fila es Xᵀ en orden de columnas [cols, n]: H = (Xᵀ)(Xᵀ)ᵀ.
-    check(cublasDsyrk(blas, CUBLAS_FILL_MODE_UPPER, CUBLAS_OP_N, cols, int(n), &one, d_x, cols, &zero, d_h, cols), "syrk");
+// Las H se acumulan por lotes de filas: así la calibración no tiene que caber entera en la GPU
+// (con 100.000 tokens, la X del down del 9B serían 10 GB en FP64).
+constexpr size_t CHUNK = 4096;
+
+// out[fila, j] = silu(g[fila, j]) · u[fila, j], con el paso entre filas de cada uno. Puede
+// escribir encima de g si tienen el mismo paso.
+__global__ void silu_mul_kernel(const double* g, size_t g_stride, const double* u, size_t u_stride, double* out,
+                                size_t n, uint32_t width) {
+    const size_t i = blockIdx.x * size_t(blockDim.x) + threadIdx.x;
+    if (i >= n * width) return;
+    const size_t row = i / width, j = i % width;
+    const double v = g[row * g_stride + j];
+    out[i] = v / (1.0 + exp(-v)) * u[row * u_stride + j];
 }
 
-double silu_of(double v) { return v / (1.0 + std::exp(-v)); }
+// Las filas de la entrada de la MLP: todas, o las que el enrutador manda a un experto.
+struct Rows {
+    const std::vector<half>& x;
+    uint32_t H;
+    const std::vector<uint32_t>* pick = nullptr;
+
+    size_t count() const { return pick ? pick->size() : x.size() / H; }
+    void fill(size_t first, size_t n, std::vector<double>& out) const {
+        out.resize(n * H);
+        for (size_t row = 0; row < n; ++row) {
+            const size_t src = pick ? (*pick)[first + row] : first + row;
+            const half* in = x.data() + src * H;
+            for (uint32_t c = 0; c < H; ++c) out[row * H + c] = __half2float(in[c]);
+        }
+    }
+};
 
 // Los búferes de la GPU de una capa, del tamaño de su matriz más grande.
 struct DeviceBuffers {
-    double *x = nullptr, *act = nullptr, *h = nullptr, *w = nullptr, *wq = nullptr;
-    float *a = nullptr, *m = nullptr;
-    uint8_t* codes = nullptr;
+    double *x = nullptr, *g = nullptr, *u = nullptr, *h = nullptr, *hx = nullptr, *w = nullptr, *wq = nullptr;
+    float *a = nullptr, *m = nullptr, *block = nullptr;
+    uint8_t *codes = nullptr, *nibbles = nullptr;
 
-    DeviceBuffers(size_t tokens, uint32_t hidden, uint32_t widest_act, uint32_t max_rows, uint32_t max_cols) {
+    DeviceBuffers(uint32_t hidden, uint32_t g_width, uint32_t u_width, uint32_t max_rows, uint32_t max_cols) {
         const size_t matrix_max = size_t(max_rows) * max_cols;
-        check(cudaMalloc(&x, tokens * hidden * sizeof(double)), "X");
-        check(cudaMalloc(&act, tokens * size_t(widest_act) * sizeof(double)), "activaciones");
+        check(cudaMalloc(&x, CHUNK * hidden * sizeof(double)), "X");
+        check(cudaMalloc(&g, CHUNK * size_t(g_width) * sizeof(double)), "proyección gate");
+        check(cudaMalloc(&u, CHUNK * size_t(u_width) * sizeof(double)), "proyección up");
         check(cudaMalloc(&h, size_t(max_cols) * max_cols * sizeof(double)), "H");
+        check(cudaMalloc(&hx, size_t(hidden) * hidden * sizeof(double)), "H de la entrada");
         check(cudaMalloc(&w, matrix_max * sizeof(double)), "W");
         check(cudaMalloc(&wq, matrix_max * sizeof(double)), "Wq");
         check(cudaMalloc(&a, matrix_max * sizeof(float)), "a");
         check(cudaMalloc(&m, matrix_max * sizeof(float)), "m");
         check(cudaMalloc(&codes, matrix_max), "códigos");
+        check(cudaMalloc(&block, matrix_max / 256 * 3 * sizeof(float)), "bloques");
+        check(cudaMalloc(&nibbles, matrix_max / 16), "nibbles");
     }
     ~DeviceBuffers() {
-        cudaFree(x); cudaFree(act); cudaFree(h); cudaFree(w); cudaFree(wq);
-        cudaFree(a); cudaFree(m); cudaFree(codes);
+        cudaFree(x); cudaFree(g); cudaFree(u); cudaFree(h); cudaFree(hx); cudaFree(w); cudaFree(wq);
+        cudaFree(a); cudaFree(m); cudaFree(codes); cudaFree(block); cudaFree(nibbles);
     }
     DeviceBuffers(const DeviceBuffers&) = delete;
     DeviceBuffers& operator=(const DeviceBuffers&) = delete;
@@ -55,53 +80,95 @@ struct DeviceBuffers {
 // Lo que hace falta para refinar las matrices de una capa, una a una.
 class LayerRefiner {
 public:
-    LayerRefiner(Engine& engine, const RefineTarget& target, size_t tokens, uint32_t hidden, uint32_t widest_act,
+    LayerRefiner(Engine& engine, const RefineTarget& target, uint32_t hidden, uint32_t g_width, uint32_t u_width,
                  uint32_t max_rows, uint32_t max_cols)
         : engine_(engine), target_(target), quantizer_{int(max_rows), int(max_cols)},
-          d_(tokens, hidden, widest_act, max_rows, max_cols) {}
+          d_(hidden, g_width, u_width, max_rows, max_cols), hidden_(hidden) {}
 
-    cublasHandle_t blas() { return quantizer_.cublas(); }
-    double* d_x() { return d_.x; }
-    double* d_act() { return d_.act; }
     double* d_h() { return d_.h; }
+    double* d_hx() { return d_.hx; }
+    double* d_w() { return d_.w; }
+    double* d_wq() { return d_.wq; }
 
-    void upload_rows(const std::vector<double>& x) {
-        check(cudaMemcpy(d_.x, x.data(), x.size() * 8, cudaMemcpyHostToDevice), "subir X");
-    }
-    void upload_act(const std::vector<double>& act) {
-        check(cudaMemcpy(d_.act, act.data(), act.size() * 8, cudaMemcpyHostToDevice), "subir activaciones");
+    void upload(double* dst, const std::vector<double>& values) {
+        check(cudaMemcpy(dst, values.data(), values.size() * 8, cudaMemcpyHostToDevice), "subir pesos");
     }
 
-    // Refina una matriz [rows, cols] con la H que hay en d_h y deja en `wq` sus valores
-    // nuevos. `blocks` son sus bytes HQ44, que salen con los códigos cambiados.
-    void refine(const Matrix& m, uint32_t expert, uint8_t* blocks, std::vector<double>* wq) {
+    // dst = XᵀX en el triángulo superior, con X las filas de `rows`.
+    void hessian_of_rows(const Rows& rows, double* dst) {
+        const size_t total = rows.count();
+        zero(dst, hidden_);
+        for (size_t first = 0; first < total; first += CHUNK) {
+            const size_t n = std::min(CHUNK, total - first);
+            upload_chunk(rows, first, n);
+            accumulate(d_.x, n, hidden_, dst);
+        }
+    }
+
+    // dst = AᵀA con A = silu(X·gateᵀ)·(X·upᵀ), [filas, inner]. Con `fused`, d_gate es el gate_up
+    // de un experto ([2·inner, H], el gate en las primeras filas) y d_up no se usa.
+    void hessian_of_act(const Rows& rows, const double* d_gate, const double* d_up, uint32_t inner, bool fused,
+                        double* dst) {
+        const size_t total = rows.count();
+        zero(dst, inner);
+        for (size_t first = 0; first < total; first += CHUNK) {
+            const size_t n = std::min(CHUNK, total - first);
+            upload_chunk(rows, first, n);
+            double* act;
+            if (fused) {
+                project(d_gate, n, 2 * inner, d_.g);
+                silu_mul(d_.g, 2 * inner, d_.g + inner, 2 * inner, d_.u, n, inner);
+                act = d_.u;
+            } else {
+                project(d_gate, n, inner, d_.g);
+                project(d_up, n, inner, d_.u);
+                silu_mul(d_.g, inner, d_.u, inner, d_.g, n, inner);
+                act = d_.g;
+            }
+            accumulate(act, n, inner, dst);
+        }
+    }
+
+    // Refina una matriz [rows, cols] con la H que hay en d_h (o una copia de `h_from`) y deja en
+    // `wq` sus valores nuevos. `blocks` son sus bytes (HQ44 o hq31_g16), que salen con los
+    // códigos cambiados.
+    void refine(const Matrix& m, uint32_t expert, uint8_t* blocks, std::vector<double>* wq,
+                const double* h_from = nullptr) {
         const size_t count = size_t(m.rows) * m.cols;
+        if (h_from)
+            check(cudaMemcpy(d_.h, h_from, size_t(m.cols) * m.cols * 8, cudaMemcpyDeviceToDevice), "copiar H");
         std::vector<float> a(count), mins(count);
-        gptq::hq44_grid(blocks, int(m.rows), int(m.cols), a.data(), mins.data());
+        if (m.hq3) gptq::hq31g16_grid(blocks, int(m.rows), int(m.cols), a.data(), mins.data());
+        else gptq::hq44_grid(blocks, int(m.rows), int(m.cols), a.data(), mins.data());
         const std::vector<double> w = target_.checkpoint.read(m.source, uint64_t(expert) * count, count);
         check(cudaMemcpy(d_.w, w.data(), count * 8, cudaMemcpyHostToDevice), "subir W");
         check(cudaMemcpy(d_.a, a.data(), count * 4, cudaMemcpyHostToDevice), "subir a");
         check(cudaMemcpy(d_.m, mins.data(), count * 4, cudaMemcpyHostToDevice), "subir m");
-        quantizer_.run_device(d_.w, d_.h, d_.a, d_.m, int(m.rows), int(m.cols), target_.damp, d_.codes);
+        const bool dynamic = m.hq3 && target_.dynamic_grid;
+        gptq::DynamicGrid grid{d_.block, d_.nibbles};
+        if (dynamic) {
+            std::vector<float> params(count / 256 * 3);
+            gptq::hq31g16_block_params(blocks, int(m.rows), int(m.cols), params.data());
+            check(cudaMemcpy(d_.block, params.data(), params.size() * 4, cudaMemcpyHostToDevice), "subir bloques");
+        }
+        quantizer_.run_device(d_.w, d_.h, d_.a, d_.m, int(m.rows), int(m.cols), target_.damp, d_.codes, m.levels(),
+                              dynamic ? &grid : nullptr, target_.act_order);
         std::vector<uint8_t> codes(count);
         check(cudaMemcpy(codes.data(), d_.codes, count, cudaMemcpyDeviceToHost), "bajar códigos");
-        gptq::hq44_set_codes(blocks, codes.data(), int(m.rows), int(m.cols), int(m.cols));
+        if (dynamic) {
+            std::vector<uint8_t> nibbles(count / 16);
+            check(cudaMemcpy(nibbles.data(), d_.nibbles, nibbles.size(), cudaMemcpyDeviceToHost), "bajar nibbles");
+            gptq::hq31g16_set_nibbles(blocks, nibbles.data(), int(m.rows), int(m.cols));
+            check(cudaMemcpy(a.data(), d_.a, count * 4, cudaMemcpyDeviceToHost), "bajar a");
+            check(cudaMemcpy(mins.data(), d_.m, count * 4, cudaMemcpyDeviceToHost), "bajar m");
+        }
+        if (m.hq3) gptq::hq31g16_set_codes(blocks, codes.data(), int(m.rows), int(m.cols), int(m.cols));
+        else gptq::hq44_set_codes(blocks, codes.data(), int(m.rows), int(m.cols), int(m.cols));
         if (wq) {
             wq->resize(count);
             for (size_t i = 0; i < count; ++i) (*wq)[i] = double(a[i] * float(codes[i]) - mins[i]);
         }
         ++refined_;
-    }
-
-    // G[n, rows] = X · Wqᵀ, de la X [n, cols] que hay en d_x.
-    std::vector<double> project(const std::vector<double>& wq, size_t n, uint32_t rows, uint32_t cols) {
-        check(cudaMemcpy(d_.wq, wq.data(), wq.size() * 8, cudaMemcpyHostToDevice), "subir Wq");
-        const double one = 1.0, zero = 0.0;
-        check(cublasDgemm(blas(), CUBLAS_OP_T, CUBLAS_OP_N, int(rows), int(n), int(cols), &one,
-                          d_.wq, int(cols), d_.x, int(cols), &zero, d_.act, int(rows)), "proyectar");
-        std::vector<double> g(n * rows);
-        check(cudaMemcpy(g.data(), d_.act, g.size() * 8, cudaMemcpyDeviceToHost), "bajar proyección");
-        return g;
     }
 
     // Los bytes de un tensor del fichero (comprobando que el motor tiene los mismos), y de
@@ -123,24 +190,53 @@ public:
     uint32_t refined() const { return refined_; }
 
 private:
+    cublasHandle_t blas() { return quantizer_.cublas(); }
+
+    void zero(double* dst, uint32_t cols) {
+        check(cudaMemset(dst, 0, size_t(cols) * cols * sizeof(double)), "H a cero");
+    }
+    void upload_chunk(const Rows& rows, size_t first, size_t n) {
+        rows.fill(first, n, chunk_);
+        check(cudaMemcpy(d_.x, chunk_.data(), chunk_.size() * 8, cudaMemcpyHostToDevice), "subir X");
+    }
+    // dst += AᵀA, con A [n, cols] fila a fila (Aᵀ en orden de columnas).
+    void accumulate(const double* d_a, size_t n, uint32_t cols, double* dst) {
+        const double one = 1.0;
+        check(cublasDsyrk(blas(), CUBLAS_FILL_MODE_UPPER, CUBLAS_OP_N, int(cols), int(n), &one, d_a, int(cols), &one,
+                          dst, int(cols)), "syrk");
+    }
+    // out[n, rows] = X · Wᵀ, con W [rows, H] y la X del lote en d_x.
+    void project(const double* d_weights, size_t n, uint32_t rows, double* out) {
+        const double one = 1.0, zero = 0.0;
+        check(cublasDgemm(blas(), CUBLAS_OP_T, CUBLAS_OP_N, int(rows), int(n), int(hidden_), &one,
+                          d_weights, int(hidden_), d_.x, int(hidden_), &zero, out, int(rows)), "proyectar");
+    }
+    void silu_mul(const double* g, size_t g_stride, const double* u, size_t u_stride, double* out, size_t n,
+                  uint32_t width) {
+        const size_t total = n * width;
+        silu_mul_kernel<<<unsigned((total + 255) / 256), 256, 0, quantizer_.stream()>>>(g, g_stride, u, u_stride, out, n, width);
+        check(cudaGetLastError(), "silu_mul");
+    }
+
     Engine& engine_;
     const RefineTarget& target_;
     gptq::Quantizer quantizer_;
     DeviceBuffers d_;
+    uint32_t hidden_;
+    std::vector<double> chunk_;
     uint32_t refined_ = 0;
 };
 
 // La MLP densa (el experto compartido, en un MoE).
-void refine_dense(LayerRefiner& r, const RefineTarget& target, uint32_t layer, uint32_t H, const std::vector<double>& x,
+void refine_dense(LayerRefiner& r, const RefineTarget& target, uint32_t layer, const Rows& rows,
                   const Matrix& gate, const Matrix& up, const Matrix& down) {
-    const size_t T = x.size() / H;
+    const uint32_t H = rows.H;
     std::vector<double> gate_q, up_q;
-    r.upload_rows(x);
+    if (gate.rows || up.rows) r.hessian_of_rows(rows, r.d_hx());
     for (const Matrix* m : {&gate, &up}) {
         if (!m->rows) continue;
         std::vector<uint8_t> bytes = r.load_bytes(*m);
-        hessian(r.blas(), r.d_x(), T, int(H), r.d_h());
-        r.refine(*m, 0, bytes.data(), m == &gate ? &gate_q : &up_q);
+        r.refine(*m, 0, bytes.data(), m == &gate ? &gate_q : &up_q, r.d_hx());
         r.store_bytes(*m, bytes);
     }
     if (!down.rows) return;
@@ -154,22 +250,19 @@ void refine_dense(LayerRefiner& r, const RefineTarget& target, uint32_t layer, u
                 return target.checkpoint.read(t.source, 0, size_t(inner) * H);
         throw std::runtime_error(std::string("falta mlp.") + part);
     };
-    const std::vector<double> g = r.project(values(gate, gate_q, "gate"), T, inner, H);
-    const std::vector<double> u = r.project(values(up, up_q, "up"), T, inner, H);
-    std::vector<double> act(T * inner);
-    for (size_t i = 0; i < act.size(); ++i) act[i] = silu_of(g[i]) * u[i];
-    r.upload_act(act);
+    r.upload(r.d_wq(), values(gate, gate_q, "gate"));
+    r.upload(r.d_w(), values(up, up_q, "up"));
+    r.hessian_of_act(rows, r.d_wq(), r.d_w(), inner, false, r.d_h());
     std::vector<uint8_t> bytes = r.load_bytes(down);
-    hessian(r.blas(), r.d_act(), T, int(inner), r.d_h());
     r.refine(down, 0, bytes.data(), nullptr);
     r.store_bytes(down, bytes);
 }
 
 // Los expertos, cada uno con sus tokens. Devuelve cuántos no recibieron ninguno.
-uint32_t refine_experts(LayerRefiner& r, const ArchDescriptor& arch, uint32_t H, const std::vector<double>& x,
+uint32_t refine_experts(LayerRefiner& r, const ArchDescriptor& arch, const Rows& all,
                         const std::vector<int32_t>& routes, const Matrix& gate_up, const Matrix& down) {
     const uint32_t E = arch.moe_experts, K = arch.moe_top_k, EI = gate_up.rows / 2;
-    const size_t T = x.size() / H;
+    const size_t T = all.count();
     std::vector<std::vector<uint32_t>> rows_of(E);
     for (size_t t = 0; t < T; ++t)
         for (uint32_t k = 0; k < K; ++k) {
@@ -181,22 +274,14 @@ uint32_t refine_experts(LayerRefiner& r, const ArchDescriptor& arch, uint32_t H,
     std::vector<uint8_t> down_bytes = down.rows ? r.load_bytes(down) : std::vector<uint8_t>();
     uint32_t idle = 0;
     for (uint32_t e = 0; e < E; ++e) {
-        const size_t n = rows_of[e].size();
-        if (n == 0) { ++idle; continue; }
-        std::vector<double> xe(n * H);
-        for (size_t row = 0; row < n; ++row)
-            std::copy_n(x.begin() + long(size_t(rows_of[e][row]) * H), H, xe.begin() + long(row * H));
-        r.upload_rows(xe);
-        hessian(r.blas(), r.d_x(), n, int(H), r.d_h());
+        if (rows_of[e].empty()) { ++idle; continue; }
+        const Rows rows{all.x, all.H, &rows_of[e]};
+        r.hessian_of_rows(rows, r.d_h());
         std::vector<double> wq;
         r.refine(gate_up, e, gate_up_bytes.data() + e * gate_up.stride(), down.rows ? &wq : nullptr);
         if (!down.rows) continue;
-        const std::vector<double> g = r.project(wq, n, 2 * EI, H);
-        std::vector<double> act(n * EI);
-        for (size_t row = 0; row < n; ++row)
-            for (uint32_t j = 0; j < EI; ++j) act[row * EI + j] = silu_of(g[row * 2 * EI + j]) * g[row * 2 * EI + EI + j];
-        r.upload_act(act);
-        hessian(r.blas(), r.d_act(), n, int(EI), r.d_h());
+        r.upload(r.d_wq(), wq);
+        r.hessian_of_act(rows, r.d_wq(), nullptr, EI, true, r.d_h());
         r.refine(down, e, down_bytes.data() + e * down.stride(), nullptr);
     }
     r.store_bytes(gate_up, gate_up_bytes);
@@ -217,16 +302,14 @@ MlpRefined refine_mlp(Engine& engine, const RefineTarget& target, const ArchDesc
     for (const Matrix* m : {&gate, &up, &down, &expert_gate_up, &expert_down}) {
         max_rows = std::max(max_rows, m->rows); max_cols = std::max(max_cols, m->cols);
     }
-    const uint32_t I = std::max(gate.rows, up.rows), EI = expert_gate_up.rows / 2;
-    const size_t T = captured.mlp_input.size() / H;
-    LayerRefiner refiner(engine, target, T, H, std::max({H, I, 2 * EI}), max_rows, max_cols);
+    const uint32_t I = std::max({gate.rows, up.rows, down.cols}), EI = expert_gate_up.rows / 2;
+    LayerRefiner refiner(engine, target, H, std::max({1u, I, 2 * EI}), std::max({1u, I, EI}), max_rows, max_cols);
 
-    std::vector<double> x(T * H);
-    for (size_t i = 0; i < x.size(); ++i) x[i] = __half2float(captured.mlp_input[i]);
+    const Rows rows{captured.mlp_input, H};
     MlpRefined result;
-    if (gate.rows || up.rows || down.rows) refine_dense(refiner, target, layer, H, x, gate, up, down);
+    if (gate.rows || up.rows || down.rows) refine_dense(refiner, target, layer, rows, gate, up, down);
     if (expert_gate_up.rows)
-        result.idle_experts = refine_experts(refiner, arch, H, x, captured.routes, expert_gate_up, expert_down);
+        result.idle_experts = refine_experts(refiner, arch, rows, captured.routes, expert_gate_up, expert_down);
     result.matrices = refiner.refined();
     if (refine::fd_sync(target.fd) != 0) throw std::runtime_error("fsync falló");
     return result;
