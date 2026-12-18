@@ -9,6 +9,8 @@
 
 #include "hqs_common.cuh"
 #include "hqs_compact_common.cuh"
+#include "hq31_g16_gemv.cuh"
+#include "hqs_tune.hpp"
 #include "cublas_context.hpp"
 #include "kernels_matmul.hpp"
 #include "per_device.hpp"
@@ -164,6 +166,22 @@ __global__ void gemv_hq31_kernel(const half* __restrict__ input, const uint8_t* 
     }
 }
 
+// The 8 weights of `lane` of a superblock in FP16, packed for one 16-byte store. Shared by the
+// dequantization and the embedding, so both give the GEMV's values bit for bit.
+template<int GROUP>
+__device__ __forceinline__ uint4 hq31_eight(const uint8_t* block, int lane) {
+    float scoeff, min_f;
+    const uint32_t packed = hq31_lane<GROUP>(block, lane, scoeff, min_f);
+    uint32_t out[4];
+    #pragma unroll
+    for (int i = 0; i < 4; ++i) {
+        const half lo = __float2half(fmaf(float((packed >> (i * 6)) & 7u), scoeff, min_f));
+        const half hi = __float2half(fmaf(float((packed >> (i * 6 + 3)) & 7u), scoeff, min_f));
+        out[i] = uint32_t(__half_as_ushort(lo)) | (uint32_t(__half_as_ushort(hi)) << 16);
+    }
+    return make_uint4(out[0], out[1], out[2], out[3]);
+}
+
 // One thread per 8 weights; K is a multiple of 256.
 template<int GROUP>
 __global__ void dequant_hq31_kernel(const uint8_t* __restrict__ weights, half* __restrict__ output,
@@ -173,16 +191,23 @@ __global__ void dequant_hq31_kernel(const uint8_t* __restrict__ weights, half* _
     const int first = (blockIdx.y * blockDim.x + threadIdx.x) * 8;
     if (row >= N || first >= K) return;
     const uint8_t* block = weights + (size_t(row) * (K / 256) + first / 256) * L::BLOCK;
-    float scoeff, min_f;
-    const uint32_t packed = hq31_lane<GROUP>(block, (first % 256) / 8, scoeff, min_f);
-    uint32_t out[4];
-    #pragma unroll
-    for (int i = 0; i < 4; ++i) {
-        const half lo = __float2half(fmaf(float((packed >> (i * 6)) & 7u), scoeff, min_f));
-        const half hi = __float2half(fmaf(float((packed >> (i * 6 + 3)) & 7u), scoeff, min_f));
-        out[i] = uint32_t(__half_as_ushort(lo)) | (uint32_t(__half_as_ushort(hi)) << 16);
-    }
-    *reinterpret_cast<uint4*>(output + size_t(row) * K + first) = make_uint4(out[0], out[1], out[2], out[3]);
+    *reinterpret_cast<uint4*>(output + size_t(row) * K + first) = hq31_eight<GROUP>(block, (first % 256) / 8);
+}
+
+// Embedding: one thread per 8 weights of a token's row, as dequant_hq31_kernel. Ids out of range
+// give a zero row, like the other formats.
+template<int GROUP>
+__global__ void embedding_hq31_kernel(const int32_t* __restrict__ indices, const uint8_t* __restrict__ table,
+                                      half* __restrict__ output, int vocab, int dim) {
+    using L = Hq31Layout<GROUP>;
+    const int token = blockIdx.x;
+    const int first = (blockIdx.y * blockDim.x + threadIdx.x) * 8;
+    if (first >= dim) return;
+    const int row = indices[token];
+    uint4* dst = reinterpret_cast<uint4*>(output + size_t(token) * dim + first);
+    if (row < 0 || row >= vocab) { *dst = make_uint4(0, 0, 0, 0); return; }
+    const uint8_t* block = table + (size_t(row) * (dim / 256) + first / 256) * L::BLOCK;
+    *dst = hq31_eight<GROUP>(block, (first % 256) / 8);
 }
 
 // MoE experts in hq31_g16: one GEMV per chosen expert, with the address worked out here so that
@@ -261,31 +286,17 @@ void launch_gemv(const half* input, const uint8_t* weights, half* output, int K,
 
 using Launcher = void(*)(const half*, const uint8_t*, half*, int, int, cudaStream_t);
 
-float benchmark(Launcher launcher, const half* input, const uint8_t* weights, half* output,
-                int K, int N, cudaStream_t stream) {
-    for (int i = 0; i < 3; i++) launcher(input, weights, output, K, N, stream);
-    cudaStreamSynchronize(stream);
-    cudaEvent_t start, stop;
-    cudaEventCreate(&start);
-    cudaEventCreate(&stop);
-    cudaEventRecord(start, stream);
-    for (int i = 0; i < 10; i++) launcher(input, weights, output, K, N, stream);
-    cudaEventRecord(stop, stream);
-    cudaEventSynchronize(stop);
-    float ms = 0.0f;
-    cudaEventElapsedTime(&ms, start, stop);
-    cudaEventDestroy(start);
-    cudaEventDestroy(stop);
-    return ms / 10.0f;
-}
-
 // Las geometrías entre las que se elige: warps por fila y filas por bloque. Todas dan el
-// mismo resultado bit a bit (test_hq31_orden); solo cambia cuánto tardan.
+// mismo resultado bit a bit (test_hq31_orden); solo cambia cuánto tardan. hq31_g16 usa el GEMV
+// de hq31_g16_gemv.cuh: 1x8 y 2x4 ganan en gate/up y qkv, 4x2 con 2 vueltas en vuelo en down
+// y 2x4 en el resto (tools/bench/bench_gemv_hq31.cu).
 template<int GROUP>
 Launcher gemv_geometry(int which) {
     static const Launcher variants[kernels::HQ31_GEMV_GEOMETRIES] = {
         launch_gemv<GROUP, 4, 4>, launch_gemv<GROUP, 2, 8>, launch_gemv<GROUP, 4, 1>};
-    return variants[which];
+    static const Launcher g16[kernels::HQ31_GEMV_GEOMETRIES] = {
+        hq31_g16::launch_gemv<1, 8, 1>, hq31_g16::launch_gemv<2, 4, 1>, hq31_g16::launch_gemv<4, 2, 2>};
+    return GROUP == 16 ? g16[which] : variants[which];
 }
 
 // Picks the fastest of three geometries for each device and shape, the first time it is seen.
@@ -298,9 +309,9 @@ void gemv_tuned(const half* input, const uint8_t* weights, half* output, int K, 
     auto it = cache.find(key);
     if (it == cache.end()) {
         int best = 0;
-        float best_ms = benchmark(variants[0], input, weights, output, K, N, stream);
+        float best_ms = benchmark_cold_l2(variants[0], input, weights, output, K, N, stream);
         for (int i = 1; i < 3; ++i) {
-            const float ms = benchmark(variants[i], input, weights, output, K, N, stream);
+            const float ms = benchmark_cold_l2(variants[i], input, weights, output, K, N, stream);
             if (ms < best_ms) { best = i; best_ms = ms; }
         }
         it = cache.emplace(key, best).first;
@@ -343,7 +354,14 @@ void matmul(const half* input, const uint8_t* weights, half* output, int M, int 
         return;
     }
     if (GROUP != 8 && K % 256) throw std::runtime_error("hq31_g16 requires K divisible by 256");
-    if (K > HQ31_MAX_K_SHARED) throw std::runtime_error("HQ3.1 GEMV K exceeds shared-memory limit");
+    if (GROUP == 16 && !hq31_g16::input_ok(input)) {
+        // El GEMV nuevo lee la entrada de 16 en 16 bytes; con otra alineación, el de antes.
+        if (K > HQ31_MAX_K_SHARED) throw std::runtime_error("HQ3.1 GEMV K exceeds shared-memory limit");
+        for (int m = 0; m < M; m++)
+            launch_gemv<GROUP, 2, 8>(input + (size_t)m * K, weights, output + (size_t)m * N, K, N, stream);
+        return;
+    }
+    if (GROUP == 8 && K > HQ31_MAX_K_SHARED) throw std::runtime_error("HQ3.1 GEMV K exceeds shared-memory limit");
     for (int m = 0; m < M; m++)
         gemv_tuned<GROUP>(input + (size_t)m * K, weights, output + (size_t)m * N, K, N, stream);
 }
@@ -372,6 +390,15 @@ void launch_dequant_hq31(const uint8_t* weights, half* output, int K, int N, cud
 
 void launch_dequant_hq31_g16(const uint8_t* weights, half* output, int K, int N, cudaStream_t stream) {
     dequant<16>(weights, output, K, N, stream);
+}
+
+void launch_embedding_hq31_g16(const int32_t* indices, const uint8_t* table, half* output,
+                               int batch_size, int seq_len, int vocab_size, int dim, cudaStream_t stream) {
+    if (dim % hqs::SUPER_BLOCK_SIZE) throw std::invalid_argument("hq31_g16 embedding: dim múltiplo de 256");
+    const int tokens = batch_size * seq_len;
+    if (tokens <= 0) return;
+    dim3 grid(tokens, (dim / 8 + 255) / 256);
+    embedding_hq31_kernel<16><<<grid, 256, 0, stream>>>(indices, table, output, vocab_size, dim);
 }
 
 void launch_gemv_hq31_g16_indexed(const half* input, const int32_t* indices, const uint8_t* weights, half* output,

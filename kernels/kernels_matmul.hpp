@@ -36,6 +36,8 @@ void launch_gemv_hq31_geometry(int geometry, bool g16, const half* input, const 
 // Both HQ3.1 layouts expanded to an FP16 [N, K] matrix; K must be a multiple of 256.
 void launch_dequant_hq31(const uint8_t* weights, half* output, int K, int N, cudaStream_t stream = nullptr);
 void launch_dequant_hq31_g16(const uint8_t* weights, half* output, int K, int N, cudaStream_t stream = nullptr);
+void launch_embedding_hq31_g16(const int32_t* indices, const uint8_t* table, half* output,
+                               int batch_size, int seq_len, int vocab_size, int dim, cudaStream_t stream = nullptr);
 // Expertos MoE en hq31_g16, uno por hueco de `indices` (como launch_gemv_hq52_indexed).
 void launch_gemv_hq31_g16_indexed(const half* input, const int32_t* indices, const uint8_t* weights, half* output,
                                   size_t expert_stride, int input_stride, int slots, int K, int N,

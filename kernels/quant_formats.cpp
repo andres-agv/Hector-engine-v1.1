@@ -36,7 +36,8 @@ std::vector<QuantFormat> build_table() {
     { F f; f.id = dtype::HQ31(); f.matmul = HQ_MATMUL(launch_matmul_hq31);
       f.dequant = HQ_DEQUANT(launch_dequant_hq31); t.push_back(f); }
     { F f; f.id = dtype::HQ31G16(); f.matmul = HQ_MATMUL(launch_matmul_hq31_g16);
-      f.dequant = HQ_DEQUANT(launch_dequant_hq31_g16); f.moe = MoeWeights::HQ31G16; t.push_back(f); }
+      f.embedding = HQ_EMBED(launch_embedding_hq31_g16); f.dequant = HQ_DEQUANT(launch_dequant_hq31_g16);
+      f.moe = MoeWeights::HQ31G16; t.push_back(f); }
     { F f; f.id = dtype::HQ41(); f.matmul = HQ_MATMUL(launch_matmul_hq41); t.push_back(f); }
     { F f; f.id = dtype::HQ51(); f.matmul = HQ_MATMUL(launch_matmul_hq51);
       f.embedding = HQ_EMBED(launch_embedding_hq51); t.push_back(f); }

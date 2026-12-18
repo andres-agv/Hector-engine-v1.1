@@ -106,6 +106,25 @@ void check_format(int group) {
         require(__half_as_ushort(got[i]) == __half_as_ushort(expected[i]),
                 std::string(name) + ": dequantization differs from the CPU decoder at " + std::to_string(i));
 
+    if (group == 16) {
+        // Embedding: the rows of four ids (one out of range, which gives zeros) are the CPU rows.
+        const std::vector<int32_t> ids = {7, 0, N - 1, N + 3};
+        int32_t* d_ids = device_copy(ids);
+        half* d_rows = nullptr;
+        cuda_require(cudaMalloc(&d_rows, ids.size() * K * sizeof(half)), "allocation");
+        kernels::launch_embedding_hq31_g16(d_ids, d_weights, d_rows, 1, int(ids.size()), N, K, nullptr);
+        std::vector<half> rows(ids.size() * K);
+        cuda_require(cudaMemcpy(rows.data(), d_rows, rows.size() * sizeof(half), cudaMemcpyDeviceToHost), "embedding");
+        for (size_t t = 0; t < ids.size(); ++t)
+            for (int k = 0; k < K; ++k) {
+                const uint16_t want = ids[t] < N ? __half_as_ushort(expected[size_t(ids[t]) * K + k]) : 0;
+                require(__half_as_ushort(rows[t * K + k]) == want,
+                        std::string(name) + ": embedding differs from the CPU decoder, id " + std::to_string(ids[t]));
+            }
+        cudaFree(d_ids);
+        cudaFree(d_rows);
+    }
+
     std::uniform_real_distribution<float> value(-1.0f, 1.0f);
     for (int M : {1, 3, 32}) {
         std::vector<half> input(size_t(M) * K);
@@ -217,6 +236,6 @@ int main() {
         std::cerr << "FAIL: " << e.what() << std::endl;
         return 1;
     }
-    std::cout << "PASS: hq31 and hq31_g16 dequantization, GEMV, cuBLAS path and MoE experts" << std::endl;
+    std::cout << "PASS: hq31 and hq31_g16 dequantization, GEMV, cuBLAS path, embedding and MoE experts" << std::endl;
     return 0;
 }
