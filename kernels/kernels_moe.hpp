@@ -92,6 +92,10 @@ struct MoeExpertCache {
     bool settled = false;                // todos los `indices` están en VRAM: ni enganches ni registro
 };
 constexpr int32_t MOE_CACHE_MISS = 1 << 30;
+// En la tanda, un experto con menos filas (tokens) que esto va por GEMV; con estas o más se descuantiza a FP16 y el
+// GEMM acumula en FP32 (frente al decode el error baja de 0,21 % a 0,16 % en la 4070 Ti y de 0,16 % a 0,09 % en la
+// 2080 Ti respecto a Hgemm). El prefill en la CPU (moe_prefill_host.cu) usa el mismo límite.
+constexpr int MOE_GEMM_MIN_ROWS = 9;
 // Modo mapeo (expert_cache.hpp): los expertos que no están en VRAM no se pueden leer de la
 // RAM en cualquier momento, así que, antes de calcular una capa, quien lleva la caché los
 // copia a un anillo anclado y apunta el mapa a él. Se registra un enganche por mapa de capa;

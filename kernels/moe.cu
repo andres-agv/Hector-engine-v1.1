@@ -524,10 +524,7 @@ void launch_moe_experts_decode(const half* input, const int32_t* indices, const 
 
 namespace {
 
-// Con pocas filas salen GEMV. Con muchas se descuantiza a FP16 y el GEMM acumula en
-// FP32: frente al decode el error baja de 0,21 % a 0,16 % en la 4070 Ti y de 0,16 %
-// a 0,09 % en la 2080 Ti respecto a Hgemm.
-constexpr int MOE_GEMM_MIN_ROWS = 9;
+// Cuándo un experto pasa de GEMV a GEMM: MOE_GEMM_MIN_ROWS, en kernels_moe.hpp.
 
 void expert_matmul(const half* input, const void* weights, MoeWeights format, size_t expert, size_t stride,
                    half* dequant, half* output, int M, int K, int N, cudaStream_t stream, float factor = 1.0f) {

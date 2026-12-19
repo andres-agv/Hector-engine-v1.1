@@ -349,7 +349,7 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
     retrasada a propósito (sin la espera al evento falla); `RuntimeReservaTest` exige con el Gemma 26B el mismo
     texto intercambiando antes y después.
 - **Prefill corto con los expertos de RAM en la CPU** (2026-12-19, rama `prefill-corto`, sin fusionar, **apagado por
-  defecto**; `HELIOS_PREFILL_CPU=1` lo enciende y `HELIOS_PREFILL_CPU_MAX`, 256, es el prefill más largo que lo usa):
+  defecto**; `HELIOS_PREFILL_CPU=1` lo enciende):
   - en un prompt corto casi todos los expertos de cada capa salen elegidos y la GPU leía los que no están en VRAM
     por PCIe dentro del GEMV: ~0,6 de los ~1,1 s que tardaba un mensaje de 40 tokens con el Qwen4 en la 2080 Ti;
   - ahora `run_moe_experts_reference` deja esos expertos a la CPU (`kernels/moe_prefill_host.*`), lanza los demás en la
@@ -358,8 +358,12 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
   - el formato va por capa: el Gemma 26B «d52» mezcla `down` en HQ52 y en HQ44, y tomar el de la primera capa para todas
     daba NaN y lecturas fuera de sitio. Si el tamaño de los expertos no cuadra con su formato, se para con un error;
   - medido en la 2080 Ti (8 preguntas, 38-52 tokens): Qwen4 35B de 1,10 a 0,61 s; Gemma 26B de 0,42 a 0,27 s en
-    copia completa y en reserva; el decode no cambia. Por longitud, con el Qwen4: gana hasta unos 250 tokens
-    (65-92: 1,6 → 0,9 s; 155-192: 1,8 → 1,3 s) y pierde desde ~300 (650: 2,2 → 4,1 s), de ahí el tope de 256;
+    copia completa y en reserva; el decode no cambia;
+  - hasta dónde: cada capa usa la CPU mientras a cada experto le toquen de media menos de `MOE_GEMM_MIN_ROWS` (9)
+    tokens, L·K/E. Es el límite en que la GPU pasa del GEMV por token a descomprimir y GEMM, y desde ahí cada token
+    más le cuesta muy poco. Medido por longitud en la 2080 Ti: la CPU deja de ganar a ~305 tokens con el Qwen4 (256
+    expertos, ~9,5 por experto) y a ~140 con el Gemma 26B (128, ~8,8); un tope fijo de 256 hacía perder al Gemma entre
+    140 y 256 (a ~290 tokens, 1,38 frente a 0,77 s). `HELIOS_PREFILL_CPU_MAX=N` fija en su lugar un tope en tokens;
   - los expertos de la CPU redondean distinto (3-5e-4 por capa frente a la GPU): el texto a temperatura 0 puede
     cambiar (con el Qwen4, 2 de 8 respuestas en una tirada, ninguna en otra). Por eso va apagado hasta decidirlo;
   - pruebas: `MoeCpuTest` compara `run_batch` con el `Runner` de un token (iguales bit a bit). El sintético del

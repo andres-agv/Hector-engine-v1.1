@@ -47,7 +47,10 @@ bool moe_prefill_host_plan(MoePrefillHostRun& run, const MoeExpertCache& cache, 
                            const std::vector<float>& weights, const half* input, int L, int E, int H,
                            MoeWeights gate_up, MoeWeights down) {
     run.host = moe_prefill_host(cache.slot_map);
-    if (!run.host || L > run.host->max_tokens() || slot_of.size() != size_t(E) || !run.host->accepts(gate_up, down)) return false;
+    if (!run.host || slot_of.size() != size_t(E) || L <= 0 || !run.host->accepts(gate_up, down)) return false;
+    const int max_tokens = run.host->max_tokens();
+    const size_t picks = tokens.size();   // L · K
+    if (max_tokens > 0 ? L > max_tokens : picks >= size_t(MOE_GEMM_MIN_ROWS) * size_t(E)) return false;
     run.gate_up = gate_up;
     run.down = down;
     run.slot_map = cache.slot_map;

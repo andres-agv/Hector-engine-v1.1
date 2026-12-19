@@ -1,8 +1,9 @@
 // src/expert_cache_prefill.cpp
 // Prefill corto con los expertos que no están en VRAM calculados en la CPU (kernels/moe_prefill_host.hpp).
 //
-// Apagado por defecto: HELIOS_PREFILL_CPU=1 lo enciende y HELIOS_PREFILL_CPU_MAX (256) es el prefill más
-// largo que se hace así. Lee los expertos de donde estén en la RAM: la reserva, la copia completa o el
+// Apagado por defecto: HELIOS_PREFILL_CPU=1 lo enciende. Hasta qué longitud lo decide cada capa (mientras a cada
+// experto le toquen de media menos de MOE_GEMM_MIN_ROWS tokens; ver moe_prefill_host.hpp); HELIOS_PREFILL_CPU_MAX
+// fija en su lugar un tope en tokens. Lee los expertos de donde estén en la RAM: la reserva, la copia completa o el
 // anillo del mapeo. Solo formatos que la CPU sabe calcular sin factores (hq44 y hq52), mirados en cada capa:
 // el Gemma 26B «d52» lleva el `down` en HQ52 en unas capas y en HQ44 en otras, y tomar el de la primera capa
 // para todas leía mal los bloques (NaN y lecturas fuera de sitio, 2026-12-19). Los expertos de la
@@ -96,10 +97,12 @@ void ExpertCache::start_prefill_cpu() {
     if (!on || *on != '1' || layers_.empty() || !moe_cpu::supported()) return;
     const char* max = std::getenv("HELIOS_PREFILL_CPU_MAX");
     const char* threads = std::getenv("HELIOS_EXPERTOS_CPU_HILOS");
-    const int max_tokens = max && *max ? std::atoi(max) : 256;
+    const int max_tokens = max && *max ? std::atoi(max) : 0;
     prefill_ = std::make_unique<ExpertPrefillCpu>(*this, max_tokens, threads && *threads ? std::atoi(threads) : 0);
     for (size_t i = 0; i < layers_.size(); ++i) kernels::set_moe_prefill_host(maps_ + i * E_, prefill_.get());
-    std::cerr << "[prefill en CPU] encendido hasta " << max_tokens << " tokens" << std::endl;
+    if (max_tokens > 0) std::cerr << "[prefill en CPU] encendido hasta " << max_tokens << " tokens" << std::endl;
+    else std::cerr << "[prefill en CPU] encendido mientras cada experto tenga de media menos de " << kernels::MOE_GEMM_MIN_ROWS
+                   << " tokens" << std::endl;
 }
 
 void ExpertCache::stop_prefill_cpu() {
