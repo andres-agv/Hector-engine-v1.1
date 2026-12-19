@@ -78,7 +78,9 @@ uint64_t bytes_for(const std::string& dtype, uint64_t elements) {
     if (dtype == "int8") return elements;
     if (dtype == "hq31") return block(136);
     if (dtype == "hq31_g16") return block(120);
-    if (dtype == "hq43_g32") return block(136);   // 4 bits simétricos por grupos de 32 (hqs_v3)
+    // 4 y 3 bits simétricos por grupos de 32 (hqs_v3).
+    if (dtype == "hq43_g32") return block(136);
+    if (dtype == "hq33_g32") return block(104);
     if (dtype == "hq44") return block(152);
     if (dtype == "hq52") return block(184);
     if (dtype == "hq62") return block(264);

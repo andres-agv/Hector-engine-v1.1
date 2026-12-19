@@ -1,9 +1,10 @@
-// Refina con GPTQ las matrices HQ44 y hq31_g16 de la MLP de un HNF de la familia Qwen3.5, o del Qwen4 MoE
+// Refina con GPTQ las matrices HQ44 y hq31_g16 de la MLP (y con --attn 1 de la atención) de un HNF de la familia Qwen3.5, o del Qwen4 MoE
 // (hyper-connections y PLE: entre capas pasan las corrientes `hc` y la capa de la PLE recibe los
 // ids del documento).
 //
 // uso: qwen35_refine entrada.hnf salida.hnf --model checkpoint/ --calibration textos/
 //                    [--tokens 8192] [--damp 1] [--layers N] [--grid dinamica] [--actorder 1]
+//                    [--attn 1] [--desde N]
 //      qwen35_refine entrada.hnf --tokenize fichero.txt
 //      qwen35_refine entrada.hnf --usage textos/ [--tokens 8192]
 //
@@ -18,7 +19,9 @@
 // Capa a capa, en la GPU 0 y con una sola capa cargada cada vez: pasa por ella los textos
 // de calibración (los estados de entrada salen de la capa anterior ya refinada), toma la
 // entrada de la MLP y refina lo que esté en HQ44 o hq31_g16 (qwen35_refine/mlp.hpp dice con qué entra
-// cada matriz). Lo que vaya en otro formato se deja como está, y la atención y la capa lineal no se tocan. Si
+// cada matriz). Lo que vaya en otro formato se deja como está. Con --attn 1 se refinan antes, con la
+// misma pasada, las proyecciones de la atención y de la capa lineal (qwen35_refine/atencion.hpp), y la
+// capa vuelve a pasar para que la MLP vea la atención ya refinada. Si
 // el down de los expertos de una capa va en otro formato (HQ52), se refina solo su gate_up.
 // Después vuelve a pasar los textos con los pesos nuevos para dar la entrada a la capa
 // siguiente.
@@ -31,6 +34,9 @@
 // La calibración son ficheros .txt, que se parten en documentos de MAX_DOC tokens con el
 // tokenizer del propio HNF. Cada documento empieza con el estado de las capas lineales a
 // cero. --tokenize escribe los ids de un texto, para preparar comparaciones.
+//
+// --desde N retoma un refinado que se cortó: la salida ya tiene refinadas las capas 0..N-1, que
+// solo se pasan (con sus bytes nuevos, leídos de la salida) para dar la entrada de la capa N.
 #include <algorithm>
 #include <chrono>
 #include <cstdlib>
@@ -44,6 +50,7 @@
 #include <vector>
 
 #include "hnf10.hpp"
+#include "qwen35_refine/atencion.hpp"
 #include "qwen35_refine/capa.hpp"
 #include "qwen35_refine/mlp.hpp"
 #include "qwen35_refine/uso.hpp"
@@ -70,12 +77,47 @@ void check_output(const fs::path& output_path, const hnf10::Contents& index) {
             throw std::runtime_error("la salida no tiene el índice de la entrada: " + edited.tensors[i].name);
 }
 
+// Pone en el motor los bytes que la salida ya tiene para las matrices refinables de la capa
+// `layer` (las que se cargaron de la entrada). Devuelve cuántas.
+uint32_t load_refined_layer(Engine& engine, const hnf10::Contents& index, int fd, uint32_t layer) {
+    const std::string prefix = "text.layer" + std::to_string(layer) + ".";
+    uint32_t count = 0;
+    std::vector<uint8_t> bytes;
+    for (const auto& t : index.tensors) {
+        if (t.name.rfind(prefix, 0) != 0 || (t.dtype != "hq44" && t.dtype != "hq31_g16")) continue;
+        TensorInfo* dst = engine.tensors().get(t.name);
+        if (!dst) continue;
+        if (dst->size_bytes != t.size) throw std::runtime_error(t.name + ": el motor no la guarda con el tamaño del fichero");
+        bytes.resize(t.size);
+        refine::pread_all(fd, bytes.data(), t.size, t.offset);
+        refine::check(cudaMemcpy(dst->ptr, bytes.data(), t.size, cudaMemcpyHostToDevice), "pesos refinados al motor");
+        ++count;
+    }
+    return count;
+}
+
+// La capa en la que se cortó puede haber quedado a medias en la salida: vuelve a los bytes de la
+// entrada antes de refinarla otra vez.
+void restore_layer(const fs::path& input_path, const hnf10::Contents& index, int fd, uint32_t layer) {
+    const std::string prefix = "text.layer" + std::to_string(layer) + ".";
+    const int in = refine::fd_open(input_path, false);
+    if (in < 0) throw std::runtime_error("no abro " + input_path.string());
+    std::vector<uint8_t> bytes;
+    for (const auto& t : index.tensors) {
+        if (t.name.rfind(prefix, 0) != 0 || (t.dtype != "hq44" && t.dtype != "hq31_g16")) continue;
+        bytes.resize(t.size);
+        refine::pread_all(in, bytes.data(), t.size, t.offset);
+        refine::pwrite_all(fd, bytes.data(), t.size, t.offset);
+    }
+    refine::fd_close(in);
+}
+
 }  // namespace
 
 int main(int argc, char** argv) try {
     if (argc < 3) {
         std::cerr << "uso: qwen35_refine entrada.hnf salida.hnf --model checkpoint/ --calibration textos/ "
-                     "[--tokens 8192] [--damp 1] [--layers N] [--grid dinamica] [--actorder 1]\n"
+                     "[--tokens 8192] [--damp 1] [--layers N] [--grid dinamica] [--actorder 1] [--attn 1]\n"
                      "     qwen35_refine entrada.hnf --tokenize fichero.txt\n"
                      "     qwen35_refine entrada.hnf --usage textos/ [--tokens 8192]\n";
         return 2;
@@ -98,6 +140,8 @@ int main(int argc, char** argv) try {
     double damp = 1.0;
     bool act_order = false;         // --actorder 1: columnas de mayor a menor diagonal de H
     bool dynamic_grid = false;      // --grid dinamica: hq31_g16 elige de nuevo los nibbles de cada grupo
+    bool attention = false;         // --attn 1: también la atención y la capa lineal
+    uint32_t resume_from = 0;       // --desde N: las capas 0..N-1 ya están refinadas en la salida
     uint32_t layer_limit = 0;
     size_t token_limit = 8192;
     for (int i = usage_only ? 4 : 3; i + 1 < argc; i += 2) {
@@ -110,6 +154,8 @@ int main(int argc, char** argv) try {
             dynamic_grid = true;
         }
         else if (flag == "--actorder") act_order = std::atoi(argv[i + 1]) != 0;
+        else if (flag == "--attn") attention = std::atoi(argv[i + 1]) != 0;
+        else if (flag == "--desde") resume_from = uint32_t(std::atoi(argv[i + 1]));
         else if (flag == "--layers") layer_limit = uint32_t(std::atoi(argv[i + 1]));
         else if (flag == "--tokens") token_limit = size_t(std::atoll(argv[i + 1]));
         else throw std::runtime_error("opción desconocida " + flag);
@@ -136,6 +182,7 @@ int main(int argc, char** argv) try {
     const uint32_t end_layer = layer_limit ? std::min(layer_limit, layers) : layers;
     if (arch.activation != ActivationType::SILU) throw std::runtime_error("la MLP de esta familia es SiLU; el HNF dice otra cosa");
     if (usage_only && !arch.moe_experts) throw std::runtime_error("--usage es para un MoE");
+    if (attention && arch.has_hc()) throw std::runtime_error("--attn no lleva hyper-connections (Qwen4)");
     const std::unique_ptr<Checkpoint> checkpoint = usage_only ? nullptr : std::make_unique<Checkpoint>(model_dir);
 
     const HTFTokenizer* tokenizer = meta.tokenizer("text");
@@ -152,13 +199,26 @@ int main(int argc, char** argv) try {
     if (!usage_only) log.open(work_dir / "refine.log", std::ios::app);
     std::optional<ExpertUsage> usage;
     if (usage_only) { usage.emplace(arch.moe_experts); usage->print_header(); }
-    log << "inicio damp " << damp << (dynamic_grid ? " rejilla dinámica" : "") << (act_order ? " actorder" : "") << " documentos " << calibration.ids.size() << " tokens " << T << '\n';
+    log << "inicio damp " << damp << (dynamic_grid ? " rejilla dinámica" : "") << (act_order ? " actorder" : "") << (attention ? " atención" : "") << (resume_from ? " desde la capa " + std::to_string(resume_from) : std::string()) << " documentos " << calibration.ids.size() << " tokens " << T << '\n';
     uint64_t refined_total = 0;
 
     for (uint32_t layer = 0; layer < end_layer; ++layer) {
         const auto layer_start = std::chrono::steady_clock::now();
         LayerDevice device(input_path.string(), layer, false, arch);
+        if (layer < resume_from) {
+            const uint32_t loaded = load_refined_layer(device.engine, index, fd, layer);
+            std::vector<half> next;
+            run_layer(device, config, arch, layer, calibration, hidden, next, nullptr);
+            hidden.swap(next);
+            refined_total += loaded;            // refinadas en la tirada que se cortó
+            log << "capa " << layer << ": ya refinada, " << loaded << " matrices de la salida\n";
+            std::cerr << "capa " << layer << ": ya refinada (" << loaded << " matrices de la salida), "
+                      << seconds_since(layer_start) << " s" << std::endl;
+            continue;
+        }
+        if (resume_from && layer == resume_from) restore_layer(input_path, index, fd, layer);
         Captured captured;
+        captured.attention = attention;
         std::vector<half> next;
         run_layer(device, config, arch, layer, calibration, hidden, next, &captured);
         if (usage) {
@@ -166,15 +226,24 @@ int main(int argc, char** argv) try {
             hidden.swap(next);
             continue;
         }
-        const MlpRefined refined = refine_mlp(device.engine, {index, *checkpoint, fd, damp, dynamic_grid, act_order}, arch, layer, H, captured);
-        refined_total += refined.matrices;
+        const RefineTarget target{index, *checkpoint, fd, damp, dynamic_grid, act_order};
+        uint32_t attn_matrices = 0;
+        if (attention) {
+            attn_matrices = refine_attention(device.engine, target, arch, layer, H, captured);
+            // La MLP tiene que ver la atención ya refinada.
+            captured = Captured{};
+            if (attn_matrices) run_layer(device, config, arch, layer, calibration, hidden, next, &captured);
+        }
+        const MlpRefined refined = refine_mlp(device.engine, target, arch, layer, H, captured);
+        refined_total += refined.matrices + attn_matrices;
         // La capa vuelve a pasar con los pesos nuevos: es la entrada de la siguiente.
-        if (refined.matrices) run_layer(device, config, arch, layer, calibration, hidden, next, nullptr);
+        if (refined.matrices || attn_matrices) run_layer(device, config, arch, layer, calibration, hidden, next, nullptr);
         hidden.swap(next);
 
         std::ostringstream line;
-        line << "capa " << layer << " (" << (arch.is_linear(layer) ? "lineal" : "atención") << "): " << refined.matrices
+        line << "capa " << layer << " (" << (arch.is_linear(layer) ? "lineal" : "atención") << "): " << refined.matrices + attn_matrices
              << " matrices refinadas";
+        if (attention) line << " (" << attn_matrices << " de atención)";
         if (arch.moe_experts) line << ", " << refined.idle_experts << " expertos sin tokens";
         line << ", " << seconds_since(layer_start) << " s";
         std::cerr << line.str() << std::endl;
@@ -190,7 +259,7 @@ int main(int argc, char** argv) try {
         << "{\n \"tool\": \"qwen35_refine\",\n \"mode\": \"gptq\",\n"
         << " \"input\": {\"path\": \"" << input_path.string() << "\", \"bytes\": " << fs::file_size(input_path) << "},\n"
         << " \"layers\": [0, " << end_layer << "],\n \"matrices\": " << refined_total << ",\n"
-        << " \"damp\": " << damp << ",\n \"grid\": \"" << (dynamic_grid ? "hq31_g16_dynamic_nibbles" : "hnf_existing_headers") << "\",\n \"act_order\": " << (act_order ? "true" : "false") << ",\n \"arithmetic\": \"fp64 cuSOLVER/cuBLAS, block 128\",\n"
+        << " \"damp\": " << damp << ",\n \"grid\": \"" << (dynamic_grid ? "hq31_g16_dynamic_nibbles" : "hnf_existing_headers") << "\",\n \"act_order\": " << (act_order ? "true" : "false") << ",\n \"attention\": " << (attention ? "true" : "false") << ",\n \"arithmetic\": \"fp64 cuSOLVER/cuBLAS, block 128\",\n"
         << " \"calibration\": {\"documents\": " << calibration.ids.size() << ", \"tokens\": " << T
         << ", \"max_tokens_per_document\": " << MAX_DOC << ", \"ids_fnv1a64\": \"" << refine::hex64(refine::fingerprint(calibration))
         << "\"},\n \"complete\": " << (end_layer == layers ? "true" : "false") << "\n}\n";

@@ -303,8 +303,16 @@ private:
     // Una capa entera: norma, su bloque (atención o lineal), norma con el residual, la MLP y el
     // residual. Los bloques no llevan norma ni residual: el Qwen4 los compone a su manera
     // (Qwen4GraphBuilder::build_layer, que es a quien pasa la capa si el modelo lo es).
+    //
+    // Con `next_norm`, el residual del final va en el mismo kernel que esa norma (la de entrada
+    // de la capa siguiente, o la final): deja `hidden` y también `normed`. Con `normed_ready`, la
+    // capa se salta su norma de entrada porque la anterior ya la dejó hecha.
     void build_layer(CommandBuffer& cb, const ModelConfig& config, const ArchDescriptor& arch, uint32_t layer_idx,
-                     uint32_t batch_size, uint32_t seq_len, uint32_t position_offset, const KVCacheParams* cache);
+                     uint32_t batch_size, uint32_t seq_len, uint32_t position_offset, const KVCacheParams* cache,
+                     const std::string* next_norm = nullptr, bool normed_ready = false);
+    // El nombre de la norma que fusionaría el residual de la capa `layer_idx` (la de entrada de
+    // la siguiente o la final), o vacío si esta arquitectura no lo admite.
+    std::string fused_norm_after(const ArchDescriptor& arch, uint32_t layer_idx) const;
     // La norma final, de `hidden` a `normed` (en el Qwen4, su último mezclador).
     void build_final_norm(CommandBuffer& cb, const ModelConfig& config, const ArchDescriptor& arch, uint32_t seq_len);
 

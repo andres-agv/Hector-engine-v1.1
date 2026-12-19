@@ -158,6 +158,21 @@ void run_layer(LayerDevice& device, const ModelConfig& config, const ArchDescrip
         capture->mlp_input.resize(T * H);
         if (arch.moe_experts) capture->routes.resize(T * K);
     }
+    const bool attention = capture && capture->attention;
+    if (attention && streams) throw std::runtime_error("el refinado de la atención no lleva hyper-connections");
+    // La entrada de la atención sale con la misma norma que usa el grafo, en un búfer aparte;
+    // lo que entra a la proyección de salida queda en su scratch al acabar la capa.
+    const char* const attn_out_name = arch.is_linear(layer) ? "_s.lin_out" : "_s.attn_out";
+    half* d_attn_input = nullptr;
+    const half* norm_weight = nullptr;
+    if (attention) {
+        capture->attn_width = engine.tensors().at(attn_out_name).shape.back();
+        capture->attn_input.resize(T * H);
+        capture->attn_output.resize(T * capture->attn_width);
+        check(cudaMalloc(&d_attn_input, size_t(MAX_DOC) * H * 2), "entrada de la atención");
+        norm_weight = static_cast<const half*>(
+            engine.tensors().at(arch.prefix + ".layer" + std::to_string(layer) + "." + arch.pre_attn_norm + ".weight").ptr);
+    }
     size_t row = 0;
     for (const auto& document : calibration.ids) {
         const uint32_t n = uint32_t(document.size());
@@ -167,6 +182,12 @@ void run_layer(LayerDevice& device, const ModelConfig& config, const ArchDescrip
                          cudaMemcpyHostToDevice), "subir estados");
         if (arch.has_ple())
             check(cudaMemcpy(engine.tensors().at("ids").ptr, document.data(), size_t(n) * 4, cudaMemcpyHostToDevice), "subir ids");
+        if (attention) {
+            kernels::launch_rmsnorm_fp16(static_cast<const half*>(engine.tensors().at(in_name).ptr), norm_weight,
+                                         d_attn_input, int(n), int(H), config.rms_norm_eps());
+            check(cudaMemcpy(capture->attn_input.data() + row * H, d_attn_input, size_t(n) * H * 2,
+                             cudaMemcpyDeviceToHost), "bajar entrada de la atención");
+        }
         engine.update_device_cache_pos(0, n);
         CommandBuffer commands = device.builder.build_layer_only(config, arch, layer, 1, n, cache);
         engine.execute(commands);
@@ -179,9 +200,13 @@ void run_layer(LayerDevice& device, const ModelConfig& config, const ArchDescrip
             if (arch.moe_experts)
                 check(cudaMemcpy(capture->routes.data() + row * K, engine.tensors().at("_s.moe_indices").ptr, size_t(n) * K * 4,
                                  cudaMemcpyDeviceToHost), "bajar enrutado");
+            if (attention)
+                check(cudaMemcpy(capture->attn_output.data() + row * capture->attn_width, engine.tensors().at(attn_out_name).ptr,
+                                 size_t(n) * capture->attn_width * 2, cudaMemcpyDeviceToHost), "bajar salida de la atención");
         }
         row += n;
     }
+    cudaFree(d_attn_input);
 }
 
 }  // namespace helios::qwen35_refine

@@ -45,10 +45,15 @@ struct LayerDevice {
 };
 
 // Lo que se guarda de una pasada: la entrada de la MLP y, en un MoE, a qué expertos manda el
-// enrutador cada token ([tokens, top-k]).
+// enrutador cada token ([tokens, top-k]). Con `attention`, además la entrada de la atención (la
+// norma de entrada de la capa: lo que multiplican q/k/v o qkv/z) y lo que entra a su proyección
+// de salida (o_proj o lin.out), de `attn_width` columnas. Sin hyper-connections.
 struct Captured {
+    bool attention = false;
     std::vector<half> mlp_input;
     std::vector<int32_t> routes;
+    std::vector<half> attn_input, attn_output;
+    uint32_t attn_width = 0;
 };
 
 // Pasa los documentos por la capa: `hidden` es lo que le entra y `out` lo que sale. Con

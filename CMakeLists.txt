@@ -474,6 +474,7 @@ target_link_libraries(hnf_refine PRIVATE helios-gptq)
 add_executable(qwen35_refine tools/hnf/qwen35_refine.cu
     tools/hnf/refine/json.cpp tools/hnf/refine/ficheros.cpp tools/hnf/refine/comprobar.cpp
     tools/hnf/qwen35_refine/pesos.cpp tools/hnf/qwen35_refine/capa.cu tools/hnf/qwen35_refine/mlp.cu
+    tools/hnf/qwen35_refine/refinador.cu tools/hnf/qwen35_refine/atencion.cu
     tools/hnf/qwen35_refine/uso.cpp)
 target_link_libraries(qwen35_refine PRIVATE helios-gptq)
 

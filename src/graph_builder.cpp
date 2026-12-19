@@ -24,7 +24,9 @@
 // responsabilidad, está en los graph_*.cpp que lista graph_builder.hpp.
 
 #include "graph_builder.hpp"
+
 #include <algorithm>
+#include <cstdlib>
 #include <stdexcept>
 #include <sstream>
 #include <iostream>
@@ -143,13 +145,20 @@ CommandBuffer GraphBuilder::build_forward(
     input_tokens_ = input_tokens;
     cb.add_embedding(S("hidden"), input_tokens, WG(arch, arch.embedding_name));
     
-    // 2. Transformer layers
+    // 2. Transformer layers. El residual de cada capa va junto con la norma que viene detrás
+    // (HELIOS_FUSE_NEXT_NORM=0 lo deja en dos kernels, para comparar).
+    const char* fuse_env = std::getenv("HELIOS_FUSE_NEXT_NORM");
+    const bool fuse_next = !(fuse_env && fuse_env[0] == '0');
+    bool normed_ready = false;
     for (uint32_t i = 0; i < arch.num_layers; i++) {
-        build_layer(cb, config, arch, i, batch_size, seq_len, position_offset, cache);
+        const std::string next = fuse_next ? fused_norm_after(arch, i) : std::string();
+        build_layer(cb, config, arch, i, batch_size, seq_len, position_offset, cache, next.empty() ? nullptr : &next,
+                    normed_ready);
+        normed_ready = !next.empty();
     }
     
     // 3. Final norm
-    build_final_norm(cb, config, arch, seq_len);
+    if (!normed_ready) build_final_norm(cb, config, arch, seq_len);
     
     // 4. LM head (logits)
     // En prefill (seq>1) solo importa la ÚLTIMA posición: es de donde sale el
@@ -250,19 +259,25 @@ const CommandBuffer& GraphBuilder::build_forward_reuse(
 // UNA CAPA (la del Qwen4 la compone Qwen4GraphBuilder, en graph_qwen4.cpp)
 // ============================================================================
 
+std::string GraphBuilder::fused_norm_after(const ArchDescriptor& arch, uint32_t layer_idx) const {
+    if (arch.has_hc() || arch.norm_has_bias) return {};
+    if (layer_idx + 1 < arch.num_layers) return W(arch, layer_idx + 1, arch.pre_attn_norm + ".weight");
+    return WG(arch, arch.final_norm_name);
+}
+
 void GraphBuilder::build_layer(CommandBuffer& cb, const ModelConfig& config, const ArchDescriptor& arch,
                                uint32_t layer_idx, uint32_t batch_size, uint32_t seq_len, uint32_t position_offset,
-                               const KVCacheParams* cache) {
+                               const KVCacheParams* cache, const std::string* next_norm, bool normed_ready) {
     if (arch.has_hc()) {
         qwen4().build_layer(cb, config, arch, layer_idx, batch_size, seq_len, position_offset, cache);
         return;
     }
     const float eps = config.rms_norm_eps();
-    // Norma de entrada: de `hidden` a `normed`.
+    // Norma de entrada: de `hidden` a `normed`, si no la dejó hecha la capa anterior.
     const std::string pre = W(arch, layer_idx, arch.pre_attn_norm + ".weight");
-    if (arch.norm_has_bias) {
+    if (!normed_ready && arch.norm_has_bias) {
         cb.add_layernorm(S("normed"), S("hidden"), pre, W(arch, layer_idx, arch.pre_attn_norm + ".bias"), eps);
-    } else {
+    } else if (!normed_ready) {
         cb.add_rmsnorm(S("normed"), S("hidden"), pre, eps);
     }
     if (arch.is_linear(layer_idx)) {
@@ -278,7 +293,8 @@ void GraphBuilder::build_layer(CommandBuffer& cb, const ModelConfig& config, con
         cb.add_add_rmsnorm(S("residual"), S("normed"), S("hidden"), S("attn_proj"), post, eps);
     }
     build_mlp_block(cb, config, arch, layer_idx, batch_size, seq_len);
-    cb.add_add(S("hidden"), S("residual"), S("mlp_out"));
+    if (next_norm) cb.add_add_rmsnorm(S("hidden"), S("normed"), S("residual"), S("mlp_out"), *next_norm, eps);
+    else cb.add_add(S("hidden"), S("residual"), S("mlp_out"));
 }
 
 void GraphBuilder::build_final_norm(CommandBuffer& cb, const ModelConfig& config, const ArchDescriptor& arch,
