@@ -97,12 +97,20 @@ constexpr int32_t MOE_CACHE_MISS = 1 << 30;
 // copia a un anillo anclado y apunta el mapa a él. Se registra un enganche por mapa de capa;
 // los kernels de expertos lo llaman con el stream ya parado y los índices en la CPU, y al
 // volver el mapa ya está en la tarjeta. Mientras haya alguno, el decode no va en CUDA Graph.
-using MoeFetchHook = void (*)(void* owner, const int32_t* slot_map, const int32_t* host_indices, size_t count);
+// Si el enganche deja las subidas en marcha en vez de esperarlas, lo dice en MoeFetchResult: qué puestos
+// faltaban y un evento que marca cuándo han llegado. La capa calcula entonces primero los que ya estaban y
+// espera al evento (en la GPU) solo para los demás (launch_moe_experts_split, kernels/moe_split.cu).
+struct MoeFetchResult {
+    uint8_t missing[256] = {};           // [K]: 1 si el experto de ese puesto estaba subiendo
+    cudaEvent_t ready = nullptr;         // nullptr: todo está ya en VRAM, como siempre
+};
+using MoeFetchHook = void (*)(void* owner, const int32_t* slot_map, const int32_t* host_indices, size_t count,
+                              MoeFetchResult* result);
 void set_moe_fetch_hook(const int32_t* slot_map, MoeFetchHook hook, void* owner);   // hook nullptr: lo quita
 bool moe_fetch_registered(const int32_t* slot_map);
 bool moe_fetch_any();
 // Llama al enganche del mapa, si lo hay; false si no hay.
-bool moe_fetch(const int32_t* slot_map, const int32_t* host_indices, size_t count);
+bool moe_fetch(const int32_t* slot_map, const int32_t* host_indices, size_t count, MoeFetchResult* result = nullptr);
 // Subidas en segundo plano (expert_cache.hpp, set_async_uploads): antes de calcular los expertos de
 // una capa en decode, quien lleva la caché pone en la cola de `stream` lo que falte para que el mapa
 // esté al día (esperar a las subidas de esa capa y copiar su mapa nuevo). No para el stream, pero
@@ -159,6 +167,19 @@ void launch_moe_experts_hybrid(MoeHostCompute& host, const half* input, const in
                                half* gate_up_scratch, half* hidden_scratch, half* rows_scratch, half* output,
                                int K, int H, int I, int P, cudaStream_t stream, MoeActivation act,
                                const MoeExpertCache& cache, MoeFactors factors);
+// La capa en dos pasadas (kernels/moe_split.cu): los puestos cuyo experto ya estaba en VRAM, mientras
+// suben los demás; luego, tras esperar en la GPU a fetched.ready, los que han subido. La suma ponderada va
+// en el orden de los puestos, como en launch_moe_experts_decode: mismo resultado, bit a bit.
+void launch_moe_experts_split(const half* input, const int32_t* host_indices, const MoeFetchResult& fetched,
+                              const float* weights, const void* gate_up, MoeWeights gate_up_format,
+                              const void* down, MoeWeights down_format,
+                              half* gate_up_scratch, half* hidden_scratch, half* rows_scratch, half* output,
+                              int K, int H, int I, int P, cudaStream_t stream, MoeActivation act,
+                              const MoeExpertCache& cache, MoeFactors factors);
+// El GEMV indexado de los expertos (moe.cu), para quien parte la capa.
+void moe_indexed_gemv(const half* input, const int32_t* indices, const void* matrix, MoeWeights format, half* output,
+                      int input_stride, int K, int rows, int columns, cudaStream_t stream, const int32_t* slot_map,
+                      const void* cache, const float* factor);
 // gate_up es [E, 2I, H] y down [E, H, P]. Sincroniza: no es capturable en un grafo.
 void run_moe_experts_reference(const half* input, const int32_t* indices, const float* weights,
                                const void* gate_up, MoeWeights gate_up_format,

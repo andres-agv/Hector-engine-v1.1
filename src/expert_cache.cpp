@@ -38,8 +38,23 @@ ExpertCache::ExpertCache(Engine& engine, const ArchDescriptor& arch, uint32_t sl
     // la que volver (el cargador no la leyó) y la carga falla con un error claro.
     std::vector<void*> pool;
     const auto t_pool = std::chrono::steady_clock::now();
+    // Lo que decide cómo se intercambia con reserva se mira antes de contar los huecos: la bajada en
+    // segundo plano deja dos libres por capa en vez de uno.
+    // Con menos de cinco sextos de los expertos en VRAM compensa parar en cada capa e
+    // intercambiar los que faltan antes de calcular; con más, fallan pocos y gana el decode
+    // en CUDA Graph. MiniCPM5 en la 5070 Laptop (2026-12-15), directa y previa en tok/s: 90 de
+    // 160 huecos, 48 y 62; 115, 67 y 80; 130, 85 y 89; 142, 98 y 93. El límite era la mitad.
+    // HELIOS_RESERVA_PREVIA / HELIOS_RESERVA_DIRECTA lo fuerzan.
+    reserve_before_ = reserve_ && (std::getenv("HELIOS_RESERVA_PREVIA") ||
+                                   (!std::getenv("HELIOS_RESERVA_DIRECTA") && 6 * size_t(slots_) < 5 * E));
+    {
+        const char* d = std::getenv("HELIOS_RESERVA_BAJADA");
+        async_down_ = reserve_before_ && slots_ > K_ + 1 && !(d && *d == '0');
+        const char* o = std::getenv("HELIOS_RESERVA_SOLAPE");
+        overlap_up_ = async_down_ && !(o && *o == '0');
+    }
     if (reserve_) {
-        used_ = slots_ - 1;
+        used_ = slots_ - (async_down_ ? 2 : 1);
         for (uint32_t l : indices) {
             for (const char* which : {"gate_up", "down"}) {
                 const TensorInfo& all = engine.tensors().at(expert_name(arch, l, which));
@@ -76,13 +91,6 @@ ExpertCache::ExpertCache(Engine& engine, const ArchDescriptor& arch, uint32_t sl
         }
     }
     if (!reserve_) used_ = slots_;
-    // Con menos de cinco sextos de los expertos en VRAM compensa parar en cada capa e
-    // intercambiar los que faltan antes de calcular; con más, fallan pocos y gana el decode
-    // en CUDA Graph. MiniCPM5 en la 5070 Laptop (2026-12-15), directa y previa en tok/s: 90 de
-    // 160 huecos, 48 y 62; 115, 67 y 80; 130, 85 y 89; 142, 98 y 93. El límite era la mitad.
-    // HELIOS_RESERVA_PREVIA / HELIOS_RESERVA_DIRECTA lo fuerzan.
-    reserve_before_ = reserve_ && (std::getenv("HELIOS_RESERVA_PREVIA") ||
-                                   (!std::getenv("HELIOS_RESERVA_DIRECTA") && 6 * size_t(slots_) < 5 * E));
     if (mapeo_ && !indices.empty()) {
         // El anillo: sitio para todos los que no están en VRAM de una capa (en el prefill
         // pueden faltar todos), del tamaño de la capa más grande.
@@ -126,6 +134,8 @@ ExpertCache::ExpertCache(Engine& engine, const ArchDescriptor& arch, uint32_t sl
     if (layers_.empty()) return;
     uses_.assign(layers_.size() * E_, 0);
     if (mapeo_) start_warmup();
+    if (async_down_) std::cerr << "[caché de expertos] reserva: el que sale baja en segundo plano (dos huecos libres por capa)"
+                               << (overlap_up_ ? "; la subida se solapa con los que ya están" : "") << std::endl;
     if (reserve_) {
         std::cerr << "[caché de expertos] " << layers_.size() << " capas: anclar la reserva " << pool_s
                   << " s, llenar la VRAM " << fill_s_ << " s, llenar la reserva " << reserve_s_ << " s" << std::endl;
@@ -189,6 +199,10 @@ void ExpertCache::build_layers(const ArchDescriptor& arch, const std::vector<uin
             if (!in_vram[e]) layer.slot_of[e] = mapeo_ ? -1 : -1 - (reserve_ ? place++ : int32_t(e));
         }
         layer.spare = used_;
+        if (async_down_) {
+            for (uint32_t slot = used_; slot < slots_; ++slot) layer.free_slots.push_back(slot);
+            layer.leaving.assign(slots_, 0);
+        }
     }
     close_file();
     if (layers_.empty()) return;
@@ -212,6 +226,22 @@ void ExpertCache::release() {
     stop_warmup();   // antes de soltar el mapa que está leyendo
     save_profile();
     engine_.activate();
+    if (down_stream_) {
+        cudaStreamSynchronize(down_stream_);
+        for (const Down& d : downs_) cudaEventDestroy(d.done);
+        for (cudaEvent_t e : spare_events_) cudaEventDestroy(e);
+        downs_.clear();
+        spare_events_.clear();
+        cudaStreamDestroy(down_stream_);
+        down_stream_ = nullptr;
+    }
+    if (up_stream_) {
+        cudaStreamSynchronize(up_stream_);
+        cudaEventDestroy(up_ready_);
+        cudaStreamDestroy(up_stream_);
+        up_stream_ = nullptr;
+        up_ready_ = nullptr;
+    }
     stop_async();
     if (cpu_) {
         cpu_->report();

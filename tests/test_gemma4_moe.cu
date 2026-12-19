@@ -499,6 +499,93 @@ void test_hq52_down_next_to_hq44() {
     cudaStreamDestroy(stream);
 }
 
+// Ocupa su stream un rato: la subida de la prueba de abajo llega tarde a propósito.
+__global__ void spin_kernel(long long cycles) {
+    const long long start = clock64();
+    while (clock64() - start < cycles) {}
+}
+
+// La capa en dos pasadas (launch_moe_experts_split, kernels/moe_split.cu): los puestos que ya estaban
+// en VRAM primero y, tras esperar al evento de la subida, los que faltaban. Tiene que dar lo mismo, bit a
+// bit, que la pasada única con todo en VRAM. Los expertos «que faltan» llegan a su hueco por otro stream
+// mientras tanto, como hace la caché con la subida solapada (expert_cache_policy.cpp).
+void test_split_matches_one_pass() {
+    constexpr int E = 12, K = 4, H = 512, I = 176, P = 256;
+    std::mt19937 rng(31);
+    const size_t gate_up_stride = size_t(2) * I * (H / 256) * hqs_v4::BLOCK_BYTES;
+    const size_t down_stride = size_t(H) * (P / 256) * helios::hqs::HQ52_BLOCK_SIZE;
+    const std::vector<uint8_t> gate_up = random_hq44(rng, size_t(E) * 2 * I * (H / 256));
+    const std::vector<uint8_t> down = random_hq52(rng, size_t(E) * H * (P / 256));
+    uint8_t* dgate_up = upload(gate_up);
+    uint8_t* ddown = upload(down);
+    std::vector<int32_t> identity(E);
+    for (int e = 0; e < E; ++e) identity[size_t(e)] = e;
+    int32_t* dmap = upload(identity);
+    MoeExpertCache all;
+    all.slot_map = dmap;
+    all.gate_up = dgate_up;
+    all.down = ddown;
+    all.settled = true;
+
+    std::vector<float> row(H);
+    for (float& value : row) value = float(int(rng() % 2001) - 1000) * 1.0e-3f;
+    half* dinput = upload(halves(row));
+    const std::vector<float> weights{0.4f, 0.3f, 0.2f, 0.1f};
+    float* dweights = upload(weights);
+    int32_t* dindices = device_array<int32_t>(K);
+    half* s1 = device_array<half>(size_t(K) * 2 * I);
+    half* s2 = device_array<half>(size_t(K) * P);
+    half* s3 = device_array<half>(size_t(K) * H);
+    half* want = device_array<half>(H);
+    half* got = device_array<half>(H);
+    // Una copia de los expertos donde los que «faltan» empiezan a cero y llegan por up.
+    uint8_t* cache_gate_up = device_array<uint8_t>(gate_up.size());
+    uint8_t* cache_down = device_array<uint8_t>(down.size());
+    MoeExpertCache split = all;
+    split.gate_up = cache_gate_up;
+    split.down = cache_down;
+
+    cudaStream_t stream, up;
+    cudaEvent_t ready;
+    cuda_require(cudaStreamCreate(&stream), "stream");
+    cuda_require(cudaStreamCreateWithFlags(&up, cudaStreamNonBlocking), "stream de subida");
+    cuda_require(cudaEventCreateWithFlags(&ready, cudaEventDisableTiming), "evento");
+    const std::vector<int32_t> ids{9, 2, 6, 0};
+    cuda_require(cudaMemcpy(dindices, ids.data(), K * sizeof(int32_t), cudaMemcpyHostToDevice), "indices");
+    launch_moe_experts_decode(dinput, dindices, dweights, dgate_up, MoeWeights::HQ44, ddown, MoeWeights::HQ52,
+                              s1, s2, s3, want, K, H, I, P, stream, {}, &all);
+    const auto expected = floats(download(want, H));
+    int cases = 0;
+    for (const std::vector<int>& missing : std::vector<std::vector<int>>{{}, {0}, {1, 3}, {0, 1, 2, 3}, {2}}) {
+        MoeFetchResult fetched;
+        cuda_require(cudaMemcpy(cache_gate_up, dgate_up, gate_up.size(), cudaMemcpyDeviceToDevice), "copia gate_up");
+        cuda_require(cudaMemcpy(cache_down, ddown, down.size(), cudaMemcpyDeviceToDevice), "copia down");
+        // La subida empieza tarde (unos 50 ms): sin la espera al evento, la segunda pasada leería ceros.
+        spin_kernel<<<1, 1, 0, up>>>(80'000'000LL);
+        for (int k : missing) {
+            fetched.missing[k] = 1;
+            const size_t e = size_t(ids[size_t(k)]);
+            cuda_require(cudaMemset(cache_gate_up + e * gate_up_stride, 0, gate_up_stride), "vaciar gate_up");
+            cuda_require(cudaMemset(cache_down + e * down_stride, 0, down_stride), "vaciar down");
+            cuda_require(cudaMemcpyAsync(cache_gate_up + e * gate_up_stride, dgate_up + e * gate_up_stride, gate_up_stride,
+                                         cudaMemcpyDeviceToDevice, up), "subir gate_up");
+            cuda_require(cudaMemcpyAsync(cache_down + e * down_stride, ddown + e * down_stride, down_stride,
+                                         cudaMemcpyDeviceToDevice, up), "subir down");
+        }
+        cuda_require(cudaEventRecord(ready, up), "marcar la subida");
+        fetched.ready = ready;
+        launch_moe_experts_split(dinput, ids.data(), fetched, dweights, cache_gate_up, MoeWeights::HQ44, cache_down,
+                                 MoeWeights::HQ52, s1, s2, s3, got, K, H, I, P, stream, {}, split, {});
+        require(floats(download(got, H)) == expected,
+                "dos pasadas con " + std::to_string(missing.size()) + " puestos subiendo: otro resultado");
+        ++cases;
+    }
+    std::cout << "  dos pasadas: " << cases << " repartos, iguales bit a bit a la pasada unica" << std::endl;
+    cudaEventDestroy(ready);
+    cudaStreamDestroy(up);
+    cudaStreamDestroy(stream);
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -512,6 +599,7 @@ int main(int argc, char** argv) {
     test_hq44_decode_follows_the_indices<176, 256>();
     test_hq44_decode_follows_the_indices<512, 512>();
     test_hq52_down_next_to_hq44();
+    test_split_matches_one_pass();
     std::cout << "Gemma 4 MoE OK" << std::endl;
     return 0;
 }

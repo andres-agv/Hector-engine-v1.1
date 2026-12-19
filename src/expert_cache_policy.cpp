@@ -7,6 +7,7 @@
 #include "../kernels/kernels.hpp"
 
 #include <algorithm>
+#include <cstdlib>
 #include <cstring>
 #include <thread>
 
@@ -44,6 +45,9 @@ void ExpertCache::after_token() {
             const int32_t expert = record[k] & ~kernels::MOE_CACHE_MISS;
             ++misses_;
             if (uint32_t(expert) >= E_ || layer.slot_of[size_t(expert)] >= 0) continue;
+            // Con bajada en segundo plano los fallos ya se intercambiaron antes de calcular (fetch_reserve);
+            // el camino de aquí usa un único hueco libre fijo y no vale.
+            if (async_down_) continue;
             if (reserve_) swap_in(layer, expert, clock_);
             else replace(layer, expert, !async_);
             if (async_) incoming.push_back(expert);
@@ -94,15 +98,16 @@ void ExpertCache::swap_in(Layer& layer, int32_t expert, uint64_t stamp) {
     layer.spare = victim;
 }
 
-void ExpertCache::fetch_hook(void* owner, const int32_t* slot_map, const int32_t* indices, size_t count) {
+void ExpertCache::fetch_hook(void* owner, const int32_t* slot_map, const int32_t* indices, size_t count,
+                             kernels::MoeFetchResult* result) {
     ExpertCache& cache = *static_cast<ExpertCache*>(owner);
     const size_t layer = size_t(slot_map - cache.maps_) / cache.E_;
-    if (cache.reserve_) cache.fetch_reserve(layer, indices, count);
-    else if (cache.complete_before_) cache.fetch_complete(layer, indices, count);
+    if (cache.reserve_) cache.fetch_reserve(layer, indices, count, result);
+    else if (cache.complete_before_) cache.fetch_complete(layer, indices, count, result);
     else cache.fetch(layer, indices, count);
 }
 
-void ExpertCache::fetch_reserve(size_t i, const int32_t* indices, size_t count) {
+void ExpertCache::fetch_reserve(size_t i, const int32_t* indices, size_t count, kernels::MoeFetchResult* result) {
     if (count > K_) return;
     const auto t = std::chrono::steady_clock::now();
     Layer& layer = layers_.at(i);
@@ -116,10 +121,62 @@ void ExpertCache::fetch_reserve(size_t i, const int32_t* indices, size_t count) 
         if (slot >= 0) layer.last_used[size_t(slot)] = stamp;
     }
     bool changed = false;
+    if (async_down_) settle_downs();
     for (size_t c = 0; c < count; ++c) {
         const int32_t expert = indices[c];
         if (expert < 0 || uint32_t(expert) >= E_ || layer.slot_of[size_t(expert)] >= 0) continue;
-        swap_in(layer, expert, stamp);
+        if (!async_down_) {
+            swap_in(layer, expert, stamp);
+        } else {
+            // Sube al hueco libre; el que sale se queda en el suyo (legible) mientras baja por
+            // down_stream_ al sitio de la reserva que el otro deja, y settle_downs lo apunta al acabar.
+            if (layer.free_slots.empty()) settle_downs(i);
+            const uint32_t target = layer.free_slots.back();
+            layer.free_slots.pop_back();
+            const uint32_t place = uint32_t(-1 - layer.slot_of[size_t(expert)]);
+            const bool overlap = overlap_up_ && result;
+            if (overlap) {
+                if (!up_stream_) {
+                    check(cudaStreamCreateWithFlags(&up_stream_, cudaStreamNonBlocking), "crear el stream de subida");
+                    check(cudaEventCreateWithFlags(&up_ready_, cudaEventDisableTiming), "crear el evento de subida");
+                }
+                for (const Part* p : {&layer.gate_up, &layer.down}) {
+                    check(cudaMemcpyAsync(p->cache + size_t(target) * p->stride, p->reserve + size_t(place) * p->stride,
+                                          p->stride, cudaMemcpyHostToDevice, up_stream_), "subir un experto a la caché");
+                }
+                // La bajada del que sale escribe en `place`: no antes de que la subida lo haya leído.
+                check(cudaEventRecord(up_ready_, up_stream_), "marcar la subida");
+                if (!down_stream_) check(cudaStreamCreateWithFlags(&down_stream_, cudaStreamNonBlocking), "crear el stream de bajada");
+                check(cudaStreamWaitEvent(down_stream_, up_ready_, 0), "ordenar la bajada tras la subida");
+                for (size_t c2 = 0; c2 < count && c2 < 256; ++c2) {
+                    if (indices[c2] == expert) result->missing[c2] = 1;
+                }
+                result->ready = up_ready_;
+            } else {
+                upload(layer.gate_up, layer.gate_up.reserve + size_t(place) * layer.gate_up.stride, target);
+                upload(layer.down, layer.down.reserve + size_t(place) * layer.down.stride, target);
+            }
+            layer.slot_of[size_t(expert)] = int32_t(target);
+            layer.expert_in[target] = expert;
+            layer.last_used[target] = stamp;
+            const uint32_t victim = oldest_staying(layer);
+            const int32_t out = layer.expert_in[victim];
+            layer.leaving[victim] = 1;
+            if (!down_stream_) check(cudaStreamCreateWithFlags(&down_stream_, cudaStreamNonBlocking), "crear el stream de bajada");
+            for (const Part* p : {&layer.gate_up, &layer.down}) {
+                check(cudaMemcpyAsync(p->reserve + size_t(place) * p->stride, p->cache + size_t(victim) * p->stride,
+                                      p->stride, cudaMemcpyDeviceToHost, down_stream_), "bajar un experto a la reserva");
+            }
+            cudaEvent_t done = nullptr;
+            if (!spare_events_.empty()) {
+                done = spare_events_.back();
+                spare_events_.pop_back();
+            } else {
+                check(cudaEventCreateWithFlags(&done, cudaEventDisableTiming), "crear un evento de bajada");
+            }
+            check(cudaEventRecord(done, down_stream_), "marcar una bajada");
+            downs_.push_back({i, victim, out, place, done});
+        }
         ++misses_;
         ++uploads_;
         changed = true;
@@ -131,7 +188,47 @@ void ExpertCache::fetch_reserve(size_t i, const int32_t* indices, size_t count) 
     fetch_s_ += seconds_since(t);
 }
 
-void ExpertCache::fetch_complete(size_t i, const int32_t* indices, size_t count) {
+uint32_t ExpertCache::oldest_staying(const Layer& layer) const {
+    uint32_t victim = slots_;
+    for (uint32_t s = 0; s < slots_; ++s) {
+        if (layer.expert_in[s] < 0 || layer.leaving[s]) continue;
+        if (victim == slots_ || layer.last_used[s] < layer.last_used[victim]) victim = s;
+    }
+    if (victim == slots_) throw std::runtime_error("caché de expertos: no queda ningún hueco que vaciar");
+    return victim;
+}
+
+void ExpertCache::settle_downs(size_t wait) {
+    // Las bajadas acaban en orden (un solo stream): se apuntan las terminadas, y si una capa se quedó sin
+    // hueco libre se espera hasta la primera suya.
+    std::vector<char> touched(layers_.size(), 0);
+    size_t done = 0;
+    for (; done < downs_.size(); ++done) {
+        Down& d = downs_[done];
+        if (cudaEventQuery(d.done) != cudaSuccess) {
+            if (wait == SIZE_MAX) break;
+            bool needed = false;
+            for (size_t j = done; j < downs_.size() && !needed; ++j) needed = downs_[j].layer == wait;
+            if (!needed) break;
+            check(cudaEventSynchronize(d.done), "esperar una bajada");
+            ++downs_waited_;
+        }
+        Layer& layer = layers_[d.layer];
+        layer.slot_of[size_t(d.expert)] = -1 - int32_t(d.place);
+        layer.expert_in[d.slot] = -1;
+        layer.leaving[d.slot] = 0;
+        layer.free_slots.push_back(d.slot);
+        spare_events_.push_back(d.done);
+        touched[d.layer] = 1;
+        if (wait == d.layer) wait = SIZE_MAX;   // ya tiene hueco: no hace falta esperar más
+    }
+    downs_.erase(downs_.begin(), downs_.begin() + std::ptrdiff_t(done));
+    for (size_t i = 0; i < layers_.size(); ++i) {
+        if (touched[i]) push_map(i);
+    }
+}
+
+void ExpertCache::fetch_complete(size_t i, const int32_t* indices, size_t count, kernels::MoeFetchResult* result) {
     if (count > K_) return;   // el prefill lee de la RAM y no mueve la caché
     const auto t = std::chrono::steady_clock::now();
     Layer& layer = layers_.at(i);
@@ -146,7 +243,29 @@ void ExpertCache::fetch_complete(size_t i, const int32_t* indices, size_t count)
     for (size_t c = 0; c < count; ++c) {
         const int32_t expert = indices[c];
         if (expert < 0 || uint32_t(expert) >= E_ || layer.slot_of[size_t(expert)] >= 0) continue;
-        replace(layer, expert, true);
+        // Con solapamiento (HELIOS_RESERVA_SOLAPE, como con reserva): sube por up_stream_ y la capa calcula
+        // antes lo que ya estaba. El que sale tiene su copia en la RAM: no hay que bajarlo, y no lo lee la
+        // primera pasada (no es de este token: los de este token llevan la marca `stamp`).
+        const char* o = std::getenv("HELIOS_RESERVA_SOLAPE");
+        if (result && !(o && *o == '0')) {
+            const uint32_t victim = oldest(layer);
+            replace(layer, expert, false);
+            if (!up_stream_) {
+                check(cudaStreamCreateWithFlags(&up_stream_, cudaStreamNonBlocking), "crear el stream de subida");
+                check(cudaEventCreateWithFlags(&up_ready_, cudaEventDisableTiming), "crear el evento de subida");
+            }
+            for (const Part* p : {&layer.gate_up, &layer.down}) {
+                check(cudaMemcpyAsync(p->cache + size_t(victim) * p->stride, p->all + size_t(expert) * p->stride, p->stride,
+                                      cudaMemcpyHostToDevice, up_stream_), "subir un experto a la caché");
+            }
+            check(cudaEventRecord(up_ready_, up_stream_), "marcar la subida");
+            for (size_t c2 = 0; c2 < count && c2 < 256; ++c2) {
+                if (indices[c2] == expert) result->missing[c2] = 1;
+            }
+            result->ready = up_ready_;
+        } else {
+            replace(layer, expert, true);
+        }
         layer.last_used[size_t(layer.slot_of[size_t(expert)])] = stamp;
         ++misses_;
         ++uploads_;

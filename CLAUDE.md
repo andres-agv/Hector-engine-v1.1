@@ -331,6 +331,23 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
   - Llenar primero con los de siempre y cambiarlos después sale peor: lo cambiado sale de la caché de
     disco (los expertos se leen con `POSIX_FADV_DONTNEED`).
   - `RuntimeMiniCPM5Test` carga un perfil en completa, reserva y mapeo y exige el mismo texto.
+- **Intercambio sin parar la GPU** (2026-12-19, rama `expertos-sin-parar`, sin fusionar): con reserva o copia
+  completa e intercambio antes de calcular (`fetch_reserve`, `fetch_complete`):
+  - el experto que sale baja a la reserva por un stream propio y se queda legible en su hueco hasta que acaba
+    (`settle_downs`); cada capa deja dos huecos libres en vez de uno. `HELIOS_RESERVA_BAJADA=0` vuelve a lo de antes;
+  - la subida va por otro stream y la capa de expertos se hace en dos pasadas (`kernels/moe_split.cu`): primero los
+    puestos que ya estaban en VRAM y, tras esperar en la GPU al evento de la subida (`MoeFetchResult`), los demás.
+    La suma ponderada va en el orden original de los puestos: el resultado es el mismo bit a bit.
+    `HELIOS_RESERVA_SOLAPE=0` lo apaga;
+  - el enganche (`MoeFetchHook`) recibe ahora un `MoeFetchResult*` donde dice qué puestos siguen subiendo.
+  - Medido en la 2080 Ti (P2, ~1.930 MHz, ventana 4096, 8 preguntas de 200 tokens, mismo texto): Qwen4 35B en
+    reserva de 46,7 a 60-62 tok/s; Gemma 26B en reserva de 46,9 a 61,7 y con la copia completa de 63,0 a 67,5.
+    Perfil del Qwen4 antes: un tercio de cada token eran copias síncronas por PCIe (subir y bajar ~28 expertos).
+  - Probado y descartado: subir solo los expertos muy usados y leer el resto de la RAM en el kernel. Falla el
+    doble (un experto recién usado suele volver enseguida) y queda igual.
+  - Pruebas: `Gemma4MoeTest` compara las dos pasadas con la pasada única en cinco repartos, con la subida
+    retrasada a propósito (sin la espera al evento falla); `RuntimeReservaTest` exige con el Gemma 26B el mismo
+    texto intercambiando antes y después.
 - **Lo que describe al modelo va en el HNF** (decidido el 2026-12-04): el motor lo
   lee y lo cuenta, no lo lleva escrito. Aplicado a los modelos ChatML el 2026-12-05:
   el conversor (Hector-convert-v10) guarda las marcas del chat como propiedades `chat_*`

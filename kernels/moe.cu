@@ -398,6 +398,12 @@ void moe_ready(const int32_t* slot_map, cudaStream_t stream) {
 
 }  // namespace
 
+void moe_indexed_gemv(const half* input, const int32_t* indices, const void* matrix, MoeWeights format, half* output,
+                      int input_stride, int K, int rows, int columns, cudaStream_t stream, const int32_t* slot_map,
+                      const void* cache, const float* factor) {
+    indexed_gemv(input, indices, matrix, format, output, input_stride, K, rows, columns, stream, slot_map, cache, factor);
+}
+
 void set_moe_ready_hook(const int32_t* slot_map, MoeReadyHook hook, void* owner) {
     std::lock_guard<std::mutex> lock(fetch_mutex());
     if (hook) ready_hooks()[slot_map] = {hook, owner};
@@ -420,7 +426,7 @@ bool moe_fetch_any() {
     return !fetch_hooks().empty();
 }
 
-bool moe_fetch(const int32_t* slot_map, const int32_t* host_indices, size_t count) {
+bool moe_fetch(const int32_t* slot_map, const int32_t* host_indices, size_t count, MoeFetchResult* result) {
     FetchHook found;
     {
         std::lock_guard<std::mutex> lock(fetch_mutex());
@@ -428,7 +434,7 @@ bool moe_fetch(const int32_t* slot_map, const int32_t* host_indices, size_t coun
         if (it == fetch_hooks().end()) return false;
         found = it->second;
     }
-    found.hook(found.owner, slot_map, host_indices, count);
+    found.hook(found.owner, slot_map, host_indices, count, result);
     return true;
 }
 
@@ -486,7 +492,15 @@ void launch_moe_experts_decode(const half* input, const int32_t* indices, const 
             check(cudaMemcpyAsync(host_indices, indices, size_t(K) * sizeof(int32_t), cudaMemcpyDeviceToHost, stream),
                   "leer los expertos del token");
             check(cudaStreamSynchronize(stream), "esperar al router");
-            moe_fetch(cache->slot_map, host_indices, size_t(K));
+            MoeFetchResult fetched;
+            moe_fetch(cache->slot_map, host_indices, size_t(K), &fetched);
+            if (fetched.ready) {
+                moe_cache_record_kernel<<<1, K, 0, stream>>>(indices, cache->slot_map, cache->record, K);
+                launch_moe_experts_split(input, host_indices, fetched, weights, gate_up, gate_up_format, down, down_format,
+                                         gate_up_scratch, hidden_scratch, rows_scratch, output, K, H, I, P, stream, act,
+                                         *cache, factors);
+                return;
+            }
         }
         if (!cache->settled) moe_cache_record_kernel<<<1, K, 0, stream>>>(indices, cache->slot_map, cache->record, K);
         indexed_gemv(input, indices, gate_up, gate_up_format, gate_up_scratch, 0, K, 2 * I, H, stream,

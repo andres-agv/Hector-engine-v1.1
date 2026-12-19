@@ -236,6 +236,7 @@ set(KERNEL_SOURCES
     kernels/fused_add_rmsnorm.cu
     kernels/gemma4_vision.cu
     kernels/moe.cu
+    kernels/moe_split.cu
     kernels/moe_fp4.cu
     kernels/moe_route.cu
     kernels/moe_shared.cu

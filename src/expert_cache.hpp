@@ -153,6 +153,9 @@ private:
         std::vector<int32_t> slot_of, expert_in;
         std::vector<uint64_t> last_used;
         uint32_t spare = 0;              // con reserva: el hueco de VRAM que está libre
+        // Con bajada en segundo plano (async_down_): los huecos libres y los que están bajando a la reserva.
+        std::vector<uint32_t> free_slots;
+        std::vector<uint8_t> leaving;
     };
 
     void build_layers(const ArchDescriptor& arch, const std::vector<uint32_t>& indices,
@@ -194,9 +197,15 @@ private:
     // `stamp` es la marca de uso del que sube, que nunca sale como víctima de su subida.
     void swap_in(Layer& layer, int32_t expert, uint64_t stamp);
 
+    // Bajada en segundo plano (expert_cache_policy.cpp): con intercambio antes de calcular, el que sale
+    // no se baja a la reserva antes de seguir; baja por down_stream_ y sigue en su hueco, legible, hasta
+    // que la copia acaba. settle_downs apunta las que han terminado (y espera una de la capa `wait`).
+    void settle_downs(size_t wait = SIZE_MAX);
+    uint32_t oldest_staying(const Layer& layer) const;
+
     // Con reserva, en decode: intercambia antes de calcular los que este token pide y no
     // están en VRAM. En prefill no hace nada (la tanda lee de la reserva).
-    void fetch_reserve(size_t i, const int32_t* indices, size_t count);
+    void fetch_reserve(size_t i, const int32_t* indices, size_t count, kernels::MoeFetchResult* result = nullptr);
 
     static double seconds_since(std::chrono::steady_clock::time_point t) {
         return std::chrono::duration<double>(std::chrono::steady_clock::now() - t).count();
@@ -211,14 +220,15 @@ private:
     const TensorEntry* file_entry(const std::string& name) const;
 
     // Modo mapeo: los kernels de expertos de la capa con este mapa piden los que faltan.
-    static void fetch_hook(void* owner, const int32_t* slot_map, const int32_t* indices, size_t count);
+    static void fetch_hook(void* owner, const int32_t* slot_map, const int32_t* indices, size_t count,
+                           kernels::MoeFetchResult* result);
 
     // Copia al anillo los expertos elegidos que no están en VRAM y apunta a él el mapa de la
     // capa. El anillo es de todas las capas: lo que dejó la anterior no vale, y por eso todo
     // experto con sitio negativo se vuelve a copiar.
     void fetch(size_t i, const int32_t* indices, size_t count);
     // La subida antes de calcular (set_upload_before) de una capa.
-    void fetch_complete(size_t i, const int32_t* indices, size_t count);
+    void fetch_complete(size_t i, const int32_t* indices, size_t count, kernels::MoeFetchResult* result = nullptr);
     void fill(Part& p, const TensorInfo& all, const std::string& source, const std::string& cached,
               void* reserve, bool from_file);
 
@@ -259,6 +269,18 @@ private:
     bool mapeo_ = false;
     bool reserve_before_ = false;    // con reserva: intercambio en cada capa (fetch_reserve)
     bool complete_before_ = false;   // con la copia completa: subida en cada capa (fetch_complete)
+    bool async_down_ = false;        // con reserva e intercambio antes: bajada en segundo plano
+    cudaStream_t down_stream_ = nullptr;
+    // Subida sin esperar (HELIOS_RESERVA_SOLAPE, por defecto con async_down_): sube por up_stream_ y la
+    // capa calcula antes lo que ya estaba (launch_moe_experts_split). Un solo evento basta: antes de la
+    // capa siguiente la CPU espera al stream de cálculo, que ya esperó a este.
+    bool overlap_up_ = false;
+    cudaStream_t up_stream_ = nullptr;
+    cudaEvent_t up_ready_ = nullptr;
+    struct Down { size_t layer; uint32_t slot; int32_t expert; uint32_t place; cudaEvent_t done; };
+    std::vector<Down> downs_;
+    std::vector<cudaEvent_t> spare_events_;
+    uint64_t downs_waited_ = 0;
     uint32_t ring_experts_ = 0;      // en mapeo: cuántos expertos caben en el anillo
     uint8_t* ring_gate_up_ = nullptr;
     uint8_t* ring_down_ = nullptr;
