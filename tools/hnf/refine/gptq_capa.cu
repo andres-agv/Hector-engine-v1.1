@@ -40,7 +40,11 @@ void refine_layer(LayerPass& pass, std::vector<half>& hidden, const ExpertTensor
     const uint32_t E = run.E, K = run.K, H = run.H, I = run.I;
     const fs::path& work_dir = run.work_dir;
     std::ofstream& log = *run.log;
-    const double damp = run.damp;
+    // El damp de un experto: con --damp-expertos, proporcional a columnas / tokens y acotado.
+    auto damp_for = [&](uint32_t cols, size_t n) {
+        if (run.expert_damp <= 0.0 || n == 0) return run.damp;
+        return std::clamp(run.expert_damp * double(cols) / double(n), 0.02, run.damp);
+    };
     const int fd = run.fd;
     const Calibration& calibration = pass.calibration;
     Engine& engine = pass.device.engine;
@@ -61,7 +65,7 @@ void refine_layer(LayerPass& pass, std::vector<half>& hidden, const ExpertTensor
     // Bytes actuales de los expertos: la rejilla de la que parte GPTQ.
     std::vector<uint8_t> gate_up_bytes(gate_up.size), down_bytes(down.size);
     pread_all(fd, gate_up_bytes.data(), gate_up.size, gate_up.offset);
-    pread_all(fd, down_bytes.data(), down.size, down.offset);
+    if (!down.frozen) pread_all(fd, down_bytes.data(), down.size, down.offset);
     {
         // El motor guarda los expertos con los mismos bytes que el fichero.
         std::vector<uint8_t> probe(gate_up.stride());
@@ -102,6 +106,7 @@ void refine_layer(LayerPass& pass, std::vector<half>& hidden, const ExpertTensor
         p.a.resize(matrix); p.m.resize(matrix);
         gptq::hq44_grid(gate_up_bytes.data() + e * gate_up.stride(), int(gate_up.rows), int(gate_up.physical), p.a.data(), p.m.data());
         p.w = read_original(gate_up, e);
+        if (down.frozen) return p;
         std::vector<float> pa(size_t(down.rows) * down.physical), pm(pa.size());
         gptq::hq44_grid(down_bytes.data() + e * down.stride(), int(down.rows), int(down.physical), pa.data(), pm.data());
         p.da.resize(down_matrix); p.dm.resize(down_matrix);
@@ -146,10 +151,11 @@ void refine_layer(LayerPass& pass, std::vector<half>& hidden, const ExpertTensor
         check(cudaMemcpy(d_w, w.data(), matrix * 8, cudaMemcpyHostToDevice), "subir W");
         check(cudaMemcpy(d_a, a.data(), matrix * 4, cudaMemcpyHostToDevice), "subir a");
         check(cudaMemcpy(d_m, m.data(), matrix * 4, cudaMemcpyHostToDevice), "subir m");
-        quantizer.run_device(d_w, d_h, d_a, d_m, int(gate_up.rows), int(H), damp, d_codes);
+        quantizer.run_device(d_w, d_h, d_a, d_m, int(gate_up.rows), int(H), damp_for(H, n), d_codes, 15, nullptr, run.act_order);
         std::vector<uint8_t> codes(matrix);
         check(cudaMemcpy(codes.data(), d_codes, matrix, cudaMemcpyDeviceToHost), "bajar códigos");
         gptq::hq44_set_codes(blocks, codes.data(), int(gate_up.rows), int(gate_up.physical), int(gate_up.logical));
+        if (down.frozen) { ++refined; continue; }
 
         // Activaciones de down con el gate/up refinado, como la referencia: valores FP32.
         std::vector<double> wq(matrix);
@@ -179,7 +185,7 @@ void refine_layer(LayerPass& pass, std::vector<half>& hidden, const ExpertTensor
         check(cudaMemcpy(d_w, wd.data(), down_matrix * 8, cudaMemcpyHostToDevice), "subir W down");
         check(cudaMemcpy(d_a, da.data(), down_matrix * 4, cudaMemcpyHostToDevice), "subir a down");
         check(cudaMemcpy(d_m, dm.data(), down_matrix * 4, cudaMemcpyHostToDevice), "subir m down");
-        quantizer.run_device(d_w, d_h, d_a, d_m, int(down.rows), int(I), damp, d_codes);
+        quantizer.run_device(d_w, d_h, d_a, d_m, int(down.rows), int(I), damp_for(I, n), d_codes, 15, nullptr, run.act_order);
         std::vector<uint8_t> down_codes(down_matrix);
         check(cudaMemcpy(down_codes.data(), d_codes, down_matrix, cudaMemcpyDeviceToHost), "bajar códigos down");
         gptq::hq44_set_codes(down_blocks, down_codes.data(), int(down.rows), int(down.physical), int(down.logical));
@@ -192,11 +198,12 @@ void refine_layer(LayerPass& pass, std::vector<half>& hidden, const ExpertTensor
 
     // Al fichero y al motor, y la capa vuelve a pasar con los expertos nuevos.
     pwrite_all(fd, gate_up_bytes.data(), gate_up.size, gate_up.offset);
-    pwrite_all(fd, down_bytes.data(), down.size, down.offset);
+    if (!down.frozen) pwrite_all(fd, down_bytes.data(), down.size, down.offset);
     if (fd_sync(fd) != 0) throw std::runtime_error("fsync falló");
     const std::string prefix = "text.layer" + std::to_string(layer) + ".moe.experts.";
     check(cudaMemcpy(engine.tensors().at(prefix + "gate_up.weight").ptr, gate_up_bytes.data(), gate_up.size, cudaMemcpyHostToDevice), "expertos gate/up");
-    check(cudaMemcpy(engine.tensors().at(prefix + "down.weight").ptr, down_bytes.data(), down.size, cudaMemcpyHostToDevice), "expertos down");
+    if (!down.frozen)
+        check(cudaMemcpy(engine.tensors().at(prefix + "down.weight").ptr, down_bytes.data(), down.size, cudaMemcpyHostToDevice), "expertos down");
     std::vector<half> next;
     pass.run(hidden, false, &next);
     cudaFree(pass.d_states_in); cudaFree(pass.d_states_out); cudaFree(pass.d_positions);
@@ -205,7 +212,8 @@ void refine_layer(LayerPass& pass, std::vector<half>& hidden, const ExpertTensor
     if (layer > 0) fs::remove(work_dir / ("hidden-after-" + std::to_string(layer - 1) + ".f16"));
 
     std::ostringstream line;
-    line << "capa " << layer << ": " << refined << " expertos refinados, " << untouched << " sin tokens; captura "
+    line << "capa " << layer << ": " << refined << " expertos refinados" << (down.frozen ? " (solo gate/up: down en HQ52)" : "")
+         << ", " << untouched << " sin tokens; captura "
          << capture_seconds << " s, GPTQ " << gptq_seconds << " s, total " << seconds_since(layer_start) << " s";
     std::cerr << line.str() << std::endl;
     log << line.str() << '\n';

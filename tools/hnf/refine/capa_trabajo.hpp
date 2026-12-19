@@ -17,6 +17,10 @@ struct RefineRun {
     uint32_t E, K, H, I;          // expertos, ranuras, ancho del estado, intermedio de los expertos
     fs::path output_path, work_dir;
     double damp;
+    // Si es > 0, cada experto lleva damp = clamp(expert_damp · columnas / tokens, 0,02, damp): poco
+    // para los populares y mucho para los raros. 0: el mismo damp para todos.
+    double expert_damp;
+    bool act_order;               // columnas de mayor a menor diagonal de H
     int fd;                       // fichero cuyos códigos se leen (y, al refinar, se escriben)
     std::ofstream* log;
 };

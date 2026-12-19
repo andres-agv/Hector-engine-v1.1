@@ -34,7 +34,9 @@ struct ExpertTensor {
     uint32_t experts = 0, rows = 0, logical = 0, physical = 0;
     fs::path shard;
     uint64_t source_offset = 0;   // primer byte BF16 del experto 0 en el shard
-    uint64_t stride() const { return uint64_t(rows) * physical / 256 * gptq::HQ44_BLOCK_BYTES; }
+    uint32_t block_bytes = gptq::HQ44_BLOCK_BYTES;
+    bool frozen = false;          // HQ52 (el down de algunas capas): se deja como está
+    uint64_t stride() const { return uint64_t(rows) * physical / 256 * block_bytes; }
 };
 
 class Checkpoint {

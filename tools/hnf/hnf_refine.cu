@@ -1,7 +1,7 @@
 // Refina con GPTQ los expertos HQ44 de un HNF de Gemma 4 MoE ya formado por el conversor.
 //
 // uso: hnf_refine entrada.hnf salida.hnf --model checkpoint/ --calibration casos/
-//                 [--damp 1] [--work carpeta/] [--layers N]
+//                 [--damp 1] [--damp-expertos 0.5] [--actorder 1] [--work carpeta/] [--layers N]
 //      hnf_refine entrada.hnf carpeta/ --importance --calibration casos/ [--layers N]
 //
 // --importance no refina: pasa la calibración por el HNF tal cual, que no se copia ni se
@@ -54,12 +54,13 @@ using namespace helios::refine;
 int main(int argc, char** argv) try {
     if (argc < 3) {
         std::cerr << "uso: hnf_refine entrada.hnf salida.hnf --model checkpoint/ --calibration casos/ "
-                     "[--damp 1] [--work carpeta/] [--layers N]\n";
+                     "[--damp 1] [--damp-expertos 0.5] [--actorder 1] [--work carpeta/] [--layers N]\n";
         return 2;
     }
     const fs::path input_path = argv[1], output_path = argv[2];
     fs::path model_dir, calibration_dir, work_dir;
-    double damp = 1.0;
+    double damp = 1.0, expert_damp = 0.0;
+    bool act_order = false;
     uint32_t layer_limit = 0;
     bool importance_only = false;
     for (int i = 3; i < argc; ++i) {
@@ -70,6 +71,8 @@ int main(int argc, char** argv) try {
         if (flag == "--model") model_dir = argv[i];
         else if (flag == "--calibration") calibration_dir = argv[i];
         else if (flag == "--damp") damp = std::atof(argv[i]);
+        else if (flag == "--damp-expertos") expert_damp = std::atof(argv[i]);
+        else if (flag == "--actorder") act_order = std::atoi(argv[i]) != 0;
         else if (flag == "--work") work_dir = argv[i];
         else if (flag == "--layers") layer_limit = uint32_t(std::atoi(argv[i]));
         else throw std::runtime_error("opción desconocida " + flag);
@@ -115,8 +118,11 @@ int main(int argc, char** argv) try {
         const std::string name = "text.layer" + std::to_string(layer) + ".moe.experts." + kind + ".weight";
         for (const auto& t : index10.tensors) {
             if (t.name != name) continue;
-            if (t.dtype != "hq44" || t.shape.size() != 3 || t.experts != t.shape[0]) throw std::runtime_error(name + " no es un HQ44 de expertos");
+            const bool hq52 = t.dtype == "hq52" && std::string(kind) == "down";
+            if ((t.dtype != "hq44" && !hq52) || t.shape.size() != 3 || t.experts != t.shape[0])
+                throw std::runtime_error(name + " no es un HQ44 de expertos (ni un down en HQ52)");
             ExpertTensor out;
+            if (hq52) { out.block_bytes = 184; out.frozen = true; }
             out.offset = t.offset;
             out.size = t.size;
             out.experts = t.shape[0];
@@ -156,9 +162,9 @@ int main(int argc, char** argv) try {
     const int fd = fd_open(written, !importance_only);
     if (fd < 0) throw std::runtime_error("no abro " + written.string());
     std::ofstream log(work_dir / (importance_only ? "importance.log" : "refine.log"), std::ios::app);
-    log << "inicio capa " << first_layer << " damp " << damp << " casos " << calibration.names.size()
+    log << "inicio capa " << first_layer << " damp " << damp << " damp-expertos " << expert_damp << " actorder " << act_order << " casos " << calibration.names.size()
         << " tokens " << calibration.tokens << '\n';
-    const RefineRun run{E, K, H, I, output_path, work_dir, damp, fd, &log};
+    const RefineRun run{E, K, H, I, output_path, work_dir, damp, expert_damp, act_order, fd, &log};
 
     for (uint32_t layer = first_layer; layer < end_layer; ++layer) {
         const auto layer_start = std::chrono::steady_clock::now();
@@ -178,7 +184,7 @@ int main(int argc, char** argv) try {
                << " \"input\": {\"path\": \"" << input_path.string() << "\", \"bytes\": " << fs::file_size(input_path) << "},\n"
                << " \"layers\": [0, " << end_layer << "],\n";
         if (importance_only) record << " \"smoothing_tokens\": 64,\n \"statistic\": \"sum x^2 per column of gate_up and down input, fp16 activations from the engine\",\n";
-        else record << " \"damp\": " << damp << ",\n \"grid\": \"hnf_existing_headers\",\n \"arithmetic\": \"fp64 cuSOLVER/cuBLAS, block 128\",\n";
+        else record << " \"damp\": " << damp << ",\n \"expert_damp\": " << expert_damp << ",\n \"act_order\": " << (act_order ? "true" : "false") << ",\n \"grid\": \"hnf_existing_headers\",\n \"arithmetic\": \"fp64 cuSOLVER/cuBLAS, block 128\",\n";
         record << " \"calibration\": {\"cases\": " << calibration.names.size() << ", \"tokens\": " << calibration.tokens
                << ", \"max_tokens_per_case\": " << MAX_FORCING << ", \"ids_fnv1a64\": \"" << hex64(fingerprint(calibration)) << "\"},\n"
                << " \"complete\": " << (end_layer == layers ? "true" : "false") << "\n}\n";
