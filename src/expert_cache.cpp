@@ -134,6 +134,7 @@ ExpertCache::ExpertCache(Engine& engine, const ArchDescriptor& arch, uint32_t sl
     if (layers_.empty()) return;
     uses_.assign(layers_.size() * E_, 0);
     if (mapeo_) start_warmup();
+    start_prefill_cpu();
     if (async_down_) std::cerr << "[caché de expertos] reserva: el que sale baja en segundo plano (dos huecos libres por capa)"
                                << (overlap_up_ ? "; la subida se solapa con los que ya están" : "") << std::endl;
     if (reserve_) {
@@ -224,6 +225,7 @@ void ExpertCache::build_layers(const ArchDescriptor& arch, const std::vector<uin
 
 void ExpertCache::release() {
     stop_warmup();   // antes de soltar el mapa que está leyendo
+    stop_prefill_cpu();
     save_profile();
     engine_.activate();
     if (down_stream_) {

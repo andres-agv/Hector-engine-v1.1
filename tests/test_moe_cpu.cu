@@ -265,6 +265,61 @@ void test_hybrid(Format gate_format, Format down_format, MoeActivation act, int 
 
 }  // namespace
 
+// El prefill corto (moe_cpu::run_batch): varios tokens por experto, cada trozo de pesos leído una vez. Tiene que
+// dar, token a token, exactamente lo que da el Runner de un token con los mismos expertos en el mismo orden.
+void test_batch(Format gate_format, Format down_format, int H, int I, int P) {
+    constexpr int E = 6, L = 7;
+    std::mt19937 rng(77);
+    const size_t gate_bytes = moe_cpu::row_bytes(gate_format, H) * size_t(2 * I);
+    const size_t down_bytes = moe_cpu::row_bytes(down_format, P) * size_t(H);
+    const std::vector<uint8_t> gate_up = random_weights(gate_format, size_t(E) * 2 * I, H, rng);
+    const std::vector<uint8_t> down = random_weights(down_format, size_t(E) * H, P, rng);
+    std::vector<uint16_t> inputs(size_t(L) * H);
+    for (uint16_t& v : inputs) v = __half_as_ushort(__float2half(float(int(rng() % 2001) - 1000) * 1.0e-3f));
+    // Qué expertos usa cada token y con qué peso (el experto 4 no lo usa nadie).
+    std::vector<std::vector<int>> tokens_of(E);
+    std::vector<std::vector<float>> weights_of(E);
+    for (int t = 0; t < L; ++t)
+        for (int e : {t % 4, (t + 1) % 4, 5}) {
+            tokens_of[size_t(e)].push_back(t);
+            weights_of[size_t(e)].push_back(0.1f + 0.05f * float(t + e));
+        }
+    moe_cpu::Shape shape;
+    shape.H = H;
+    shape.I = I;
+    shape.P = P;
+    shape.gate_up = gate_format;
+    shape.down = down_format;
+    CpuPool pool{4};
+    moe_cpu::Runner runner{pool};
+    std::vector<float> want(size_t(L) * H);
+    for (int t = 0; t < L; ++t) {
+        std::vector<moe_cpu::Expert> work;
+        for (int e = 0; e < E; ++e)
+            for (size_t j = 0; j < tokens_of[size_t(e)].size(); ++j)
+                if (tokens_of[size_t(e)][j] == t)
+                    work.push_back({&gate_up[size_t(e) * gate_bytes], &down[size_t(e) * down_bytes], weights_of[size_t(e)][j]});
+        runner.run(shape, &inputs[size_t(t) * H], work.data(), int(work.size()), &want[size_t(t) * H]);
+    }
+    std::vector<std::vector<int32_t>> tokens32(E);
+    std::vector<moe_cpu::BatchExpert> batch;
+    for (int e = 0; e < E; ++e) {
+        if (tokens_of[size_t(e)].empty()) continue;
+        tokens32[size_t(e)].assign(tokens_of[size_t(e)].begin(), tokens_of[size_t(e)].end());
+        moe_cpu::BatchExpert b;
+        b.gate_up = &gate_up[size_t(e) * gate_bytes];
+        b.down = &down[size_t(e) * down_bytes];
+        b.tokens = tokens32[size_t(e)].data();
+        b.weights = weights_of[size_t(e)].data();
+        b.count = int(tokens32[size_t(e)].size());
+        batch.push_back(b);
+    }
+    std::vector<float> got(size_t(L) * H, 0.0f);
+    moe_cpu::run_batch(pool, shape, batch.data(), int(batch.size()), inputs.data(), L, got.data());
+    require(got == want, "run_batch no da lo mismo que el Runner token a token");
+    std::cout << "  por lotes: " << L << " tokens y " << batch.size() << " expertos, iguales bit a bit al Runner" << std::endl;
+}
+
 int main() {
     try {
         test_pool();
@@ -279,6 +334,8 @@ int main() {
             }
         for (Format f : {Format::NVFP4, Format::MXFP8})
             for (int columns : {32, 352, 1152, 2048}) test_rows(f, columns, false);
+        test_batch(Format::HQ44, Format::HQ52, 2048, 512, 512);
+        test_batch(Format::HQ44, Format::HQ52, 2816, 704, 768);
         test_hybrid(Format::HQ44, Format::HQ52, true, 2048, 512, 512);    // Qwen 3.6 y Qwen4 35B
         test_hybrid(Format::HQ44, Format::HQ44, true, 2048, 512, 512);
         test_hybrid(Format::HQ44, Format::HQ52, false, 2816, 704, 768);   // Gemma 4 26B

@@ -189,7 +189,9 @@ set(ENGINE_SOURCES
     src/expert_cache_io.cpp
     src/expert_cache_cpu.cpp
     src/expert_cache_profile.cpp
+    src/expert_cache_prefill.cpp
     src/moe_cpu.cpp
+    src/moe_cpu_batch.cpp
     src/moe_cpu_fp4.cpp
     src/moe_cpu_hq3.cpp
     src/cpu_pool.cpp
@@ -238,6 +240,7 @@ set(KERNEL_SOURCES
     kernels/gemma4_vision.cu
     kernels/moe.cu
     kernels/moe_split.cu
+    kernels/moe_prefill_host.cu
     kernels/moe_fp4.cu
     kernels/moe_route.cu
     kernels/moe_shared.cu

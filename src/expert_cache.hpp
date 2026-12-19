@@ -68,6 +68,7 @@
 #include "host_ram.hpp"
 #include "platform.hpp"
 #include "../kernels/kernels.hpp"
+#include "../kernels/moe_prefill_host.hpp"
 
 #include <cuda_runtime.h>
 
@@ -138,6 +139,7 @@ public:
 
 private:
     friend class ExpertCpu;
+    friend class ExpertPrefillCpu;
     struct Part {
         const uint8_t* all = nullptr;    // la copia completa, en RAM (en mapeo, el fichero mapeado); nullptr con reserva
         uint8_t* reserve = nullptr;      // [E - used] en RAM anclada; nullptr sin reserva
@@ -170,6 +172,9 @@ private:
     // En mapeo: trae a la caché de disco, en un hilo aparte, los expertos que no están en VRAM (con
     // perfil, los más usados antes). Sin esto, la CPU los va leyendo del disco en los primeros tokens.
     void start_warmup();
+    // Prefill corto con los expertos de RAM en la CPU (expert_cache_prefill.cpp; HELIOS_PREFILL_CPU=1).
+    void start_prefill_cpu();
+    void stop_prefill_cpu();
     void stop_warmup();
     bool read_profile(const std::string& path, const std::vector<uint32_t>& indices);
     void save_profile();
@@ -298,6 +303,7 @@ private:
     int32_t* maps_ = nullptr;
     int32_t* records_ = nullptr;
     std::unique_ptr<ExpertCpu> cpu_;
+    std::unique_ptr<kernels::MoePrefillHost> prefill_;
     bool async_ = false;
     cudaStream_t upload_stream_ = nullptr;
     std::vector<cudaEvent_t> upload_done_;   // por capa: la última tanda de subidas
