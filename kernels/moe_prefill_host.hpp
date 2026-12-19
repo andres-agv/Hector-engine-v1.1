@@ -24,7 +24,11 @@ struct MoePrefillPick {
 class MoePrefillHost {
 public:
     virtual ~MoePrefillHost() = default;
-    // El prefill más largo que se calcula así; con más tokens va todo a la GPU.
+    // Si es > 0, el prefill más largo que se calcula así (HELIOS_PREFILL_CPU_MAX). Si es 0, lo decide cada capa: la
+    // CPU solo mientras a cada experto le toquen de media menos de MOE_GEMM_MIN_ROWS tokens (L·K/E). Desde ahí la GPU
+    // pasa del GEMV a descomprimir y GEMM, y cada token más le cuesta muy poco. Medido en la 2080 Ti (2026-12-19): la
+    // CPU deja de ganar a ~305 tokens con el Qwen4 35B (256 expertos) y a ~140 con el Gemma 26B (128): ~9,5 y ~8,8
+    // tokens por experto.
     virtual int max_tokens() const = 0;
     // ¿Sabe calcular estos formatos? Se pregunta por capa: un modelo puede mezclarlos (el Gemma 26B «d52»
     // lleva el `down` en HQ52 en unas capas y en HQ44 en otras).
