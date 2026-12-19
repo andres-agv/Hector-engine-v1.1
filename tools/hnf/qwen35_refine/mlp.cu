@@ -49,8 +49,13 @@ void refine_dense(LayerRefiner& r, const RefineTarget& target, uint32_t layer, c
 }
 
 // Los expertos, cada uno con sus tokens. Devuelve cuántos no recibieron ninguno.
-uint32_t refine_experts(LayerRefiner& r, const ArchDescriptor& arch, const Rows& all,
+uint32_t refine_experts(LayerRefiner& r, const RefineTarget& target, const ArchDescriptor& arch, const Rows& all,
                         const std::vector<int32_t>& routes, const Matrix& gate_up, const Matrix& down) {
+    // damp de un experto con n tokens para una matriz de `cols` columnas (RefineTarget::expert_damp).
+    const auto damp_for = [&](uint32_t cols, size_t n) {
+        if (target.expert_damp <= 0) return target.damp;
+        return std::clamp(target.expert_damp * double(cols) / double(n), 0.02, target.damp);
+    };
     const uint32_t E = arch.moe_experts, K = arch.moe_top_k, EI = gate_up.rows / 2;
     const size_t T = all.count();
     std::vector<std::vector<uint32_t>> rows_of(E);
@@ -68,11 +73,12 @@ uint32_t refine_experts(LayerRefiner& r, const ArchDescriptor& arch, const Rows&
         const Rows rows{all.x, all.H, &rows_of[e]};
         r.hessian_of_rows(rows, r.d_h());
         std::vector<double> wq;
-        r.refine(gate_up, e, gate_up_bytes.data() + e * gate_up.stride(), down.rows ? &wq : nullptr);
+        r.refine(gate_up, e, gate_up_bytes.data() + e * gate_up.stride(), down.rows ? &wq : nullptr, nullptr,
+                 damp_for(gate_up.cols, rows_of[e].size()));
         if (!down.rows) continue;
         r.upload(r.d_wq(), wq);
         r.hessian_of_act(rows, r.d_wq(), nullptr, EI, true, r.d_h());
-        r.refine(down, e, down_bytes.data() + e * down.stride(), nullptr);
+        r.refine(down, e, down_bytes.data() + e * down.stride(), nullptr, nullptr, damp_for(down.cols, rows_of[e].size()));
     }
     r.store_bytes(gate_up, gate_up_bytes);
     if (down.rows) r.store_bytes(down, down_bytes);
@@ -99,7 +105,7 @@ MlpRefined refine_mlp(Engine& engine, const RefineTarget& target, const ArchDesc
     MlpRefined result;
     if (gate.rows || up.rows || down.rows) refine_dense(refiner, target, layer, rows, gate, up, down);
     if (expert_gate_up.rows)
-        result.idle_experts = refine_experts(refiner, arch, rows, captured.routes, expert_gate_up, expert_down);
+        result.idle_experts = refine_experts(refiner, target, arch, rows, captured.routes, expert_gate_up, expert_down);
     result.matrices = refiner.refined();
     if (refine::fd_sync(target.fd) != 0) throw std::runtime_error("fsync falló");
     return result;

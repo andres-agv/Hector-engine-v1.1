@@ -18,6 +18,9 @@ struct RefineTarget {
     double damp;
     bool dynamic_grid = false;          // hq31_g16: nibbles de grupo recalculados (gptq::DynamicGrid)
     bool act_order = false;             // columnas de mayor a menor diagonal de H
+    // Expertos: si es > 0, cada uno lleva damp = clamp(expert_damp · columnas / tokens, 0,02, damp),
+    // poco para los populares (miles de tokens) y mucho para los raros (pocos cientos).
+    double expert_damp = 0.0;
 };
 
 struct MlpRefined {

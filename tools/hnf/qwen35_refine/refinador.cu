@@ -100,7 +100,8 @@ void LayerRefiner::hessian_of_act(const Rows& rows, const double* d_gate, const 
 }
 
 void LayerRefiner::refine(const Matrix& m, uint32_t expert, uint8_t* blocks, std::vector<double>* wq,
-                          const double* h_from) {
+                          const double* h_from, double damp) {
+    if (damp < 0) damp = target_.damp;
     const size_t count = size_t(m.rows) * m.cols;
     if (h_from)
         check(cudaMemcpy(d_.h, h_from, size_t(m.cols) * m.cols * 8, cudaMemcpyDeviceToDevice), "copiar H");
@@ -118,7 +119,7 @@ void LayerRefiner::refine(const Matrix& m, uint32_t expert, uint8_t* blocks, std
         gptq::hq31g16_block_params(blocks, int(m.rows), int(m.cols), params.data());
         check(cudaMemcpy(d_.block, params.data(), params.size() * 4, cudaMemcpyHostToDevice), "subir bloques");
     }
-    quantizer_.run_device(d_.w, d_.h, d_.a, d_.m, int(m.rows), int(m.cols), target_.damp, d_.codes, m.levels(),
+    quantizer_.run_device(d_.w, d_.h, d_.a, d_.m, int(m.rows), int(m.cols), damp, d_.codes, m.levels(),
                           dynamic ? &grid : nullptr, target_.act_order);
     std::vector<uint8_t> codes(count);
     check(cudaMemcpy(codes.data(), d_.codes, count, cudaMemcpyDeviceToHost), "bajar códigos");

@@ -117,7 +117,7 @@ void restore_layer(const fs::path& input_path, const hnf10::Contents& index, int
 int main(int argc, char** argv) try {
     if (argc < 3) {
         std::cerr << "uso: qwen35_refine entrada.hnf salida.hnf --model checkpoint/ --calibration textos/ "
-                     "[--tokens 8192] [--damp 1] [--layers N] [--grid dinamica] [--actorder 1] [--attn 1]\n"
+                     "[--tokens 8192] [--damp 1] [--damp-expertos k] [--layers N] [--grid dinamica] [--actorder 1] [--attn 1]\n"
                      "     qwen35_refine entrada.hnf --tokenize fichero.txt\n"
                      "     qwen35_refine entrada.hnf --usage textos/ [--tokens 8192]\n";
         return 2;
@@ -138,6 +138,7 @@ int main(int argc, char** argv) try {
     fs::path model_dir, calibration_dir;
     if (usage_only) { if (argc < 4) throw std::runtime_error("--usage pide la carpeta de textos"); calibration_dir = argv[3]; }
     double damp = 1.0;
+    double expert_damp = 0.0;      // --damp-expertos k: damp por experto, k · columnas / tokens
     bool act_order = false;         // --actorder 1: columnas de mayor a menor diagonal de H
     bool dynamic_grid = false;      // --grid dinamica: hq31_g16 elige de nuevo los nibbles de cada grupo
     bool attention = false;         // --attn 1: también la atención y la capa lineal
@@ -149,6 +150,7 @@ int main(int argc, char** argv) try {
         if (flag == "--model") model_dir = argv[i + 1];
         else if (flag == "--calibration") calibration_dir = argv[i + 1];
         else if (flag == "--damp") damp = std::atof(argv[i + 1]);
+        else if (flag == "--damp-expertos") expert_damp = std::atof(argv[i + 1]);
         else if (flag == "--grid") {
             if (std::string(argv[i + 1]) != "dinamica") throw std::runtime_error("--grid solo admite dinamica");
             dynamic_grid = true;
@@ -199,7 +201,7 @@ int main(int argc, char** argv) try {
     if (!usage_only) log.open(work_dir / "refine.log", std::ios::app);
     std::optional<ExpertUsage> usage;
     if (usage_only) { usage.emplace(arch.moe_experts); usage->print_header(); }
-    log << "inicio damp " << damp << (dynamic_grid ? " rejilla dinámica" : "") << (act_order ? " actorder" : "") << (attention ? " atención" : "") << (resume_from ? " desde la capa " + std::to_string(resume_from) : std::string()) << " documentos " << calibration.ids.size() << " tokens " << T << '\n';
+    log << "inicio damp " << damp << (expert_damp > 0 ? " expertos " + std::to_string(expert_damp) + "·cols/n" : std::string()) << (dynamic_grid ? " rejilla dinámica" : "") << (act_order ? " actorder" : "") << (attention ? " atención" : "") << (resume_from ? " desde la capa " + std::to_string(resume_from) : std::string()) << " documentos " << calibration.ids.size() << " tokens " << T << '\n';
     uint64_t refined_total = 0;
 
     for (uint32_t layer = 0; layer < end_layer; ++layer) {
@@ -226,7 +228,7 @@ int main(int argc, char** argv) try {
             hidden.swap(next);
             continue;
         }
-        const RefineTarget target{index, *checkpoint, fd, damp, dynamic_grid, act_order};
+        const RefineTarget target{index, *checkpoint, fd, damp, dynamic_grid, act_order, expert_damp};
         uint32_t attn_matrices = 0;
         if (attention) {
             attn_matrices = refine_attention(device.engine, target, arch, layer, H, captured);
@@ -259,7 +261,7 @@ int main(int argc, char** argv) try {
         << "{\n \"tool\": \"qwen35_refine\",\n \"mode\": \"gptq\",\n"
         << " \"input\": {\"path\": \"" << input_path.string() << "\", \"bytes\": " << fs::file_size(input_path) << "},\n"
         << " \"layers\": [0, " << end_layer << "],\n \"matrices\": " << refined_total << ",\n"
-        << " \"damp\": " << damp << ",\n \"grid\": \"" << (dynamic_grid ? "hq31_g16_dynamic_nibbles" : "hnf_existing_headers") << "\",\n \"act_order\": " << (act_order ? "true" : "false") << ",\n \"attention\": " << (attention ? "true" : "false") << ",\n \"arithmetic\": \"fp64 cuSOLVER/cuBLAS, block 128\",\n"
+        << " \"damp\": " << damp << ",\n \"expert_damp\": " << expert_damp << ",\n \"grid\": \"" << (dynamic_grid ? "hq31_g16_dynamic_nibbles" : "hnf_existing_headers") << "\",\n \"act_order\": " << (act_order ? "true" : "false") << ",\n \"attention\": " << (attention ? "true" : "false") << ",\n \"arithmetic\": \"fp64 cuSOLVER/cuBLAS, block 128\",\n"
         << " \"calibration\": {\"documents\": " << calibration.ids.size() << ", \"tokens\": " << T
         << ", \"max_tokens_per_document\": " << MAX_DOC << ", \"ids_fnv1a64\": \"" << refine::hex64(refine::fingerprint(calibration))
         << "\"},\n \"complete\": " << (end_layer == layers ? "true" : "false") << "\n}\n";

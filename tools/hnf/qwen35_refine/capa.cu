@@ -2,11 +2,13 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <cstring>
 #include <stdexcept>
 #include <vector>
 
 #include "../refine/comprobar.hpp"
 #include "kernels.hpp"
+#include "qsa_state.hpp"
 
 namespace helios::qwen35_refine {
 
@@ -42,8 +44,8 @@ void set_positions(Engine& engine, const ArchDescriptor& arch, uint32_t first, u
 }  // namespace
 
 // Lo que hay que tener cargado para detectar la arquitectura: las dos capas en las que mira el
-// detector (la 0 y la primera de atención) enteras, y de las demás solo los vectores, que
-// bastan para contarlas.
+// detector (la 0 y la primera de atención) enteras, y de las demás los vectores y el enrutador,
+// que bastan para contarlas.
 ArchDescriptor probe_architecture(const std::string& path, std::string& layer_types) {
     Engine engine(engine_config());
     kernels::register_all_kernels(engine);
@@ -58,6 +60,12 @@ ArchDescriptor probe_architecture(const std::string& path, std::string& layer_ty
         if (tensor.block != "text_model") return false;
         const int layer = layer_of(tensor.name);
         if (layer < 0) return tensor.shape.size() < 2;
+        // Lo que el detector mira en cada capa: el enrutador (cuenta las capas MoE) y, en el Qwen4,
+        // el indexador QSA de las de atención. Los dos son pequeños.
+        for (const char* part : {".moe.router.weight", ".attn.indexer.qk.weight"})
+            if (tensor.name.size() > std::strlen(part) &&
+                tensor.name.compare(tensor.name.size() - std::strlen(part), std::string::npos, part) == 0)
+                return true;
         return layer == 0 || layer == attention || layer == ple || tensor.shape.size() < 2;
     });
     if (!loader.load_block(BLOCK_TEXT_MODEL, engine)) throw std::runtime_error(loader.last_error());
@@ -144,6 +152,15 @@ LayerDevice::LayerDevice(const std::string& path, uint32_t layer, bool input, co
         const std::string base = std::string(STATE_PREFIX) + ".layer" + std::to_string(layer);
         zeroed(base + ".k", {1, max_doc, config.num_key_value_heads(), config.head_dim()}, dtype::FP16());
         zeroed(base + ".v", {1, max_doc, config.num_key_value_heads(), config.head_dim()}, dtype::FP16());
+        // El indexador QSA del Qwen4: sus claves van con la caché, a cero en cada documento.
+        if (arch.has_qsa()) {
+            QsaState qsa;
+            qsa.allocate(engine, STATE_PREFIX, arch, max_doc, max_doc, layer, layer + 1);
+            for (const std::string& name : {QsaState::key_name(STATE_PREFIX, layer), QsaState::group_name(STATE_PREFIX, layer),
+                                            QsaState::positions_name(STATE_PREFIX), QsaState::mask_name(STATE_PREFIX),
+                                            QsaState::scores_name(STATE_PREFIX)})
+                state.push_back(engine.tensors().get(name));
+        }
     }
 }
 

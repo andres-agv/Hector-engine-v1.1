@@ -64,7 +64,7 @@ public:
     // `wq` sus valores nuevos. `blocks` son sus bytes (HQ44 o hq31_g16), que salen con los
     // códigos cambiados.
     void refine(const Matrix& m, uint32_t expert, uint8_t* blocks, std::vector<double>* wq,
-                const double* h_from = nullptr);
+                const double* h_from = nullptr, double damp = -1.0);   // damp < 0: el de target
     // Los bytes de un tensor del fichero (comprobando que el motor tiene los mismos), y de
     // vuelta al fichero y al motor.
     std::vector<uint8_t> load_bytes(const Matrix& m);
