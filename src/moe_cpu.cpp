@@ -218,6 +218,8 @@ void prepare(const float* x, int columns, Input& out) {
 
 void widen(const uint16_t* half, int count, float* out) { widen_avx2(half, count, out); }
 
+void accumulate(const float* x, float scale, int count, float* sums) { add_scaled(x, scale, count, sums); }
+
 void rows_dot(Format format, const uint8_t* weights, int rows, const Input& input, float* out) {
     rows_avx2(format, weights, rows, input, out);
 }

@@ -8,6 +8,7 @@
 // Graph. Un solo token va por launch_moe_experts_decode, que sí entra.
 
 #include "kernels.hpp"
+#include "moe_prefill_host.hpp"
 #include "hqs_v4_gemv.cuh"
 #include "hqs_v4_short.cuh"
 #include <cuda_fp16.h>
@@ -658,12 +659,15 @@ void run_moe_experts_reference(const half* input, const int32_t* indices, const 
                           stream), "subir pesos");
 
     // Unidades de cada puntero: bytes en los formatos por bloques, elementos en FP16.
+    MoePrefillHostRun host;   // prefill corto: los que no están en VRAM, en la CPU (moe_prefill_host.cu)
+    const bool on_host = cache && moe_prefill_host_plan(host, *cache, slot_of, start, tokens, token_weights, input, L, E, H,
+                                                         gate_up_format, down_format);
     const size_t gate_up_stride = gate_up_format == MoeWeights::FP16 ? size_t(2) * I * H
                                                                      : packed_stride(gate_up_format, 2 * I, H);
     const size_t down_stride = down_format == MoeWeights::FP16 ? size_t(H) * P : packed_stride(down_format, H, P);
     for (int expert = 0; expert < E; ++expert) {
         const int M = int(start[size_t(expert) + 1] - start[size_t(expert)]);
-        if (M == 0) continue;
+        if (M == 0 || (on_host && host.on_host[size_t(expert)])) continue;
         const int32_t* expert_tokens = device_tokens.data + start[size_t(expert)];
         const float* expert_weights = device_weights.data + start[size_t(expert)];
         const size_t count = size_t(M) * H, inner = size_t(M) * P;
@@ -682,6 +686,7 @@ void run_moe_experts_reference(const half* input, const int32_t* indices, const 
         moe_scatter_add_kernel<<<blocks_for(count), MOE_BLOCK, 0, stream>>>(
             rows.data, expert_tokens, expert_weights, sums.data, M, H);
     }
+    if (on_host) moe_prefill_host_finish(host, sums.data, L, H, I, P, act, stream);
     const size_t total = size_t(L) * H;
     moe_narrow_kernel<<<blocks_for(total), MOE_BLOCK, 0, stream>>>(sums.data, output, total);
     // Una espera por capa, no por experto: la caché de expertos sube a sus huecos desde otro stream y

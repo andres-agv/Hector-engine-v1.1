@@ -39,6 +39,8 @@ struct Input {
 };
 void prepare(const float* x, int columns, Input& out);
 void widen(const uint16_t* half, int count, float* out);
+// sums[i] += x[i] · scale, con la misma FMA que la suma del Runner (así run_batch da sus mismos bits).
+void accumulate(const float* x, float scale, int count, float* sums);
 
 // out[r] = fila r de `weights` · entrada, para `rows` filas seguidas.
 void rows_dot(Format format, const uint8_t* weights, int rows, const Input& input, float* out);
@@ -59,6 +61,20 @@ struct Expert {
     float weight = 0.0f;
     float gate_up_factor = 1.0f, down_factor = 1.0f;   // los de nvfp4
 };
+
+// Un experto con varios tokens (el prefill corto): sus filas de entrada en `inputs` y el peso de cada uno.
+struct BatchExpert {
+    const uint8_t* gate_up = nullptr;
+    const uint8_t* down = nullptr;
+    const int32_t* tokens = nullptr;    // [count], filas de `inputs`
+    const float* weights = nullptr;     // [count]
+    int count = 0;
+    float gate_up_factor = 1.0f, down_factor = 1.0f;
+};
+// sums[t] += Σ peso · experto(inputs[t]) sobre los expertos que usa cada token (src/moe_cpu_batch.cpp).
+// `inputs` es [L, H] en FP16 y `sums`, [L, H] en FP32. Cada trozo de pesos se lee una vez para todos sus tokens.
+void run_batch(CpuPool& pool, const Shape& shape, const BatchExpert* experts, int count, const uint16_t* inputs, int L,
+               float* sums);
 
 // Suma ponderada de las salidas de unos cuantos expertos con la misma entrada (FP16).
 class Runner {
