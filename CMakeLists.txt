@@ -486,6 +486,11 @@ add_executable(qwen35_refine tools/hnf/qwen35_refine.cu
     tools/hnf/qwen35_refine/refinador.cu tools/hnf/qwen35_refine/atencion.cu
     tools/hnf/qwen35_refine/uso.cpp)
 target_link_libraries(qwen35_refine PRIVATE helios-gptq)
+# Los logits de todas las posiciones, capa a capa: para medir el KL de modelos que no caben en la GPU
+add_executable(qwen35_logits tools/hnf/qwen35_logits.cu
+    tools/hnf/refine/json.cpp tools/hnf/refine/ficheros.cpp tools/hnf/refine/comprobar.cpp
+    tools/hnf/qwen35_refine/capa.cu)
+target_link_libraries(qwen35_logits PRIVATE helios-gptq)
 
 add_executable(test_gemma4_split tests/test_gemma4_split.cu)
 target_link_libraries(test_gemma4_split PRIVATE helios-engine)

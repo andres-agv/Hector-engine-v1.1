@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstdlib>
 #include <stdexcept>
+#include <vector>
 
 #include "../refine/comprobar.hpp"
 #include "kernels.hpp"
@@ -10,8 +11,6 @@
 namespace helios::qwen35_refine {
 
 using refine::check;
-
-namespace {
 
 EngineConfig engine_config() {
     check(cudaSetDevice(0), "elegir GPU");
@@ -21,10 +20,23 @@ EngineConfig engine_config() {
     return config;
 }
 
+namespace {
+
 int layer_of(const std::string& name) {
     const size_t at = name.find(".layer");
     if (at == std::string::npos) return -1;
     return std::atoi(name.c_str() + at + 6);
+}
+
+// Las posiciones de RoPE de tres ejes (iguales en los tres, solo texto) de `n` tokens desde `first`.
+// Las deja la sesión en _s.rope3 antes de cada pasada; sin ellas la atención giraría todo a la
+// posición 0.
+void set_positions(Engine& engine, const ArchDescriptor& arch, uint32_t first, uint32_t n) {
+    if (!arch.rope_axes3) return;
+    std::vector<int32_t> rows(size_t(n) * 3);
+    for (uint32_t i = 0; i < n; ++i) rows[i * 3] = rows[i * 3 + 1] = rows[i * 3 + 2] = int32_t(first + i);
+    check(cudaMemcpy(engine.tensors().at("_s.rope3").ptr, rows.data(), rows.size() * 4, cudaMemcpyHostToDevice),
+          "posiciones");
 }
 
 }  // namespace
@@ -97,8 +109,9 @@ std::vector<half> embed_calibration(const std::string& path, const ArchDescripto
     return hidden;
 }
 
-LayerDevice::LayerDevice(const std::string& path, uint32_t layer, bool input, const ArchDescriptor& arch)
-    : engine(engine_config()) {
+LayerDevice::LayerDevice(const std::string& path, uint32_t layer, bool input, const ArchDescriptor& arch,
+                         uint32_t max_doc_)
+    : engine(engine_config()), max_doc(max_doc_) {
     kernels::register_all_kernels(engine);
     if (!loader.open(path)) throw std::runtime_error(loader.last_error());
     loader.set_tensor_filter([=](const TensorEntry& tensor) {
@@ -109,9 +122,9 @@ LayerDevice::LayerDevice(const std::string& path, uint32_t layer, bool input, co
     });
     if (!loader.load_block(BLOCK_TEXT_MODEL, engine)) throw std::runtime_error(loader.last_error());
     const ModelConfig& config = loader.config();
-    builder.allocate_scratch(engine, config, arch, 1, MAX_DOC);
+    builder.allocate_scratch(engine, config, arch, 1, max_doc);
     // El embedding va token a token; la PLE del Qwen4 lee los ids del documento entero.
-    engine.tensors().allocate_and_register("ids", {1, input ? 1u : MAX_DOC}, dtype::INT32());
+    engine.tensors().allocate_and_register("ids", {1, input ? 1u : max_doc}, dtype::INT32());
     if (input) return;
     builder.build_embedding_only(arch, "ids");      // solo para que la PLE sepa dónde están los ids
     const auto zeroed = [&](const std::string& name, std::vector<uint32_t> shape, DTypeID type) {
@@ -129,8 +142,8 @@ LayerDevice::LayerDevice(const std::string& path, uint32_t layer, bool input, co
         }
     } else {
         const std::string base = std::string(STATE_PREFIX) + ".layer" + std::to_string(layer);
-        zeroed(base + ".k", {1, MAX_DOC, config.num_key_value_heads(), config.head_dim()}, dtype::FP16());
-        zeroed(base + ".v", {1, MAX_DOC, config.num_key_value_heads(), config.head_dim()}, dtype::FP16());
+        zeroed(base + ".k", {1, max_doc, config.num_key_value_heads(), config.head_dim()}, dtype::FP16());
+        zeroed(base + ".v", {1, max_doc, config.num_key_value_heads(), config.head_dim()}, dtype::FP16());
     }
 }
 
@@ -146,7 +159,7 @@ void run_layer(LayerDevice& device, const ModelConfig& config, const ArchDescrip
                const Calibration& calibration, const std::vector<half>& hidden, std::vector<half>& out,
                Captured* capture) {
     Engine& engine = device.engine;
-    const KVCacheParams cache{STATE_PREFIX, 0, MAX_DOC};
+    const KVCacheParams cache{STATE_PREFIX, 0, device.max_doc};
     const size_t T = calibration.tokens, H = config.hidden_size(), K = arch.moe_top_k;
     const bool streams = arch.has_hc();
     const size_t in_width = streams && layer > 0 ? size_t(arch.hc_count) * H : H;
@@ -169,7 +182,7 @@ void run_layer(LayerDevice& device, const ModelConfig& config, const ArchDescrip
         capture->attn_width = engine.tensors().at(attn_out_name).shape.back();
         capture->attn_input.resize(T * H);
         capture->attn_output.resize(T * capture->attn_width);
-        check(cudaMalloc(&d_attn_input, size_t(MAX_DOC) * H * 2), "entrada de la atención");
+        check(cudaMalloc(&d_attn_input, size_t(device.max_doc) * H * 2), "entrada de la atención");
         norm_weight = static_cast<const half*>(
             engine.tensors().at(arch.prefix + ".layer" + std::to_string(layer) + "." + arch.pre_attn_norm + ".weight").ptr);
     }
@@ -189,6 +202,7 @@ void run_layer(LayerDevice& device, const ModelConfig& config, const ArchDescrip
                              cudaMemcpyDeviceToHost), "bajar entrada de la atención");
         }
         engine.update_device_cache_pos(0, n);
+        set_positions(engine, arch, 0, n);
         CommandBuffer commands = device.builder.build_layer_only(config, arch, layer, 1, n, cache);
         engine.execute(commands);
         engine.sync();
@@ -207,6 +221,35 @@ void run_layer(LayerDevice& device, const ModelConfig& config, const ArchDescrip
         row += n;
     }
     cudaFree(d_attn_input);
+}
+
+void run_layer_stepwise(LayerDevice& device, const ModelConfig& config, const ArchDescriptor& arch, uint32_t layer,
+                        const Calibration& calibration, const std::vector<half>& hidden, std::vector<half>& out) {
+    Engine& engine = device.engine;
+    const size_t T = calibration.tokens, H = config.hidden_size();
+    const bool streams = arch.has_hc();
+    const size_t in_width = streams && layer > 0 ? size_t(arch.hc_count) * H : H;
+    const size_t out_width = streams ? size_t(arch.hc_count) * H : H;
+    const char* const in_name = streams && layer > 0 ? "_s.hc" : "_s.hidden";
+    const char* const out_name = streams ? "_s.hc" : "_s.hidden";
+    out.resize(T * out_width);
+    device.set_rows(1);
+    size_t row = 0;
+    for (const auto& document : calibration.ids) {
+        for (TensorInfo* t : device.state) check(cudaMemset(t->ptr, 0, t->size_bytes), "estado a cero");
+        for (uint32_t p = 0; p < uint32_t(document.size()); ++p, ++row) {
+            check(cudaMemcpy(engine.tensors().at(in_name).ptr, hidden.data() + row * in_width, in_width * 2,
+                             cudaMemcpyHostToDevice), "subir estado");
+            if (arch.has_ple())
+                check(cudaMemcpy(engine.tensors().at("ids").ptr, &document[p], 4, cudaMemcpyHostToDevice), "subir id");
+            engine.update_device_cache_pos(int32_t(p), 1);
+            set_positions(engine, arch, p, 1);
+            const KVCacheParams cache{STATE_PREFIX, p, device.max_doc};
+            engine.execute(device.builder.build_layer_only(config, arch, layer, 1, 1, cache));
+            check(cudaMemcpy(out.data() + row * out_width, engine.tensors().at(out_name).ptr, out_width * 2,
+                             cudaMemcpyDeviceToHost), "bajar estado");
+        }
+    }
 }
 
 }  // namespace helios::qwen35_refine

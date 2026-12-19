@@ -191,6 +191,20 @@ public:
         }
         return cb;
     }
+    // La cabeza sobre todas las filas, para medir (herramientas de logits): la norma final deja
+    // `normed` [seq_len, H]; después, por tandas, las filas [first, first + rows) a `out` [1, rows, V].
+    CommandBuffer build_final_norm_only(const ModelConfig& config, const ArchDescriptor& arch, uint32_t seq_len) {
+        CommandBuffer cb;
+        build_final_norm(cb, config, arch, seq_len);
+        return cb;
+    }
+    CommandBuffer build_logits_rows(const ArchDescriptor& arch, uint32_t first, uint32_t rows, const std::string& out) {
+        CommandBuffer cb;
+        cb.add_matmul(out, S("normed"), WG(arch, arch.lm_head_name.empty() ? arch.embedding_name : arch.lm_head_name));
+        cb.commands().back().set("seq_len", rows);
+        cb.commands().back().set("row_offset", first);
+        return cb;
+    }
     CommandBuffer build_head_only(const ModelConfig& config, const ArchDescriptor& arch, uint32_t seq_len) {
         CommandBuffer cb;
         build_final_norm(cb, config, arch, seq_len);

@@ -32,6 +32,9 @@ Calibration read_calibration(const HTFTokenizer& tokenizer, const fs::path& dir,
 // El embedding de todos los tokens de calibración: la entrada de la capa 0, [tokens, H].
 std::vector<half> embed_calibration(const std::string& path, const ArchDescriptor& arch, const Calibration& calibration);
 
+// La GPU 0 con un stream propio, para un Engine.
+EngineConfig engine_config();
+
 // Una capa de texto en la GPU, o solo el embedding si `input`.
 struct LayerDevice {
     Engine engine;
@@ -39,7 +42,10 @@ struct LayerDevice {
     GraphBuilder builder;
     std::vector<TensorInfo*> state;      // lo que se pone a cero al empezar cada documento
 
-    LayerDevice(const std::string& path, uint32_t layer, bool input, const ArchDescriptor& arch);
+    uint32_t max_doc;                    // el documento más largo que puede pasar
+
+    LayerDevice(const std::string& path, uint32_t layer, bool input, const ArchDescriptor& arch,
+                uint32_t max_doc = MAX_DOC);
     // Los scratch de rango 3 siguen la longitud del documento que se está pasando.
     void set_rows(uint32_t rows);
 };
@@ -61,5 +67,10 @@ struct Captured {
 void run_layer(LayerDevice& device, const ModelConfig& config, const ArchDescriptor& arch, uint32_t layer,
                const Calibration& calibration, const std::vector<half>& hidden, std::vector<half>& out,
                Captured* capture);
+
+// Lo mismo, pero token a token con la caché, como en la generación (sin captura): el camino de
+// decode, que no acumula los errores del prefill en documentos largos.
+void run_layer_stepwise(LayerDevice& device, const ModelConfig& config, const ArchDescriptor& arch, uint32_t layer,
+                        const Calibration& calibration, const std::vector<half>& hidden, std::vector<half>& out);
 
 }  // namespace helios::qwen35_refine
