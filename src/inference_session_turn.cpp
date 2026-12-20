@@ -421,6 +421,21 @@ bool InferenceSession::run_turn(const std::vector<ChatMessage>& messages,
             std::cerr << "[turno] razonamiento cerrado por el texto de la marca, sin su token" << std::endl;
             return true;
         };
+        // Para el registro: los últimos tokens antes de cortar el razonamiento por presupuesto. Si el
+        // modelo ya estaba contestando, se ve aquí con qué había cerrado (o que no cerró).
+        int32_t recent[12] = {};
+        const auto log_cut = [&](const char* branch) {
+            std::string ids, text;
+            const uint32_t count = std::min<uint32_t>(generated, 12);
+            for (uint32_t i = generated - count; i < generated; ++i) {
+                ids += (ids.empty() ? "" : " ") + std::to_string(recent[i % 12]);
+                text += s.tokenizer->decode({recent[i % 12]});
+            }
+            for (char& c : text) if (c == '\n' || c == '\r') c = ' ';
+            std::cerr << "[turno] razonamiento cortado por presupuesto (" << branch << "): " << thinking
+                      << " tokens, tope " << gen.max_thinking_tokens << "; antes: [" << ids << "] «" << text << "»"
+                      << std::endl;
+        };
         bool natural_stop = false;
         while (generated < static_cast<uint32_t>(hard_cap)) {
             if (cancel_flag.load(std::memory_order_relaxed)) {
@@ -460,6 +475,7 @@ bool InferenceSession::run_turn(const std::vector<ChatMessage>& messages,
                     // Presupuesto agotado: el token muestreado se descarta y en su lugar
                     // entra «</think>», en el KV y en el texto. Si el adaptador pidió
                     // greedy a partir del cierre, vale igual cuando lo cierra el motor.
+                    log_cut("abierto en el prompt, a la vista");
                     pending += kWrapUp + s.tokenizer->decode({*s.think_close});
                     if (std::find(greedy_after.begin(), greedy_after.end(), *s.think_close) != greedy_after.end())
                         s.sample_config = s.build_sampling(0.0f);
@@ -471,6 +487,7 @@ bool InferenceSession::run_turn(const std::vector<ChatMessage>& messages,
                 }
             }
 
+            recent[generated % 12] = next;
             if (s.think_open && next == *s.think_open) {
                 in_think = true;
                 close_text.reset();
@@ -482,6 +499,7 @@ bool InferenceSession::run_turn(const std::vector<ChatMessage>& messages,
                 if (s.think_close && (next == *s.think_close || closed_by_text(next))) in_think = false;
                 if (static_cast<int>(thinking) >= gen.max_thinking_tokens &&
                     s.think_close && in_think) {
+                    log_cut("oculto");
                     next = cut_thinking(next);
                     in_think = false;
                     think_cut = true;
