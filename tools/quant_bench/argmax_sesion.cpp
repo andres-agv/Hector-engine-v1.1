@@ -6,7 +6,8 @@
 //     argmax_sesion <modelo.hnf> <ids> <salida.tsv> [<ids> <salida.tsv> ...]
 //
 // Con ARGMAX_LOGITS=<salida.npy> guarda además los logits (float32, [posiciones, vocabulario]) desde
-// la posición ARGMAX_DESDE (0 por defecto), para compare_forced.py; solo con un fichero de ids. Así se
+// la posición ARGMAX_DESDE (0 por defecto), para compare_forced.py; con varios ficheros de ids,
+// ARGMAX_LOGITS es una carpeta y cada uno va a <carpeta>/<salida sin .tsv>.npy. Así se
 // mide la fidelidad de un MoE que no cabe en la gráfica (el Qwen4: tools/quant_bench/README.md).
 #include "src/inference_session.hpp"
 #include <chrono>
@@ -23,10 +24,8 @@ int main(int argc, char** argv) {
         return 1;
     }
     const char* logits_path = getenv("ARGMAX_LOGITS");
-    if (logits_path && argc != 4) {
-        fprintf(stderr, "ARGMAX_LOGITS va con un solo fichero de ids\n");
-        return 1;
-    }
+    // Con varios ficheros de ids, ARGMAX_LOGITS es una carpeta: un <salida sin .tsv>.npy por fichero.
+    const bool logits_dir = logits_path && argc > 4;
     const uint32_t from = getenv("ARGMAX_DESDE") ? uint32_t(atoi(getenv("ARGMAX_DESDE"))) : 0;
     helios::InferenceSession::Config cfg;
     cfg.hnf_path = argv[1];
@@ -47,11 +46,19 @@ int main(int argc, char** argv) {
         const auto t0 = std::chrono::steady_clock::now();
         FILE* npy = nullptr;
         size_t rows = 0;
+        std::string npy_path = logits_path ? logits_path : "";
+        if (logits_dir) {
+            std::string stem = argv[a + 1];
+            const size_t slash = stem.find_last_of("/\\");
+            if (slash != std::string::npos) stem = stem.substr(slash + 1);
+            if (stem.size() > 4 && stem.compare(stem.size() - 4, 4, ".tsv") == 0) stem.resize(stem.size() - 4);
+            npy_path = std::string(logits_path) + "/" + stem + ".npy";
+        }
         const auto on_logits = [&](uint32_t, const std::vector<float>& row) {
             if (!npy) {
                 // Cabecera de .npy v1.0, rellena hasta un múltiplo de 64 con el salto de línea al final.
-                npy = fopen(logits_path, "wb");
-                if (!npy) throw std::runtime_error(std::string("no se puede escribir ") + logits_path);
+                npy = fopen(npy_path.c_str(), "wb");
+                if (!npy) throw std::runtime_error("no se puede escribir " + npy_path);
                 std::string header = "{'descr': '<f4', 'fortran_order': False, 'shape': (" +
                                      std::to_string(ids.size() - from) + ", " + std::to_string(row.size()) + "), }";
                 while ((10 + header.size() + 1) % 64) header += ' ';
@@ -67,7 +74,7 @@ int main(int argc, char** argv) {
         const auto am = logits_path ? s.argmax_each(ids, from, on_logits) : s.argmax_each(ids);
         if (npy) {
             fclose(npy);
-            fprintf(stderr, "%s: logits de %zu posiciones en %s\n", argv[a], rows, logits_path);
+            fprintf(stderr, "%s: logits de %zu posiciones en %s\n", argv[a], rows, npy_path.c_str());
         }
         const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
         FILE* f = fopen(argv[a + 1], "wb");
