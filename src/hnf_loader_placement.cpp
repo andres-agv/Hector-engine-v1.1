@@ -147,6 +147,8 @@ bool HnfLoader::load_tensor(std::ifstream& f, const TensorEntry& entry,
             cudaDeviceGetAttribute(&pageable, cudaDevAttrPageableMemoryAccess,
                                    device);
         }
+        // La tabla la lee la GPU solo con HELIOS_PLE_TABLA=gpu o =anclada (que con HMM nunca
+        // ancló: la RAM que cuenta inference_model.cpp es la de mapearla).
         if (pageable && !(map_table && ngram_table_mode() == NgramTable::Cpu)) {
             const platform::Mapping mapping = platform::map_file_readonly(
                 file_path_, entry.offset, static_cast<size_t>(entry.size));
@@ -162,7 +164,7 @@ bool HnfLoader::load_tensor(std::ifstream& f, const TensorEntry& entry,
             }
         }
         if (!file_mapped && map_table && ngram_table_mode() != NgramTable::Pinned) {
-            // La GPU no lee el mapeo: la CPU copia las filas de cada llamada (PleStaging).
+            // La CPU copia las filas de cada llamada (PleStaging); la GPU no lee el mapeo.
             const platform::Mapping mapping = platform::map_file_readonly(
                 file_path_, entry.offset, static_cast<size_t>(entry.size));
             if (mapping) {

@@ -73,8 +73,10 @@ safetensors; los convierte [Hector-convert-v10](https://github.com/andres-agv/He
   comprobadas capa a capa contra transformers en un modelo sintético pequeño y en
   el 35B-A3B (`tools/qwen4/`). El 35B carga en dos GPUs de 11 y 12 GB y conversa;
   su tabla de n-gramas (160 millones de filas) se lee del HNF mapeado, en IQ4_NL o
-  Q8_0 por bloques de 32. En Windows, donde la GPU no lee ese mapeo, la CPU copia las
-  filas de cada token a un búfer pequeño en vez de anclar los 11 GB de la tabla. La atención
+  Q8_0 por bloques de 32. La CPU pide al sistema las filas de cada token de golpe y las copia a un
+  búfer pequeño, en vez de anclar los 11 GB de la tabla. En Linux la GPU podría leer el mapeo
+  ella misma (`HELIOS_PLE_TABLA=gpu`), pero con texto nuevo cada fila que falta es un fallo de
+  página que trae mucho más del disco: con el 35B hq3 en dos GPUs, 41-54 tok/s frente a 87-96. La atención
   dispersa (QSA) también está: en cada capa de atención un indexador puntúa los grupos de 4 tokens y
   cada consulta mira los 2.048 tokens de los 512 grupos mejores más los de su grupo sin completar
   (`kernels/qsa.cu`, `src/qsa_state.hpp`); el prefill por GEMM y el flash decode leen esa selección.

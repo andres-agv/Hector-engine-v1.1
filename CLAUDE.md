@@ -414,14 +414,16 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
   (`--escalones todo=hq8,head=hq44,experts=hq44,ple=iq4nl --vision`, 34,7 GB, 33 min).
   - La tabla de n-gramas se llama `ple.ngram_table`, va en `iq4nl_b32` o `q8_b32`
     (formatos de bloques de 32, como los GGUF) y el cargador la mapea del fichero.
-    Si la GPU lee memoria paginable (Linux con HMM), la lee el kernel. Si no (Windows),
-    `kernels::PleStaging` espera a los ids, copia sus filas con la CPU a un búfer anclado
-    pequeño y el kernel lee de ahí (2026-12-05). Ese paso sincroniza, así que el decode va
-    sin CUDA Graph (`has_host_synchronized_op`). `HELIOS_PLE_TABLA=anclada` la ancla entera
-    como antes; `=cpu` fuerza la copia por la CPU también con HMM, para compararla. En Linux
-    (2026-12-06, 4070 Ti), los dos caminos dan el mismo texto. La CPU va casi al doble: 52,7/46,8
-    tok/s frente a 27,8/25,2 leyendo la GPU el mapeo por HMM. El valor por defecto no se ha
-    cambiado.
+    `kernels::PleStaging` espera a los ids, pide sus filas al sistema de golpe, las copia con la
+    CPU a un búfer anclado pequeño y el kernel lee de ahí (2026-12-05). Ese paso sincroniza: el
+    decode va en CUDA Graph por tramos, entre las esperas a la CPU. `HELIOS_PLE_TABLA=anclada`
+    la ancla entera donde no hay HMM; `=gpu` hace que con HMM (Linux) la lea el kernel del mapeo.
+    **Desde el 2026-12-20 la CPU es lo de siempre también en Linux** (rama `ple-tabla-cpu`): con
+    HMM cada fila que no está en la caché de disco era un fallo de página que traía mucho más de
+    lo que pide. Qwen4 hq3 en 4070 Ti + 2080 Ti (232 de 256 huecos, 30 GB de RAM, motor
+    2026.12.20.2, 8 preguntas nuevas de 200 tokens por tanda): leyendo la GPU, 41-54 tok/s y
+    107-176 MB del disco por turno; la CPU, 87-96 tok/s y 8-11 MB. Repitiendo las mismas
+    preguntas, ~99 los dos. En Windows no cambia nada: allí ya iba así.
   - La referencia del grande es `tools/qwen4/qwen4_ref_grande.py` (una capa cada vez,
     filas de la tabla sueltas). `qwen35_dump` lo carga con
     `HELIOS_EXPERTOS_GESTIONADOS=1`; con `QWEN35_FORZAR=<volcado>` da el error de

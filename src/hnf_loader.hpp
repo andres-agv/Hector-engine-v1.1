@@ -179,25 +179,27 @@ public:
                detail::embedding_is_lookup_only(entry, tensors_);
     }
     // La tabla de n-gramas del Qwen4 (unos 160 millones de filas de 128 en el 35B): de cada
-    // token se leen 16 filas, así que nunca sube a la VRAM. Va mapeada del fichero: si la GPU
-    // lee memoria paginable (Linux con HMM) la lee el kernel; si no (Windows), la CPU copia
-    // las filas de cada llamada a un búfer anclado pequeño (kernels::PleStaging). Con
-    // HELIOS_PLE_TABLA=anclada va entera a RAM anclada donde no hay HMM, como antes: sin
-    // esperas, pero anclar 11 GB no entra en el tope de memoria compartida de Windows con
-    // 32 GB. HELIOS_PLE_TABLA=cpu fuerza la copia por la CPU también con HMM (para probarla).
+    // token se leen 16 filas, así que nunca sube a la VRAM. Va mapeada del fichero y la CPU
+    // copia las filas de cada llamada a un búfer anclado pequeño (kernels::PleStaging), que
+    // las pide al sistema todas de golpe. En Linux con HMM la GPU podría leer el mapeo ella
+    // misma (HELIOS_PLE_TABLA=gpu, el valor por defecto hasta el 2026-12-20), pero cada fila
+    // que no está en la caché de disco es un fallo de página que trae mucho más de lo que
+    // pide: con texto nuevo leía ~15 veces más del disco y el decode iba a la mitad.
+    // HELIOS_PLE_TABLA=anclada la ancla entera donde no hay HMM: sin esperas, pero 11 GB no
+    // entran en el tope de memoria compartida de Windows con 32 GB.
     static bool is_ngram_table(const TensorEntry& entry) {
         static constexpr char kSuffix[] = ".ple.ngram_table.weight";
         constexpr size_t n = sizeof(kSuffix) - 1;
         return entry.name.size() >= n && entry.name.compare(entry.name.size() - n, n, kSuffix) == 0;
     }
-    enum class NgramTable { Auto, Pinned, Cpu };
+    enum class NgramTable { Cpu, Gpu, Pinned };
     static NgramTable ngram_table_mode() {
         const char* value = getenv("HELIOS_PLE_TABLA");
-        if (!value) return NgramTable::Auto;
+        if (!value) return NgramTable::Cpu;
         const std::string mode(value);
         if (mode == "anclada") return NgramTable::Pinned;
-        if (mode == "cpu") return NgramTable::Cpu;
-        return NgramTable::Auto;
+        if (mode == "gpu") return NgramTable::Gpu;
+        return NgramTable::Cpu;
     }
     // Un tensor de expertos de un MoE que va con caché de expertos.
     bool is_cached_expert(const TensorEntry& entry) const {
