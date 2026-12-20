@@ -9,6 +9,7 @@
 
 #include "kernels.hpp"
 #include "moe_prefill_host.hpp"
+#include "moe_prefill_stage.hpp"
 #include "hqs_v4_gemv.cuh"
 #include "hqs_v4_short.cuh"
 #include <cuda_fp16.h>
@@ -662,6 +663,8 @@ void run_moe_experts_reference(const half* input, const int32_t* indices, const 
     const size_t gate_up_stride = gate_up_format == MoeWeights::FP16 ? size_t(2) * I * H
                                                                      : packed_stride(gate_up_format, 2 * I, H);
     const size_t down_stride = down_format == MoeWeights::FP16 ? size_t(H) * P : packed_stride(down_format, H, P);
+    MoePrefillStage stage(cache, slot_of, start, on_host ? &host.on_host : nullptr, gate_up, gate_up_format,
+                          gate_up_stride, down, down_format, down_stride, stream);   // los de RAM, por un búfer de VRAM
     for (int expert = 0; expert < E; ++expert) {
         const int M = int(start[size_t(expert) + 1] - start[size_t(expert)]);
         if (M == 0 || (on_host && host.on_host[size_t(expert)])) continue;
@@ -672,16 +675,18 @@ void run_moe_experts_reference(const half* input, const int32_t* indices, const 
             input, expert_tokens, gathered.data, M, H);
         // Con caché, el mapa trae el hueco de VRAM o, en negativo, el sitio en la copia de RAM.
         const bool cached = cache && slot_of[size_t(expert)] >= 0;
-        const size_t place = !cache ? size_t(expert)
-                           : cached ? size_t(slot_of[size_t(expert)]) : size_t(-1 - slot_of[size_t(expert)]);
-        expert_matmul(gathered.data, cached ? cache->gate_up : gate_up, gate_up_format, place, gate_up_stride, dequant.data,
+        size_t place = !cache ? size_t(expert)
+                     : cached ? size_t(slot_of[size_t(expert)]) : size_t(-1 - slot_of[size_t(expert)]);
+        const auto from = stage.take(expert, cached ? cache->gate_up : gate_up, cached ? cache->down : down, place);
+        expert_matmul(gathered.data, from.gate_up, gate_up_format, place, gate_up_stride, dequant.data,
                       gate_up_out.data, M, H, 2 * I, stream, gate_up_factor[size_t(expert)]);
         moe_gate_up_mul_kernel<<<blocks_for(inner), MOE_BLOCK, 0, stream>>>(gate_up_out.data, hidden.data, M, I, P,
                                                                             act);
-        expert_matmul(hidden.data, cached ? cache->down : down, down_format, place, down_stride, dequant.data, rows.data,
+        expert_matmul(hidden.data, from.down, down_format, place, down_stride, dequant.data, rows.data,
                       M, P, H, stream, down_factor[size_t(expert)]);
         moe_scatter_add_kernel<<<blocks_for(count), MOE_BLOCK, 0, stream>>>(
             rows.data, expert_tokens, expert_weights, sums.data, M, H);
+        stage.done();
     }
     if (on_host) moe_prefill_host_finish(host, sums.data, L, H, I, P, act, stream);
     const size_t total = size_t(L) * H;

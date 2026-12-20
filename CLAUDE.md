@@ -391,6 +391,23 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
     cambiar (con el Qwen4, 2 de 8 respuestas en una tirada, ninguna en otra). Por eso va apagado hasta decidirlo;
   - pruebas: `MoeCpuTest` compara `run_batch` con el `Runner` de un token (iguales bit a bit). El sintético del
     MiniCPM5 no lo prueba (sus expertos no van en HQ44/HQ52).
+- **Prefill: los expertos de RAM pasan por un búfer de VRAM** (2026-12-20, sin commit; `HELIOS_PREFILL_SUBIDA=0` lo
+  apaga):
+  - con el Qwen4 35B en la 4070 Ti (Windows, 89 de 256 huecos) el prefill tenía la tarjeta a 50 W de 285: en cada
+    tanda `run_moe_experts_reference` leía desde el kernel los expertos que no están en VRAM, y un kernel que lee RAM
+    anclada cruza el PCIe a unos 4 GB/s (0,50 ms por experto de 1,9 MB en el decode con `HELIOS_RESERVA_DIRECTA=1`);
+  - ahora suben con `cudaMemcpyAsync` por otro stream a un búfer de 16 sitios (`kernels/moe_prefill_stage.*`, unos
+    30 MiB) mientras la tarjeta calcula los anteriores; cada sitio se reutiliza cuando su ocupante ha acabado (dos
+    eventos por sitio). Si el búfer no cabe, se lee de la RAM como antes;
+  - la caché lo registra por capa solo si la copia de RAM es memoria anclada: reserva, anillo del mapeo o copia
+    completa (`cudaHostGetFlags`). Con el fichero mapeado (Linux, HMM) no cambia nada;
+  - medido en esa 4070 Ti (placa B450, PCIe 3.0), mismo binario con y sin: 4.239 tokens de 10,3 a 6,5 s en reserva y
+    de 18,8 a 14,4 s en mapeo; un mensaje de 38 tokens de 1,2 a 0,88 s. Mismo texto con y sin, y que la release
+    2026.12.15.1. El decode no pasa por aquí;
+  - lo que queda es ancho de banda: cada tanda de 1.024 tokens vuelve a subir los 167 expertos que faltan por capa
+    (13 GB por tanda, a ~12 GB/s de PCIe 3.0). Bajarlo pide tandas más largas (más VRAM de trabajo, menos huecos);
+  - pruebas: `Gemma4MoeTest` compara el búfer, bit a bit, con todos en VRAM y con leer de la RAM (32 expertos por 16
+    sitios). Sin probar: Linux, dos GPUs, copia completa, Inkling 2 (NVFP4) y junto a `HELIOS_PREFILL_CPU=1`.
 - **Lo que describe al modelo va en el HNF** (decidido el 2026-12-04): el motor lo
   lee y lo cuenta, no lo lleva escrito. Aplicado a los modelos ChatML el 2026-12-05:
   el conversor (Hector-convert-v10) guarda las marcas del chat como propiedades `chat_*`

@@ -6,6 +6,7 @@
 #include "expert_cache_cpu.hpp"
 #include "expert_cache_disk.hpp"
 #include "../kernels/kernels.hpp"
+#include "../kernels/moe_prefill_stage.hpp"
 
 #include <algorithm>
 #include <cstdlib>
@@ -234,6 +235,13 @@ void ExpertCache::build_layers(const ArchDescriptor& arch, const std::vector<uin
             view(GraphBuilder::expert_cache_name(arch, layers_[i].index, record_name(v)), records_ + (i * visits_ + v) * K_, K_);
         push_map(i);
         if (mapeo_ || reserve_before_) kernels::set_moe_fetch_hook(maps_ + i * E, &ExpertCache::fetch_hook, this);
+        // Prefill: los que no están en VRAM suben a un búfer de la tarjeta (moe_prefill_stage.hpp) si su copia
+        // de RAM es memoria anclada: la reserva, el anillo del mapeo o la copia completa. El fichero mapeado, no.
+        unsigned int flags = 0;
+        bool pinned = reserve_ || mapeo_;
+        if (!pinned && cudaHostGetFlags(&flags, const_cast<uint8_t*>(layers_[i].gate_up.all)) == cudaSuccess) pinned = true;
+        else if (!pinned) (void)cudaGetLastError();
+        kernels::set_moe_prefill_stage(maps_ + i * E, pinned);
     }
 }
 
@@ -266,6 +274,7 @@ void ExpertCache::release() {
     }
     if (maps_) {
         for (size_t i = 0; i < layers_.size(); ++i) kernels::set_moe_fetch_hook(maps_ + i * E_, nullptr, nullptr);
+        for (size_t i = 0; i < layers_.size(); ++i) kernels::set_moe_prefill_stage(maps_ + i * E_, false);
     }
     for (const platform::Mapping& mapping : mappings_) platform::unmap(mapping.base, mapping.size);
     mappings_.clear();

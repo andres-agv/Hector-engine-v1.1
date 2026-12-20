@@ -1,5 +1,6 @@
 #include "kernels.hpp"
 #include "hqs_v4_gemv.cuh"
+#include "moe_prefill_stage.hpp"
 
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
@@ -586,6 +587,80 @@ void test_split_matches_one_pass() {
     cudaStreamDestroy(stream);
 }
 
+// El prefill con caché: los expertos que no están en VRAM pasan por un búfer de la tarjeta
+// (kernels/moe_prefill_stage.cu) en vez de leerse de la RAM desde el kernel. Tiene que dar lo mismo, bit a
+// bit, que con todos en VRAM y que leyéndolos de la RAM. Faltan 32, el doble de los sitios del búfer, así
+// que cada sitio se reutiliza; uno de ellos sale en todos los tokens (GEMM) y los demás en uno o dos (GEMV).
+void test_prefill_stage_matches() {
+    constexpr int E = 40, K = 4, L = 32, H = 512, I = 176, P = 256, SLOTS = 8;
+    std::mt19937 rng(47);
+    const size_t gate_up_stride = size_t(2) * I * (H / 256) * hqs_v4::BLOCK_BYTES;
+    const size_t down_stride = size_t(H) * (P / 256) * helios::hqs::HQ52_BLOCK_SIZE;
+    const std::vector<uint8_t> gate_up = random_hq44(rng, size_t(E) * 2 * I * (H / 256));
+    const std::vector<uint8_t> down = random_hq52(rng, size_t(E) * H * (P / 256));
+    uint8_t* dgate_up = upload(gate_up);
+    uint8_t* ddown = upload(down);
+    // Uno de cada cinco en VRAM; los demás, seguidos en RAM anclada, como la reserva.
+    uint8_t* cache_gate_up = device_array<uint8_t>(SLOTS * gate_up_stride);
+    uint8_t* cache_down = device_array<uint8_t>(SLOTS * down_stride);
+    void* host_gate_up = nullptr;
+    void* host_down = nullptr;
+    cuda_require(cudaHostAlloc(&host_gate_up, (E - SLOTS) * gate_up_stride, cudaHostAllocMapped), "anclar gate_up");
+    cuda_require(cudaHostAlloc(&host_down, (E - SLOTS) * down_stride, cudaHostAllocMapped), "anclar down");
+    std::vector<int32_t> map(E);
+    int slot = 0, place = 0;
+    for (int e = 0; e < E; ++e) {
+        if (e % 5 == 0) {
+            cuda_require(cudaMemcpy(cache_gate_up + slot * gate_up_stride, gate_up.data() + e * gate_up_stride,
+                                    gate_up_stride, cudaMemcpyHostToDevice), "hueco gate_up");
+            cuda_require(cudaMemcpy(cache_down + slot * down_stride, down.data() + e * down_stride, down_stride,
+                                    cudaMemcpyHostToDevice), "hueco down");
+            map[size_t(e)] = slot++;
+        } else {
+            std::memcpy(static_cast<uint8_t*>(host_gate_up) + place * gate_up_stride, gate_up.data() + e * gate_up_stride,
+                        gate_up_stride);
+            std::memcpy(static_cast<uint8_t*>(host_down) + place * down_stride, down.data() + e * down_stride, down_stride);
+            map[size_t(e)] = -1 - place++;
+        }
+    }
+    MoeExpertCache cache;
+    cache.slot_map = upload(map);
+    cache.gate_up = cache_gate_up;
+    cache.down = cache_down;
+
+    std::vector<float> rows(size_t(L) * H);
+    for (float& value : rows) value = float(int(rng() % 2001) - 1000) * 1.0e-3f;
+    half* dinput = upload(halves(rows));
+    std::vector<int32_t> ids;
+    std::vector<float> weights;
+    for (int t = 0; t < L; ++t) {
+        for (int32_t id : {0, 1, 2 + t % 19, 21 + (t * 7) % 19}) ids.push_back(id);
+        for (float w : {0.4f, 0.3f, 0.2f, 0.1f}) weights.push_back(w);
+    }
+    int32_t* dids = upload(ids);
+    float* dweights = upload(weights);
+    half* dout = device_array<half>(size_t(L) * H);
+    cudaStream_t stream;
+    cuda_require(cudaStreamCreate(&stream), "stream");
+    const auto run = [&](const void* all_gate_up, const void* all_down, const MoeExpertCache* with) {
+        run_moe_experts_reference(dinput, dids, dweights, all_gate_up, MoeWeights::HQ44, all_down, MoeWeights::HQ52, dout,
+                                  L, E, K, H, I, P, stream, {}, with);
+        return floats(download(dout, size_t(L) * H));
+    };
+    const auto expected = run(dgate_up, ddown, nullptr);
+    require(run(host_gate_up, host_down, &cache) == expected, "prefill leyendo de la RAM: otro resultado");
+    set_moe_prefill_stage(cache.slot_map, true);
+    require(moe_prefill_stage_registered(cache.slot_map), "el búfer del prefill no quedó registrado");
+    for (int repeat = 0; repeat < 3; ++repeat) {
+        require(run(host_gate_up, host_down, &cache) == expected, "prefill por el búfer de VRAM: otro resultado");
+    }
+    set_moe_prefill_stage(cache.slot_map, false);
+    std::cout << "  prefill con " << E - SLOTS << " expertos por el bufer de VRAM: igual bit a bit" << std::endl;
+    cudaStreamDestroy(stream);
+    cudaFreeHost(host_gate_up);
+    cudaFreeHost(host_down);
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -600,6 +675,7 @@ int main(int argc, char** argv) {
     test_hq44_decode_follows_the_indices<512, 512>();
     test_hq52_down_next_to_hq44();
     test_split_matches_one_pass();
+    test_prefill_stage_matches();
     std::cout << "Gemma 4 MoE OK" << std::endl;
     return 0;
 }

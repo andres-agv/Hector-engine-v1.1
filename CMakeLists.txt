@@ -246,6 +246,7 @@ set(KERNEL_SOURCES
     kernels/moe.cu
     kernels/moe_split.cu
     kernels/moe_prefill_host.cu
+    kernels/moe_prefill_stage.cu
     kernels/moe_fp4.cu
     kernels/moe_route.cu
     kernels/moe_shared.cu
