@@ -991,6 +991,18 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
   no sirve para probarlo: se niega a cargar él solo. Pendiente: pedir el búfer de descompresión del
   prefill al cargar (hay que saber qué matrices se descomprimen; un tamaño mal calculado desperdicia
   cientos de MiB en una tarjeta de 8 GB).
+- **El cierre del razonamiento también se busca en el texto** (2026-12-20, rama `cierre-razonamiento`):
+  Hex vio con el MiniCPM5 15B, en modo agente y en un turno largo con herramientas, la respuesta cortada a
+  media palabra y seguida de la frase del límite de razonamiento («El proyecto es una aplicación Java c I
+  have reached my thinking limit…»). Esa frase solo sale a la vista por la rama `inline_think` del turno
+  (`generation.thinking_open`), así que el motor seguía dando el razonamiento por abierto mientras el modelo
+  ya contestaba. En el tokenizer de MiniCPM5 `</think>` es un token añadido que no es especial, y el modelo
+  puede escribirlo con trozos corrientes; el motor solo miraba el id. Ahora `ThinkCloseText`
+  (`src/think_close_text.hpp`) mira además el texto de los tokens, en las dos ramas (`inline_think` e
+  `in_think`), y el registro dice «razonamiento cerrado por el texto de la marca» cuando actúa.
+  `ThinkCloseTest` lo prueba sin modelo. Con el Qwen4 hq3, razonando con presupuesto de 48 y de 1.500, todo
+  sigue igual y no actúa. **Sin reproducir el fallo** (en este equipo no está el MiniCPM5): que la causa sea
+  esa es una hipótesis; si el modelo no escribe ningún cierre, esto no lo arregla.
 
 ## Limpieza pendiente, por orden
 

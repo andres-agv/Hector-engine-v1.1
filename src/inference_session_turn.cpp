@@ -3,9 +3,11 @@
 // una parada, con el presupuesto de pensamiento y el cierre del turno.
 
 #include "inference_session_internal.hpp"
+#include "think_close_text.hpp"
 
 #include <algorithm>
 #include <chrono>
+#include <iostream>
 #include <string>
 
 #include <cuda_fp16.h>
@@ -412,6 +414,13 @@ bool InferenceSession::run_turn(const std::vector<ChatMessage>& messages,
             for (int32_t t : tail) out = s.forward_one(t, stream);
             return out;
         };
+        // El cierre escrito con trozos corrientes en vez de con su token cuenta igual (think_close_text.hpp).
+        ThinkCloseText close_text(s.think_close ? s.tokenizer->decode({*s.think_close}) : std::string());
+        const auto closed_by_text = [&](int32_t token) {
+            if (!close_text.feed(s.tokenizer->decode({token}))) return false;
+            std::cerr << "[turno] razonamiento cerrado por el texto de la marca, sin su token" << std::endl;
+            return true;
+        };
         bool natural_stop = false;
         while (generated < static_cast<uint32_t>(hard_cap)) {
             if (cancel_flag.load(std::memory_order_relaxed)) {
@@ -445,7 +454,7 @@ bool InferenceSession::run_turn(const std::vector<ChatMessage>& messages,
             }
 
             if (inline_think) {
-                if (next == *s.think_close) {
+                if (next == *s.think_close || closed_by_text(next)) {
                     inline_think = false;
                 } else if (static_cast<int>(++thinking) > gen.max_thinking_tokens) {
                     // Presupuesto agotado: el token muestreado se descarta y en su lugar
@@ -462,12 +471,15 @@ bool InferenceSession::run_turn(const std::vector<ChatMessage>& messages,
                 }
             }
 
-            if (s.think_open && next == *s.think_open) in_think = true;
+            if (s.think_open && next == *s.think_open) {
+                in_think = true;
+                close_text.reset();
+            }
 
             if (in_think) {
                 thinking++;
                 if ((thinking % 16) == 0 && on_thinking) on_thinking(thinking);
-                if (s.think_close && next == *s.think_close) in_think = false;
+                if (s.think_close && (next == *s.think_close || closed_by_text(next))) in_think = false;
                 if (static_cast<int>(thinking) >= gen.max_thinking_tokens &&
                     s.think_close && in_think) {
                     next = cut_thinking(next);
