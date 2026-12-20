@@ -29,6 +29,7 @@ int env_int(const char* name, int otherwise) {
 moe_cpu::Format format_of(kernels::MoeWeights w) {
     return w == kernels::MoeWeights::HQ44    ? moe_cpu::Format::HQ44
            : w == kernels::MoeWeights::HQ52  ? moe_cpu::Format::HQ52
+           : w == kernels::MoeWeights::HQ31G16 ? moe_cpu::Format::HQ31G16
            : w == kernels::MoeWeights::NVFP4 ? moe_cpu::Format::NVFP4
            : w == kernels::MoeWeights::MXFP8 ? moe_cpu::Format::MXFP8
                                              : moe_cpu::Format::None;
@@ -41,7 +42,9 @@ bool ExpertCache::set_cpu_compute() {
     for (const Layer& layer : layers_) {
         for (const char* which : {"gate_up", "down"}) {
             const DTypeID type = engine_.tensors().at(expert_name(arch_prefix_, layer.index, which)).dtype;
-            if (type != dtype::HQ44() && type != dtype::HQ52() && type != dtype::NVFP4() && type != dtype::MXFP8()) return false;
+            if (type != dtype::HQ44() && type != dtype::HQ52() && type != dtype::HQ31G16() && type != dtype::NVFP4() &&
+                type != dtype::MXFP8())
+                return false;
         }
     }
     cpu_ = std::make_unique<ExpertCpu>(*this);

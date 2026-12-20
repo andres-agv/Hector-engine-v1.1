@@ -126,7 +126,7 @@ HELIOS_AVX2 void add_scaled(const float* x, float scale, int count, float* sums)
 HELIOS_AVX2 void rows_avx2(Format format, const uint8_t* weights, int rows, const Input& input, float* out) {
     const size_t stride = row_bytes(format, input.columns);
     const auto row = format == Format::HQ44 ? row_hq44 : format == Format::HQ52 ? row_hq52
-                   : format == Format::NVFP4 ? row_nvfp4 : row_mxfp8;
+                   : format == Format::HQ31G16 ? row_hq31g16 : format == Format::NVFP4 ? row_nvfp4 : row_mxfp8;
     for (int r = 0; r < rows; ++r) out[r] = row(weights + size_t(r) * stride, input);
 }
 
@@ -187,7 +187,7 @@ bool supported() {
 }
 
 Format format_named(const std::string& dtype) {
-    return dtype == "hq44" ? Format::HQ44 : dtype == "hq52" ? Format::HQ52
+    return dtype == "hq44" ? Format::HQ44 : dtype == "hq52" ? Format::HQ52 : dtype == "hq31_g16" ? Format::HQ31G16
          : dtype == "nvfp4" ? Format::NVFP4 : dtype == "mxfp8" ? Format::MXFP8 : Format::None;
 }
 
@@ -195,6 +195,7 @@ size_t block_bytes(Format format) {
     switch (format) {
         case Format::HQ44: return size_t(HQ44_BYTES);
         case Format::HQ52: return size_t(HQ52_BYTES);
+        case Format::HQ31G16: return 120;
         case Format::NVFP4: return 8 * 18;
         case Format::MXFP8: return 8 * 33;
         case Format::None: break;

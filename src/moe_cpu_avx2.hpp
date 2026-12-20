@@ -28,6 +28,8 @@ HELIOS_AVX2 inline void prefetch_ahead(const uint8_t* block) {
 // Una fila de nvfp4 o mxfp8 · entrada, sin el factor del experto.
 HELIOS_AVX2 float row_nvfp4(const uint8_t* row, const Input& in);
 HELIOS_AVX2 float row_mxfp8(const uint8_t* row, const Input& in);
+// Una fila de hq31_g16 · entrada.
+HELIOS_AVX2 float row_hq31g16(const uint8_t* block, const Input& in);
 
 }  // namespace moe_cpu
 }  // namespace helios

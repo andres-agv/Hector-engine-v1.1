@@ -1,7 +1,7 @@
 // Expertos de un MoE calculados en la CPU, para los que no están en la VRAM.
 //
-// Formatos: hq44 y hq52 (kernels/hqs_v4_gemv.cuh y hqs_common.cuh), y nvfp4 y mxfp8, los de
-// Inkling 2 (kernels/moe_fp4.cu; src/moe_cpu_fp4.cpp). Pide
+// Formatos: hq44 y hq52 (kernels/hqs_v4_gemv.cuh y hqs_common.cuh), hq31_g16 (src/moe_cpu_hq3.cpp),
+// y nvfp4 y mxfp8, los de Inkling 2 (kernels/moe_fp4.cu; src/moe_cpu_fp4.cpp). Pide
 // AVX2, FMA y F16C, que se miran al ejecutar (el motor se compila para x86-64-v2).
 //
 // La entrada pasa a 16 bits por superbloque de 256 y cada superbloque se suma entero en 32 bits:
@@ -20,7 +20,7 @@ class CpuPool;
 
 namespace moe_cpu {
 
-enum class Format : uint8_t { None, HQ44, HQ52, NVFP4, MXFP8 };
+enum class Format : uint8_t { None, HQ44, HQ52, NVFP4, MXFP8, HQ31G16 };
 enum class Activation : uint8_t { Gelu, Silu, Inkling };
 
 bool supported();                       // ¿tiene esta CPU lo que hace falta?

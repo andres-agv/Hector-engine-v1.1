@@ -44,6 +44,14 @@ double weight_fp(Format f, const uint8_t* row, int columns, int k) {
     return (code & 8 ? -values[code & 7] : values[code]) * fp8(row[columns / 2 + k / 16]);
 }
 double weight(Format f, const uint8_t* b, int k) {
+    if (f == Format::HQ31G16) {
+        const int g = k / 16, shift = g % 2 == 0 ? 4 : 0;
+        const int s = b[8 + g / 2] >> shift & 15, m = b[16 + g / 2] >> shift & 15;
+        const int at = 24 + k / 8 * 3;
+        const unsigned bits = b[at] | unsigned(b[at + 1]) << 8 | unsigned(b[at + 2]) << 16;
+        const int q = int(bits >> (k % 8 * 3) & 7);
+        return q * half_at(b) * s / 105.0 + half_at(b + 4) + half_at(b + 2) * m / 15.0;
+    }
     if (f == Format::HQ52)
         return (double(field5(b + 24 + k / 8 * 5, k % 8 * 5)) - 16) * half_at(b) * field5(b + 4, k / 8 * 5) / 31.0;
     const int code = k & 1 ? b[24 + k / 2] >> 4 : b[24 + k / 2] & 15;
@@ -52,7 +60,8 @@ double weight(Format f, const uint8_t* b, int k) {
 
 bool is_fp(Format f) { return f == Format::NVFP4 || f == Format::MXFP8; }
 const char* name_of(Format f) {
-    return f == Format::HQ44 ? "hq44" : f == Format::HQ52 ? "hq52" : f == Format::NVFP4 ? "nvfp4" : "mxfp8";
+    return f == Format::HQ44 ? "hq44" : f == Format::HQ52 ? "hq52" : f == Format::HQ31G16 ? "hq31_g16"
+         : f == Format::NVFP4 ? "nvfp4" : "mxfp8";
 }
 
 std::vector<uint8_t> random_weights(Format f, size_t rows, int columns, std::mt19937& rng) {
@@ -75,6 +84,11 @@ std::vector<uint8_t> random_weights(Format f, size_t rows, int columns, std::mt1
         const uint16_t low = __half_as_ushort(__float2half(scale(rng) * 7.5f));
         std::memcpy(&w[b * bytes], &d, 2);
         std::memcpy(&w[b * bytes + 2], &low, 2);
+        if (f == Format::HQ31G16) {
+            // min_base, el mínimo de todo el superbloque (negativo, como el que guarda el convertidor).
+            const uint16_t base = __half_as_ushort(__float2half(-scale(rng) * 4.0f));
+            std::memcpy(&w[b * bytes + 4], &base, 2);
+        }
     }
     return w;
 }
@@ -106,7 +120,9 @@ void test_rows(Format f, int columns, bool extreme) {
     for (auto& v : x) v = extreme ? 3.0f : normal(rng) * (rng() % 101 == 0 ? 30.0f : 1.0f);
     if (extreme) {
         // Códigos y escalas al máximo y una entrada constante: la suma entera más grande posible.
-        for (size_t b = 0; b < w.size(); b += moe_cpu::block_bytes(f)) std::memset(&w[b + 4], 0xFF, moe_cpu::block_bytes(f) - 4);
+        // hq31_g16 guarda min_base en los bytes 4-5: se deja como está.
+        const size_t from = f == Format::HQ31G16 ? 6 : 4;
+        for (size_t b = 0; b < w.size(); b += moe_cpu::block_bytes(f)) std::memset(&w[b + from], 0xFF, moe_cpu::block_bytes(f) - from);
     }
     moe_cpu::Input input;
     moe_cpu::prepare(x.data(), columns, input);
@@ -174,7 +190,8 @@ template <typename T> T* to_device(const std::vector<T>& v) {
 }
 
 MoeWeights moe_weights(Format f) {
-    return f == Format::HQ44 ? MoeWeights::HQ44 : f == Format::HQ52 ? MoeWeights::HQ52 : f == Format::NVFP4 ? MoeWeights::NVFP4 : MoeWeights::MXFP8;
+    return f == Format::HQ44 ? MoeWeights::HQ44 : f == Format::HQ52 ? MoeWeights::HQ52 : f == Format::HQ31G16 ? MoeWeights::HQ31G16
+         : f == Format::NVFP4 ? MoeWeights::NVFP4 : MoeWeights::MXFP8;
 }
 
 void test_hybrid(Format gate_format, Format down_format, MoeActivation act, int H, int I, int P) {
@@ -255,7 +272,7 @@ int main() {
             std::cout << "SALTADA: esta CPU no tiene AVX2, FMA y F16C" << std::endl;
             return 0;
         }
-        for (Format f : {Format::HQ44, Format::HQ52})
+        for (Format f : {Format::HQ44, Format::HQ52, Format::HQ31G16})
             for (int columns : {256, 512, 2048, 2816}) {
                 test_rows(f, columns, false);
                 test_rows(f, columns, true);
@@ -265,6 +282,8 @@ int main() {
         test_hybrid(Format::HQ44, Format::HQ52, true, 2048, 512, 512);    // Qwen 3.6 y Qwen4 35B
         test_hybrid(Format::HQ44, Format::HQ44, true, 2048, 512, 512);
         test_hybrid(Format::HQ44, Format::HQ52, false, 2816, 704, 768);   // Gemma 4 26B
+        test_hybrid(Format::HQ31G16, Format::HQ44, true, 2048, 512, 512);   // Qwen4 35B hq3, capas 0-23
+        test_hybrid(Format::HQ31G16, Format::HQ31G16, true, 2048, 512, 512);
         test_hybrid(Format::NVFP4, Format::NVFP4, MoeActivation::inkling(10.0f, 10.0f), 2048, 1152, 1152);   // Inkling 2
         test_hybrid(Format::MXFP8, Format::MXFP8, MoeActivation::inkling(10.0f, 10.0f), 2048, 1152, 1152);
     } catch (const std::exception& e) {

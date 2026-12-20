@@ -191,6 +191,7 @@ set(ENGINE_SOURCES
     src/expert_cache_profile.cpp
     src/moe_cpu.cpp
     src/moe_cpu_fp4.cpp
+    src/moe_cpu_hq3.cpp
     src/cpu_pool.cpp
     src/inference_session.cpp
     src/inference_model.cpp
