@@ -316,7 +316,7 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
   temperatura 0 el texto puede variar entre repeticiones. `MoeCpuTest` lo compara con la GPU.
   Falta: medir la calidad contra la referencia, la 2080 Ti, contexto largo, los modos completa y
   reserva, y hq31 (MiniCPM5 hq31e).
-  **`auto` mira además si compensa** (2026-12-20, rama `expertos-cpu-auto`, sin fusionar; `src/expert_cpu_rule.*`):
+  **`auto` mira además si compensa** (2026-12-20; `src/expert_cpu_rule.*`):
   - al cargar mide el enlace (una copia de 64 MiB a la tarjeta) y la CPU (24 expertos hq44 con sus hilos), y
     estima los megas de expertos por token que faltan en VRAM según cuántos caben. Usa la CPU solo si
     calcularlos sale un 15 % más barato que subirlos; el registro dice las cifras y la decisión. `1` la sigue
