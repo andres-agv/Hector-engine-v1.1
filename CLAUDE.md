@@ -391,7 +391,7 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
     cambiar (con el Qwen4, 2 de 8 respuestas en una tirada, ninguna en otra). Por eso va apagado hasta decidirlo;
   - pruebas: `MoeCpuTest` compara `run_batch` con el `Runner` de un token (iguales bit a bit). El sintético del
     MiniCPM5 no lo prueba (sus expertos no van en HQ44/HQ52).
-- **Prefill: los expertos de RAM pasan por un búfer de VRAM** (2026-12-20, sin commit; `HELIOS_PREFILL_SUBIDA=0` lo
+- **Prefill: los expertos de RAM pasan por un búfer de VRAM** (2026-12-20, rama `prefill-subida`, sin fusionar; `HELIOS_PREFILL_SUBIDA=0` lo
   apaga):
   - con el Qwen4 35B en la 4070 Ti (Windows, 89 de 256 huecos) el prefill tenía la tarjeta a 50 W de 285: en cada
     tanda `run_moe_experts_reference` leía desde el kernel los expertos que no están en VRAM, y un kernel que lee RAM

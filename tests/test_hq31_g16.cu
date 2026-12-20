@@ -161,10 +161,12 @@ void check_format(int group) {
 // Experts [E, N, K] in hq31_g16; three slots ask for experts 3, 0 and 3 (each with its own input).
 // First straight from the tensor; then with a cache map where expert 3 sits in VRAM slot 1 and
 // expert 0 is read from place 2 of the RAM copy (-1 - 2), as the expert cache leaves them.
-void check_moe_indexed() {
+// K picks the kernel: rows of 2, 4 and 8 superblocks have one each with every load in flight, and
+// 768 (3 superblocks) takes the one that loops; 21 rows leave a block that is not full.
+void check_moe_indexed(int K, int N) {
     using namespace helios;
     const Layout layout(16);
-    constexpr int E = 4, K = 512, N = 24, SLOTS = 3;
+    constexpr int E = 4, SLOTS = 3;
     std::mt19937 rng(77);
     const std::vector<uint8_t> weights = random_weights(layout, E * N, K, rng);
     const size_t stride = size_t(N) * (K / 256) * layout.block;
@@ -210,7 +212,7 @@ void check_moe_indexed() {
         double worst = 0.0;
         for (size_t i = 0; i < output.size(); ++i)
             worst = std::max(worst, std::fabs(double(__half2float(output[i])) - reference[i]));
-        std::printf("hq31_g16 MoE %s: max error %.4g (rms %.3g)\n", cached ? "cache" : "direct", worst, rms);
+        std::printf("hq31_g16 MoE %dx%d %s: max error %.4g (rms %.3g)\n", N, K, cached ? "cache" : "direct", worst, rms);
         require(worst <= 2e-3 * rms, std::string("hq31_g16 MoE GEMV differs from the CPU decoder (") +
                                          (cached ? "cache" : "direct") + ")");
     }
@@ -231,7 +233,7 @@ int main() {
         require(DTypeRegistry::canonical_name("hq31_g16") == "hq31_g16", "hq31_g16 keeps its name");
         check_format(8);
         check_format(16);
-        check_moe_indexed();
+        for (const int K : {512, 768, 1024, 2048}) check_moe_indexed(K, K == 768 ? 21 : 24);
     } catch (const std::exception& e) {
         std::cerr << "FAIL: " << e.what() << std::endl;
         return 1;
