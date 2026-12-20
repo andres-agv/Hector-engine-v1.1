@@ -1003,6 +1003,18 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
   `ThinkCloseTest` lo prueba sin modelo. Con el Qwen4 hq3, razonando con presupuesto de 48 y de 1.500, todo
   sigue igual y no actúa. **Sin reproducir el fallo** (en este equipo no está el MiniCPM5): que la causa sea
   esa es una hipótesis; si el modelo no escribe ningún cierre, esto no lo arregla.
+- **Gemma 4: su razonamiento cuenta y tiene presupuesto** (2026-12-20):
+  Hex vio que todas las peticiones de Gemma decían «0 pensando» y que el 26B razonó 4 × 1.024 tokens seguidos
+  sin escribir nada visible. `finish_graph_model` no fijaba `think_open`/`think_close` en Gemma (había un
+  `if (!s.is_gemma4)`), así que ni contaba ni cortaba, tampoco con `thinking_open` (las continuaciones de Hex).
+  Ahora se fijan (`<|channel>` y `<channel|>`). En Gemma el razonamiento que abre el modelo sigue a la vista
+  (el cliente lo separa por las marcas) y va por la rama `inline_think`; con `max_thinking_tokens` a 0 no se
+  toca. De paso, el formato propio sin razonar pone ya en el prompt el canal vacío (`chat_assistant_no_thinking`)
+  y la respuesta no empieza con las marcas. Probado con el 26B por `helios_runtime`: continuación abierta con
+  tope 40, cortada a los 41 con la frase y el cierre, y la respuesta detrás; con tope 2.000 cierra sola (145
+  contados); abriendo el modelo, 2 contados (el 26B apenas razona con esa pregunta). Sin pasar las pruebas de
+  Gemma de CTest (piden el E4B, que no está en este equipo): `SessionIsolationTest` y las del runtime pueden
+  notar el cambio del prompt sin razonar.
 
 ## Limpieza pendiente, por orden
 

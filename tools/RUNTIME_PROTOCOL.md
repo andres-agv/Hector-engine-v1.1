@@ -192,6 +192,12 @@ Mientras el modelo piensa fuera del texto visible llega, cada 16 tokens,
 `generation.thinking_open` el cliente avisa de que su prompt preformateado deja abierto el
 pensamiento: ese razonamiento sale por `text_delta`, pero cuenta contra `max_thinking_tokens`.
 
+En Gemma 4 el modelo abre el razonamiento él mismo (`<|channel>thought` … `<channel|>`) y esas marcas
+van en el texto, por `text_delta`: el cliente lo separa con `ready.thinking`. Con `max_thinking_tokens`
+mayor que 0 ese razonamiento también cuenta (`usage.thinking_tokens`) y se corta al agotarlo, lo abra el
+modelo o venga abierto en el prompt con `thinking_open`. Al cortar, el motor escribe una frase de cierre
+y la marca que cierra, las dos en el texto.
+
 `text_delta.text` contiene fragmentos, no necesariamente un token cada uno.
 **En modo preformateado puede contener marcadores y contenido de canales del
 modelo.** El adaptador nativo de Hexos filtra pensamiento y sintaxis de herramientas

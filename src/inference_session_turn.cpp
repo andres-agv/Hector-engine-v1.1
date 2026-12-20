@@ -489,7 +489,11 @@ bool InferenceSession::run_turn(const std::vector<ChatMessage>& messages,
 
             recent[generated % 12] = next;
             if (s.think_open && next == *s.think_open) {
-                in_think = true;
+                // Gemma 4 abre el razonamiento ella misma y sus marcas van en el texto, que es donde
+                // el cliente lo separa: sigue a la vista, pero ya con presupuesto. Sin presupuesto
+                // (razonamiento apagado) no se toca: el canal vacío que escribe no es razonar.
+                if (!s.is_gemma4) in_think = true;
+                else if (s.think_close && gen.max_thinking_tokens > 0) inline_think = true;
                 close_text.reset();
             }
 

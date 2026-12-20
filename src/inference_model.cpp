@@ -99,10 +99,10 @@ bool Model::finish_graph_model(Impl& s, uint32_t layers, std::string* error) {
     s.turn_start = *ts;
     s.turn_end = *te;
     s.eos_id = s.tokenizer->eos_token_id().value_or(s.is_gemma4 ? 1 : 151645);
-    if (!s.is_gemma4) {
-        s.think_open = s.tokenizer->token_to_id(s.chat.think_open);
-        s.think_close = s.tokenizer->token_to_id(s.chat.think_close);
-    }
+    // Gemma 4 también («<|channel>» y «<channel|>»): sin sus marcas el motor no contaba su razonamiento
+    // ni le aplicaba el presupuesto, y razonaba miles de tokens sin escribir nada (2026-12-20).
+    if (!s.chat.think_open.empty()) s.think_open = s.tokenizer->token_to_id(s.chat.think_open);
+    if (!s.chat.think_close.empty()) s.think_close = s.tokenizer->token_to_id(s.chat.think_close);
 
     // El grafo y sus buffers de trabajo son del MODELO: los comparten
     // todas las sesiones, y por eso los turnos van en serie.
