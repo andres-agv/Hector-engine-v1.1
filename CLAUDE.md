@@ -316,6 +316,21 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
   temperatura 0 el texto puede variar entre repeticiones. `MoeCpuTest` lo compara con la GPU.
   Falta: medir la calidad contra la referencia, la 2080 Ti, contexto largo, los modos completa y
   reserva, y hq31 (MiniCPM5 hq31e).
+  **`auto` mira además si compensa** (2026-12-20, rama `expertos-cpu-auto`, sin fusionar; `src/expert_cpu_rule.*`):
+  - al cargar mide el enlace (una copia de 64 MiB a la tarjeta) y la CPU (24 expertos hq44 con sus hilos), y
+    estima los megas de expertos por token que faltan en VRAM según cuántos caben. Usa la CPU solo si
+    calcularlos sale un 15 % más barato que subirlos; el registro dice las cifras y la decisión. `1` la sigue
+    forzando;
+  - sale de cuatro casos medidos en la 4070 Ti (PCIe 3.0, 12,2 GiB/s) con el Ryzen 7 5700X (36 GiB/s), ocho
+    preguntas, y simulando 8 GB con `HELIOS_VRAM_RESERVA_MB=5000`: Gemma 26B con 25 de 128 huecos, de 40 a
+    55 tok/s con la CPU; Qwen4 hq3 con 49 de 256, de 43 a 54; Qwen4 hq4 con 89, empate (+5 %); Qwen4 hq3 con
+    104, pierde un 5 %. La regla elige la CPU en los dos primeros y no en los otros dos, ni en el Gemma 26B
+    con 58 de 128 (ese no se midió con la CPU);
+  - por qué Gemma 26B va peor que el Qwen4 con poca VRAM: falla las mismas veces, pero su experto ocupa el
+    doble (3,6 frente a 1,7-1,9 MiB) y por el enlace pasa el doble. Con 12 GB va más rápido que el Qwen4;
+  - `HostRamTest` lleva los casos, y que no se dé por buena con una CPU lenta ni sin medida. Sin probar en
+    el portátil, la 2080 Ti, Linux ni con expertos NVFP4 (la CPU se mide siempre en hq44). Con la CPU el
+    prompt corto tarda el doble (1,0 frente a 0,55 s en el Gemma) y el primer turno lee del disco.
 - **Perfil de expertos y precarga** (2026-12-18, rama `perfil-expertos`, sin fusionar;
   `src/expert_cache_profile.cpp`):
   - Perfil: `HELIOS_PERFIL_EXPERTOS_GUARDAR=<fichero>` cuenta en decode los usos de cada experto y los

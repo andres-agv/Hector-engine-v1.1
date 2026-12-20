@@ -113,6 +113,8 @@ inline uint64_t host_ram_total() {
 // (HELIOS_EXPERTOS_CPU=auto) la usa cuando caben, salvo que la copia completa entre y
 // al menos la mitad de los expertos esté en VRAM: ahí los fallos son pocos, y la completa lee antes
 // el prompt.
+// Además tiene que compensar: subir los que faltan ha de costar más que calcularlos, con el enlace y la
+// CPU medidos al cargar (expert_cpu_rule.hpp). Con pocos fallos o el enlace rápido la CPU pierde.
 
 enum class ExpertMemory { Completa, Reserva, Fichero, Mapeo };
 enum class ExpertCpuRequest { No, Auto, Siempre };
@@ -145,6 +147,9 @@ struct ExpertMemoryNeeds {
     bool can_ring = false;    // hay fichero del que leer y menos huecos que expertos
     bool can_cpu = false;     // la CPU sabe calcularlos: formato, AVX2 y una sola tarjeta
     bool mostly_cached = false;  // al menos la mitad de los expertos va en VRAM
+    bool cpu_pays = true;     // la cuenta de expert_cpu_rule.hpp dice que la CPU compensa (solo con auto)
+    uint64_t expert_bytes = 0;   // todos los expertos, sin búfer de paso
+    uint32_t expert_layers = 0;  // capas con expertos
 };
 
 struct ExpertMemoryChoice {
@@ -222,7 +227,8 @@ inline ExpertMemoryChoice choose_expert_memory(const ExpertMemoryNeeds& needs, u
                               : mode == ExpertMemory::Mapeo ? ring : needs.base;
         if (fits(pinned)) {
             out.cpu = mode == ExpertMemory::Mapeo && needs.can_cpu &&
-                      (cpu == ExpertCpuRequest::Siempre || (cpu == ExpertCpuRequest::Auto && cpu_fits));
+                      (cpu == ExpertCpuRequest::Siempre ||
+                       (cpu == ExpertCpuRequest::Auto && cpu_fits && needs.cpu_pays));
             return take(mode, pinned);
         }
         if (pinned <= usable && !pinnable(pinned)) {
@@ -239,7 +245,8 @@ inline ExpertMemoryChoice choose_expert_memory(const ExpertMemoryNeeds& needs, u
     const bool comfortable = complete <= usable && usable - complete >= comfort && pinnable(complete);
     if (needs.can_cpu && needs.can_ring && fits(ring) &&
         (cpu == ExpertCpuRequest::Siempre ||
-         (cpu == ExpertCpuRequest::Auto && cpu_fits && !(comfortable && needs.mostly_cached)))) {
+         (cpu == ExpertCpuRequest::Auto && cpu_fits && needs.cpu_pays &&
+          !(comfortable && needs.mostly_cached)))) {
         out.cpu = true;
         return take(ExpertMemory::Mapeo, ring);
     }

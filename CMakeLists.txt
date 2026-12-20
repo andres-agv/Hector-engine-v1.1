@@ -195,6 +195,7 @@ set(ENGINE_SOURCES
     src/moe_cpu_fp4.cpp
     src/moe_cpu_hq3.cpp
     src/cpu_pool.cpp
+    src/expert_cpu_rule.cpp
     src/inference_session.cpp
     src/inference_model.cpp
     src/inference_model_inkling2.cpp

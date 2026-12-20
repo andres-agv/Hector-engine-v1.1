@@ -7,6 +7,7 @@
 //
 // uso: test_host_ram [modelo.hnf]
 
+#include "expert_cpu_rule.hpp"
 #include "host_ram.hpp"
 #include "inference_session.hpp"
 
@@ -108,6 +109,36 @@ int main(int argc, char** argv) {
             require(c.mode == ExpertMemory::Completa && !c.cpu, "MiniCPM5 con RAM de sobra: debía ir completo");
             c = cpu(small, 9000, ExpertCpuRequest::Auto);
             require(c.mode == ExpertMemory::Mapeo && c.cpu, "MiniCPM5 sin RAM para la completa: debía ir a la CPU");
+            // Si la cuenta dice que no compensa, auto no la usa; con 1, sí.
+            qwen4.can_cpu = true;
+            qwen4.cpu_pays = false;
+            require(!cpu(qwen4, 21900, ExpertCpuRequest::Auto).cpu, "Qwen4: si no compensa, auto no usa la CPU");
+            require(cpu(qwen4, 21900, ExpertCpuRequest::Siempre).cpu, "Qwen4: con 1 va a la CPU aunque no compense");
+        }
+        // La cuenta de si la CPU compensa, con los cuatro casos medidos en una RTX 4070 Ti (PCIe 3.0,
+        // 12,2 GiB/s) con un Ryzen 7 5700X (36 GiB/s), el 2026-12-20.
+        {
+            const uint64_t MB = 1ull << 20;
+            const auto pays = [&](uint64_t mib, uint32_t layers, uint32_t experts, uint32_t slots, double link,
+                                  double cpu_rate) {
+                ExpertCpuCase k;
+                k.expert_bytes = mib * MB, k.layers = layers, k.experts = experts, k.slots = slots, k.top_k = 8;
+                k.link_gib_s = link, k.cpu_gib_s = cpu_rate;
+                return estimate_expert_cpu(k);
+            };
+            const ExpertCpuEstimate gemma8 = pays(13974, 30, 128, 25, 12.2, 36.0);
+            require(gemma8.pays && gemma8.mib_per_token > 140 && gemma8.mib_per_token < 200,
+                    "Gemma 26B con 25 de 128 huecos: la CPU compensa (medido, +37 %)");
+            require(pays(17008, 40, 256, 49, 12.2, 36.0).pays, "Qwen4 hq3 con 49 de 256: compensa (medido, +27 %)");
+            require(!pays(19824, 40, 256, 89, 12.2, 36.0).pays, "Qwen4 con 89 de 256: empate, no se cambia");
+            require(!pays(17008, 40, 256, 104, 12.2, 36.0).pays, "Qwen4 hq3 con 104 de 256: no compensa (medido, -5 %)");
+            require(!pays(13974, 30, 128, 58, 12.2, 36.0).pays, "Gemma 26B con 58 de 128: pocos fallos, no compensa");
+            // No vale cualquier equipo: con una CPU lenta no, y con el enlace estrecho antes.
+            require(!pays(13974, 30, 128, 25, 12.2, 6.0).pays, "con una CPU cuatro veces más lenta no compensa");
+            require(pays(19824, 40, 256, 89, 5.0, 36.0).pays, "con el enlace a 5 GiB/s el Qwen4 con 89 huecos sí");
+            require(!pays(13974, 30, 128, 25, 0.0, 36.0).pays && !pays(13974, 30, 128, 25, 12.2, 0.0).pays,
+                    "sin medida del enlace o de la CPU no se da por buena");
+            require(!pays(13974, 30, 128, 128, 12.2, 36.0).pays, "con todos en VRAM no hay nada que calcular");
         }
         // Con 12 GiB disponibles el 35B no cabe ni con reserva: en Linux, al fichero; donde
         // no se puede mapear, no carga, y lo dice.

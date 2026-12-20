@@ -18,6 +18,7 @@
 
 #include "gemma4_validator.hpp"
 #include "host_ram.hpp"
+#include "expert_cpu_rule.hpp"
 #include "moe_cpu.hpp"
 #include "model_capabilities.hpp"
 #include "../kernels/kernels.hpp"
@@ -223,6 +224,8 @@ static ExpertMemoryNeeds expert_memory_needs(const HnfLoader& loader, uint32_t s
         if (tensor.block != "text_model" || !loader.tensor_lives_in_host_ram(tensor)) continue;
         if (loader.is_cached_expert(tensor)) {
             needs.full += tensor.size;
+            needs.expert_bytes += tensor.size;
+            if (tensor.name.find("gate_up") != std::string::npos) ++needs.expert_layers;
             if (moe_cpu::format_named(tensor.dtype) == moe_cpu::Format::None) needs.can_cpu = false;
             full_largest = std::max<uint64_t>(full_largest, tensor.size);
             if (experts) needs.reserve += tensor.size / experts * (experts - (slots - 1));
@@ -326,7 +329,7 @@ std::shared_ptr<Model> Model::load(const Config& config, std::string* error) {
                 top_k = uint32_t(s.loader.config().get<int64_t>("moe_top_k", 0));
             }
             const uint32_t slots = s.placement.expert_cache_slots;
-            const ExpertMemoryNeeds needs = expert_memory_needs(s.loader, slots, experts, top_k, s.split_active());
+            ExpertMemoryNeeds needs = expert_memory_needs(s.loader, slots, experts, top_k, s.split_active());
             const uint64_t available = host_ram_available();
             const uint64_t margin = host_ram_margin();
             // En Windows, además, lo anclado no puede pasar de la memoria compartida que el
@@ -345,6 +348,18 @@ std::shared_ptr<Model> Model::load(const Config& config, std::string* error) {
             (void)cudaGetLastError();
             const uint64_t pin_limit = host_pin_limit(shared_budget);
             if (slots && needs.full) {
+                if (expert_cpu_request() == ExpertCpuRequest::Auto && needs.can_cpu && needs.can_ring) {
+                    ExpertCpuCase c;
+                    c.expert_bytes = needs.expert_bytes, c.layers = needs.expert_layers;
+                    c.experts = experts, c.slots = slots, c.top_k = top_k;
+                    const char* hilos = getenv("HELIOS_EXPERTOS_CPU_HILOS");
+                    c.link_gib_s = measure_link_gib_s();
+                    c.cpu_gib_s = measure_expert_cpu_gib_s(hilos ? atoi(hilos) : 0);
+                    const ExpertCpuEstimate e = estimate_expert_cpu(c);
+                    needs.cpu_pays = e.pays;
+                    std::cerr << "[modelo] expertos en la CPU: " << describe(c, e)
+                              << (e.pays ? ": se usa la CPU si caben en la RAM" : ": no compensa") << std::endl;
+                }
                 const ExpertMemoryChoice choice = choose_expert_memory(
                     needs, available, host_ram_total(), margin, expert_memory_request(), pin_limit, expert_cpu_request());
                 if (!choice.ok) {
