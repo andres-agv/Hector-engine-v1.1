@@ -103,9 +103,11 @@ void launch_qsa_compress(const half* k_raw, const int* pos_table, const half* k_
                          float scaling, float eps, cudaStream_t stream);
 // Por fila, los `keep` grupos completos mejores: mask [filas, words] con [G, bits], G = 0 si se
 // eligen todos. `scores` [score_rows, score_ld] de trabajo; las filas van de score_rows en score_rows.
+// En el decode (una fila), `list` [keep + 2] recibe además [G, n, grupos elegidos en orden], o
+// [0, 0] si se eligen todos: es lo que lee el flash decode. nullptr en el prefill.
 void launch_qsa_select(const float* q, const float* c, float* scores, int score_rows, int score_ld, uint32_t* mask,
-                       int rows, int heads, int dim, int ratio, int keep, int words, int pos0, const int32_t* d_pos,
-                       cudaStream_t stream);
+                       int* list, int rows, int heads, int dim, int ratio, int keep, int words, int pos0,
+                       const int32_t* d_pos, cudaStream_t stream);
 
 } // namespace kernels
 } // namespace helios

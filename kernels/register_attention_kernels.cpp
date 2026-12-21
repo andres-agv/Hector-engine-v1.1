@@ -265,11 +265,11 @@ void register_attention_kernels(Engine& engine) {
                         static_cast<int>(cmd.get<uint32_t>("flash_min_chunk", 64)), ctx.stream);
                     return;
                 }
-                // QSA del Qwen4 (qsa.cu): la máscara de grupos, quinta entrada.
+                // QSA del Qwen4 (qsa.cu): la lista de grupos elegidos, quinta entrada.
                 const uint32_t qsa_ratio = cmd.get<uint32_t>("qsa_ratio", 0);
                 TensorInfo* qsa = qsa_ratio ? ctx.in(4) : nullptr;
                 if (qsa_ratio && (!qsa || qsa->dtype != dtype::INT32())) {
-                    throw std::runtime_error("ATTENTION_CACHED: missing QSA mask");
+                    throw std::runtime_error("ATTENTION_CACHED: missing QSA list");
                 }
                 launch_attention_flash_decode_dp(
                     as_fp16_const(q), as_fp16_const(k_cache), as_fp16_const(v_cache),
@@ -277,7 +277,7 @@ void register_attention_kernels(Engine& engine) {
                     num_heads, num_kv_heads, head_dim, scale, window_size,
                     cache_slots ? static_cast<int>(cache_slots) : static_cast<int>(max_seq_len),
                     static_cast<int>(splits), static_cast<int>(cmd.get<uint32_t>("flash_min_chunk", 64)),
-                    ctx.stream, qsa ? static_cast<const uint32_t*>(qsa->ptr) : nullptr, int(qsa_ratio ? qsa_ratio : 4));
+                    ctx.stream, qsa ? static_cast<const int*>(qsa->ptr) : nullptr, int(qsa_ratio ? qsa_ratio : 4));
                 return;
             }
             if (auto* partials = ctx.in(3)) {

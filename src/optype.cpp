@@ -167,6 +167,7 @@ void OpTypeRegistry::register_builtins() {
             {"qsa_select", 3}}) {   // consultas, claves comprimidas, puntuaciones de trabajo
         info = OpTypeInfo{}; info.name = name; info.category = "qwen4";
         info.min_inputs = inputs; info.max_inputs = inputs;
+        if (std::string(name) == "qsa_select") info.max_inputs = 4;   // y en el decode, la lista de elegidos
         register_op(info);
     }
     // Inkling 2 (kernels/inkling2.cu, src/inkling2_model.cpp).

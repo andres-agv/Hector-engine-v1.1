@@ -79,10 +79,13 @@ safetensors; los convierte [Hector-convert-v10](https://github.com/andres-agv/He
   página que trae mucho más del disco: con el 35B hq3 en dos GPUs, 41-54 tok/s frente a 87-96. La atención
   dispersa (QSA) también está: en cada capa de atención un indexador puntúa los grupos de 4 tokens y
   cada consulta mira los 2.048 tokens de los 512 grupos mejores más los de su grupo sin completar
-  (`kernels/qsa.cu`, `src/qsa_state.hpp`); el prefill por GEMM y el flash decode leen esa selección.
+  (`kernels/qsa.cu`, `src/qsa_state.hpp`); el prefill por GEMM lee esa selección como máscara y el
+  flash decode como lista, así que en cada token solo lee las claves elegidas y no todo el contexto.
   Hasta 2.051 tokens es la atención completa. Con el 35B y 4.096 tokens de texto forzado contra
   transformers en FP32 (que sin QSA cambia su token más probable en el 5 % de los puestos), el motor
-  baja la KL de 0,0429 a 0,0402 con el QSA; no cuesta velocidad medible. `HELIOS_QSA=no` lo apaga.
+  baja la KL de 0,0429 a 0,0402 con el QSA. Con el 35B hq3 en dos GPUs, el decode se mantiene en
+  83-88 tok/s de 12k a 91k tokens de contexto (cuando el decode leía todo el KV y tapaba lo no elegido,
+  bajaba de 71 a 43). `HELIOS_QSA=no` lo apaga.
   Los mezcladores (pesos FP16) van en decode por un GEMV propio (`kernels/gemv_fp16.cu`) en vez de
   cuBLAS: en la 2080 Ti, de 6,5 a 4 ms por token en ellos y de 32,5 a 35,5 tok/s el decode, con la
   misma fidelidad. `HELIOS_GEMV_FP16_CUBLAS=1` vuelve a cuBLAS.

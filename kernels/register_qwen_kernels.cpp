@@ -233,13 +233,18 @@ void register_qwen4_kernels(Engine& engine) {
         const int dim = static_cast<int>(c->shape.back());
         const int words = static_cast<int>(mask->shape.back());
         if (size_t(rows) * words > mask->numel()) throw std::runtime_error("QSA_SELECT: the mask is too small");
+        // El decode deja también la lista de elegidos que lee el flash decode (cuarta entrada).
+        const int keep = static_cast<int>(cmd.get<uint32_t>("keep", 0));
+        TensorInfo* list = rows == 1 ? ctx.in(3) : nullptr;
+        if (list && (list->dtype != dtype::INT32() || list->numel() < size_t(keep) + 2))
+            throw std::runtime_error("QSA_SELECT: the list of chosen groups is too small");
         const Rope r = rope(cmd, rows);
         launch_qsa_select(static_cast<const float*>(q->ptr), static_cast<const float*>(c->ptr),
                           static_cast<float*>(scores->ptr), static_cast<int>(scores->shape[0]),
-                          static_cast<int>(scores->shape[1]), static_cast<uint32_t*>(mask->ptr), rows,
+                          static_cast<int>(scores->shape[1]), static_cast<uint32_t*>(mask->ptr),
+                          list ? static_cast<int*>(list->ptr) : nullptr, rows,
                           static_cast<int>(cmd.get<uint32_t>("heads", 0)), dim,
-                          static_cast<int>(cmd.get<uint32_t>("ratio", 4)), static_cast<int>(cmd.get<uint32_t>("keep", 0)),
-                          words, r.pos0, r.d_pos, ctx.stream);
+                          static_cast<int>(cmd.get<uint32_t>("ratio", 4)), keep, words, r.pos0, r.d_pos, ctx.stream);
     });
 }
 

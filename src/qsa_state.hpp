@@ -7,7 +7,8 @@
 // en FP16) y la de cada grupo completo de `ratio` tokens (`qsa_c`, [grupo, dim] en FP32). Para
 // todas las capas, las posiciones en tres ejes de cada token (`qsa_pos`: el grupo se rota con la
 // de su primer token, que puede ser de un paso anterior), la máscara de grupos elegidos de cada
-// fila del paso (`qsa_mask`) y las puntuaciones de trabajo de la selección (`qsa_scores`).
+// fila del paso (`qsa_mask`, la que lee el prefill), la lista de grupos elegidos del decode
+// (`qsa_list`, la que lee el flash decode) y las puntuaciones de trabajo de la selección (`qsa_scores`).
 //
 // Todo va por posición, como la caché K/V: rebobinar es solo mover la posición. Un grupo se
 // recalcula cuando se vuelve a escribir su último token, y una fila solo mira grupos que terminan
@@ -38,6 +39,7 @@ public:
     }
     static std::string positions_name(const std::string& prefix) { return prefix + ".qsa_pos"; }
     static std::string mask_name(const std::string& prefix) { return prefix + ".qsa_mask"; }
+    static std::string list_name(const std::string& prefix) { return prefix + ".qsa_list"; }
     static std::string scores_name(const std::string& prefix) { return prefix + ".qsa_scores"; }
 
     static uint32_t groups(const ArchDescriptor& arch, uint32_t max_seq) { return max_seq / arch.qsa_ratio + 1; }
@@ -79,6 +81,7 @@ public:
         if (!any) return;
         add(engine, positions_name(prefix), {max_seq, 3}, dtype::INT32());
         add(engine, mask_name(prefix), {rows, mask_words(arch, max_seq)}, dtype::INT32());
+        add(engine, list_name(prefix), {arch.qsa_budget / arch.qsa_ratio + 2}, dtype::INT32());
         add(engine, scores_name(prefix), {kScoreRows, groups(arch, max_seq)}, dtype::FP32());
     }
 

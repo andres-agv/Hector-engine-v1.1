@@ -165,11 +165,12 @@ bool launch_attention_prefill_flash_fp16(
 void launch_attention_global_grouped_dp(const half* q, const half* k, const half* v, half* out, float* partials,
     const int32_t* seq, float scale, int splits, int min_chunk, cudaStream_t stream);
 size_t attention_flash_decode_workspace_bytes(int num_heads, int head_dim, int splits);
+// qsa_list: the groups the QSA indexer chose for this query (launch_qsa_select), or nullptr.
 void launch_attention_flash_decode_dp(
     const half* q, const half* k_cache, const half* v_cache, half* output,
     float* partials, const int32_t* d_seq_len, int num_heads, int num_kv_heads,
     int head_dim, float scale, int window_size, int cache_slots, int splits,
-    int min_chunk, cudaStream_t stream, const uint32_t* qsa_mask = nullptr, int qsa_ratio = 4);
+    int min_chunk, cudaStream_t stream, const int* qsa_list = nullptr, int qsa_ratio = 4);
 
 } // namespace kernels
 } // namespace helios

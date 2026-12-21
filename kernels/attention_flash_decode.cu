@@ -9,6 +9,9 @@
 // The split count is fixed at launch (CUDA Graph friendly) and the per-split
 // chunk is derived on device from the current length, so short turns simply
 // leave trailing CTAs idle. Summation order differs from the reference.
+//
+// With QSA (Qwen4) the keys are only those of the groups the indexer chose plus
+// the incomplete group (qsa.cu's list), so the cost no longer grows with the context.
 #include "kernels.hpp"
 #include <cuda_fp16.h>
 
@@ -25,12 +28,26 @@ constexpr int FD_TILE = 256;         // keys per shared-memory tile
 constexpr int FD_MAX_HD2 = 256;      // head_dim 512 in half2 units
 constexpr int FD_MAX_DPT = (FD_MAX_HD2 + FD_THREADS - 1) / FD_THREADS;
 
-__device__ __forceinline__ void fd_split_range(int seq_len, int window, int splits, int min_chunk,
-                                               int& first, int& chunk, int& active_splits) {
-    first = window > 0 ? max(0, seq_len - window) : 0;
-    const int active = seq_len - first;
-    chunk = max(min_chunk, (active + splits - 1) / splits);
-    active_splits = (active + chunk - 1) / chunk;
+// The keys the query looks at, in order: [first, seq_len), or with QSA the groups in
+// qsa.cu's list ([G, n, groups...]) followed by the incomplete group from G * ratio on.
+struct FdKeys {
+    const int* groups;
+    int ratio, picked, first, count;
+    __device__ int position(int i) const {
+        return i < picked * ratio ? groups[i / ratio] * ratio + i % ratio : first + i - picked * ratio;
+    }
+};
+
+__device__ __forceinline__ FdKeys fd_keys(int seq_len, int window, const int* qsa_list, int qsa_ratio) {
+    FdKeys k{nullptr, 1, 0, window > 0 ? max(0, seq_len - window) : 0, 0};
+    if (qsa_list && qsa_list[0] > 0) k = FdKeys{qsa_list + 2, qsa_ratio, qsa_list[1], qsa_list[0] * qsa_ratio, 0};
+    k.count = k.picked * k.ratio + seq_len - k.first;
+    return k;
+}
+
+__device__ __forceinline__ void fd_split_range(int count, int splits, int min_chunk, int& chunk, int& active_splits) {
+    chunk = max(min_chunk, (count + splits - 1) / splits);
+    active_splits = (count + chunk - 1) / chunk;
 }
 
 __device__ __forceinline__ float fd_block_reduce(float v, float* scratch, bool is_max) {
@@ -53,17 +70,17 @@ __global__ __launch_bounds__(FD_THREADS) void flash_decode_partial_kernel(
     const half* __restrict__ Q, const half* __restrict__ K, const half* __restrict__ V,
     float* __restrict__ partials, const int32_t* __restrict__ d_seq_len,
     int num_heads, int num_kv_heads, int head_dim, float scale, int window,
-    int cache_slots, int splits, int min_chunk, const uint32_t* __restrict__ qsa_mask, int qsa_ratio) {
+    int cache_slots, int splits, int min_chunk, const int* __restrict__ qsa_list, int qsa_ratio) {
     // Heads vary fastest: the Q heads that share a KV head run side by side on the
     // same keys, and all but the first find them in L2 instead of DRAM.
     const int h = blockIdx.x;
     const int split = blockIdx.y;
-    int first, chunk, active_splits;
-    fd_split_range(*d_seq_len, window, splits, min_chunk, first, chunk, active_splits);
+    const FdKeys keys = fd_keys(*d_seq_len, window, qsa_list, qsa_ratio);
+    int chunk, active_splits;
+    fd_split_range(keys.count, splits, min_chunk, chunk, active_splits);
     if (split >= active_splits) return;
-    const int seq_len = *d_seq_len;
-    const int begin = first + split * chunk;
-    const int end = min(begin + chunk, seq_len);
+    const int begin = split * chunk;
+    const int end = min(begin + chunk, keys.count);
 
     const int hd2 = head_dim >> 1;
     const int kv_h = h / (num_heads / num_kv_heads);
@@ -74,6 +91,7 @@ __global__ __launch_bounds__(FD_THREADS) void flash_decode_partial_kernel(
 
     __shared__ float2 q_s[FD_MAX_HD2];
     __shared__ float s_p[FD_TILE];
+    __shared__ int s_slot[FD_TILE];
     __shared__ float s_red[FD_WARPS];
     __shared__ float2 s_acc[FD_THREADS];
 
@@ -98,6 +116,8 @@ __global__ __launch_bounds__(FD_THREADS) void flash_decode_partial_kernel(
 
     for (int tile = begin; tile < end; tile += FD_TILE) {
         const int n = min(FD_TILE, end - tile);
+        for (int i = threadIdx.x; i < n; i += FD_THREADS) s_slot[i] = keys.position(tile + i) % cache_slots;
+        __syncthreads();
         for (int base = warp * FD_ILP; base < n; base += FD_WARPS * FD_ILP) {
             float dot[FD_ILP];
             const half2* rows[FD_ILP];
@@ -105,7 +125,7 @@ __global__ __launch_bounds__(FD_THREADS) void flash_decode_partial_kernel(
             for (int j = 0; j < FD_ILP; ++j) {
                 dot[j] = 0.0f;
                 const int p = min(base + j, n - 1);
-                rows[j] = K2 + size_t((tile + p) % cache_slots) * slot_stride2;
+                rows[j] = K2 + size_t(s_slot[p]) * slot_stride2;
             }
             for (int d = lane; d < hd2; d += 32) {
                 const float2 qv = q_s[d];
@@ -129,31 +149,18 @@ __global__ __launch_bounds__(FD_THREADS) void flash_decode_partial_kernel(
             }
         }
         __syncthreads();
-        // QSA (qsa.cu): las claves de los grupos completos que el indexador no eligió no cuentan.
-        if (qsa_mask) {
-            const uint32_t complete = qsa_mask[0];
-            if (complete) {
-                for (int i = threadIdx.x; i < n; i += FD_THREADS) {
-                    const uint32_t g = uint32_t(tile + i) / uint32_t(qsa_ratio);
-                    if (g < complete && !((qsa_mask[1 + g / 32] >> (g % 32)) & 1u)) s_p[i] = -INFINITY;
-                }
-                __syncthreads();
-            }
-        }
 
         float local = -INFINITY;
         for (int i = threadIdx.x; i < n; i += FD_THREADS) local = fmaxf(local, s_p[i]);
         const float new_m = fmaxf(m, fd_block_reduce(local, s_red, true));
-        // Un trozo entero fuera (solo con QSA) deja new_m en -inf: ni pesos ni corrección.
-        const bool empty = new_m == -INFINITY;
         float part = 0.0f;
         for (int i = threadIdx.x; i < n; i += FD_THREADS) {
-            const float e = empty ? 0.0f : expf(s_p[i] - new_m);
+            const float e = expf(s_p[i] - new_m);
             s_p[i] = e;
             part += e;
         }
         const float tile_sum = fd_block_reduce(part, s_red, false);
-        const float corr = empty ? 1.0f : expf(m - new_m);
+        const float corr = expf(m - new_m);
         l = l * corr + tile_sum;
         m = new_m;
 
@@ -169,7 +176,7 @@ __global__ __launch_bounds__(FD_THREADS) void flash_decode_partial_kernel(
                 float2 vv[FD_VILP][FD_MAX_DPT];
                 #pragma unroll
                 for (int j = 0; j < FD_VILP; ++j) {
-                    const half2* row = V2 + size_t((tile + p + j * groups) % cache_slots) * slot_stride2;
+                    const half2* row = V2 + size_t(s_slot[p + j * groups]) * slot_stride2;
                     #pragma unroll
                     for (int i = 0; i < FD_MAX_DPT; ++i) {
                         const int d = d_first + i * FD_THREADS;
@@ -190,7 +197,7 @@ __global__ __launch_bounds__(FD_THREADS) void flash_decode_partial_kernel(
             }
             for (; p < n; p += groups) {
                 const float w = s_p[p];
-                const half2* row = V2 + size_t((tile + p) % cache_slots) * slot_stride2;
+                const half2* row = V2 + size_t(s_slot[p]) * slot_stride2;
                 #pragma unroll
                 for (int i = 0; i < FD_MAX_DPT; ++i) {
                     const int d = d_first + i * FD_THREADS;
@@ -230,15 +237,16 @@ __global__ __launch_bounds__(FD_THREADS) void flash_decode_partial_kernel(
 
 __global__ __launch_bounds__(FD_THREADS) void flash_decode_merge_kernel(
     const float* __restrict__ partials, half* __restrict__ output,
-    const int32_t* __restrict__ d_seq_len, int head_dim, int window, int splits, int min_chunk) {
+    const int32_t* __restrict__ d_seq_len, int head_dim, int window, int splits, int min_chunk,
+    const int* __restrict__ qsa_list, int qsa_ratio) {
     const int h = blockIdx.x;
-    int first, chunk, active_splits;
-    fd_split_range(*d_seq_len, window, splits, min_chunk, first, chunk, active_splits);
+    int chunk, active_splits;
+    fd_split_range(fd_keys(*d_seq_len, window, qsa_list, qsa_ratio).count, splits, min_chunk, chunk, active_splits);
     const float* base = partials + size_t(h) * splits * (head_dim + 2);
     float gm = -INFINITY;
     for (int s = 0; s < active_splits; ++s) gm = fmaxf(gm, base[s * (head_dim + 2)]);
-    // Un trozo sin ninguna clave visible trae máximo -inf y no pesa. Si la máscara del QSA los
-    // tapara todos, gm sería -inf y expf(-inf - -inf) daría NaN en toda la salida: sale cero.
+    // Un trozo cuyo máximo quedó en -inf (puntuaciones NaN) no pesa. Si fueran todos, gm sería -inf y
+    // expf(-inf - -inf) daría NaN en toda la salida: sale cero.
     const auto weight_of = [gm](float split_max) { return split_max > -INFINITY ? expf(split_max - gm) : 0.0f; };
     float total = 0.0f;
     for (int s = 0; s < active_splits; ++s) {
@@ -261,7 +269,8 @@ __global__ __launch_bounds__(FD_THREADS) void flash_decode_merge_kernel(
 // Reuse the existing FP32 partial merge for the specialized global kernel.
 void launch_attention_flash_decode_merge_dp(const float* partials, half* output, const int32_t* seq,
                                             int splits, int min_chunk, cudaStream_t stream) {
-    flash_decode_merge_kernel<<<16, FD_THREADS, 0, stream>>>(partials, output, seq, 512, 0, splits, min_chunk);
+    flash_decode_merge_kernel<<<16, FD_THREADS, 0, stream>>>(partials, output, seq, 512, 0, splits, min_chunk,
+                                                             nullptr, 1);
 }
 
 size_t attention_flash_decode_workspace_bytes(int num_heads, int head_dim, int splits) {
@@ -272,12 +281,12 @@ void launch_attention_flash_decode_dp(
     const half* q, const half* k_cache, const half* v_cache, half* output,
     float* partials, const int32_t* d_seq_len, int num_heads, int num_kv_heads,
     int head_dim, float scale, int window_size, int cache_slots, int splits,
-    int min_chunk, cudaStream_t stream, const uint32_t* qsa_mask, int qsa_ratio) {
+    int min_chunk, cudaStream_t stream, const int* qsa_list, int qsa_ratio) {
     flash_decode_partial_kernel<<<dim3(num_heads, splits), FD_THREADS, 0, stream>>>(
         q, k_cache, v_cache, partials, d_seq_len, num_heads, num_kv_heads, head_dim,
-        scale, window_size, cache_slots, splits, min_chunk, qsa_mask, qsa_ratio);
+        scale, window_size, cache_slots, splits, min_chunk, qsa_list, qsa_ratio);
     flash_decode_merge_kernel<<<num_heads, FD_THREADS, 0, stream>>>(
-        partials, output, d_seq_len, head_dim, window_size, splits, min_chunk);
+        partials, output, d_seq_len, head_dim, window_size, splits, min_chunk, qsa_list, qsa_ratio);
 }
 
 }  // namespace kernels

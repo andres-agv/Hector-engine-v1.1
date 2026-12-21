@@ -208,11 +208,11 @@ void GraphBuilder::build_attention_block(
             cb.add_attention_cached(S("attn_out"), S("q"), k_cache, v_cache,
                                     H, KVH, HD, total_seq, cache->max_cache_len);
             cb.commands().back().set("device_pos", (uint32_t)1);
-            // Con QSA, flash desde el primer token: solo el flash decode lee la máscara, y el turno
+            // Con QSA, flash desde el primer token: solo el flash decode lee la lista de elegidos, y el turno
             // puede pasar del presupuesto a mitad de la respuesta.
             if (flash_decode_ && (total_seq >= flash_decode_min_seq_ || qsa)) {
                 cb.commands().back().in(S("flash_partials")).set("flash_splits", kFlashDecodeSplits);
-                if (qsa) cb.commands().back().in(QsaState::mask_name(cache->kv_prefix)).set("qsa_ratio", arch.qsa_ratio);
+                if (qsa) cb.commands().back().in(QsaState::list_name(cache->kv_prefix)).set("qsa_ratio", arch.qsa_ratio);
             } else if (qsa) {
                 throw std::runtime_error("GraphBuilder: el QSA del Qwen4 necesita el flash decode");
             }
@@ -241,7 +241,8 @@ void GraphBuilder::build_attention_block(
 }
 
 // El indexador QSA de una capa de atención del Qwen4: proyección, consultas rotadas y clave del
-// paso, grupos que se completan y selección por fila. Deja la máscara de la sesión.
+// paso, grupos que se completan y selección por fila. Deja la máscara de la sesión y, en el decode,
+// la lista de elegidos.
 void GraphBuilder::build_qsa(CommandBuffer& cb, const ModelConfig& config, const ArchDescriptor& arch,
                              uint32_t layer_idx, uint32_t seq_len, const KVCacheParams& cache) {
     const auto& ops = OpTypeRegistry::instance();
@@ -270,6 +271,7 @@ void GraphBuilder::build_qsa(CommandBuffer& cb, const ModelConfig& config, const
     rope(compress);
     auto& select = cb.add_op(ops.get_id("qsa_select"), QsaState::mask_name(cache.kv_prefix));
     select.in({S("qsa_q"), groups, QsaState::scores_name(cache.kv_prefix)});
+    if (seq_len == 1) select.in(QsaState::list_name(cache.kv_prefix));   // la lista del flash decode
     select.set("heads", arch.qsa_heads).set("ratio", arch.qsa_ratio).set("keep", arch.qsa_budget / arch.qsa_ratio);
     rope(select);
 }

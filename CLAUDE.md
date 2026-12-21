@@ -480,10 +480,11 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
   **QSA hecho (2026-12-13)**: el indexador de cada capa de atención (`attn.indexer.*`, ya en el HNF
   publicado) puntúa los grupos de 4 tokens y cada consulta mira los 512 mejores más su grupo sin
   completar, como `Qwen4MoeTextQSAIndexer`. `kernels/qsa.cu` (ops `qsa_index`, `qsa_compress`,
-  `qsa_select`: puntuar con un warp por grupo y elegir el umbral por bisección sobre los bits), el estado
+  `qsa_select`: puntuar con un warp por grupo y elegir el umbral por radix sobre los bits), el estado
   por sesión en `src/qsa_state.hpp` (clave de cada token y de cada grupo, posiciones en tres ejes,
-  máscara; va por posición, así que rebobinar es mover la posición) y la máscara la leen el prefill por
-  GEMM y el flash decode (con QSA el decode va siempre por flash y el prefill siempre por GEMM).
+  máscara y lista; va por posición, así que rebobinar es mover la posición). El prefill por GEMM lee la
+  máscara y el flash decode la lista de elegidos (con QSA el decode va siempre por flash y el prefill
+  siempre por GEMM).
   `HELIOS_QSA=no` lo apaga. Medido:
   - sintético con `--presupuesto 64` (`~/Documentos/ref_qwen4/`): decode y prefill al 0,1 % de
     transformers con QSA, el mismo ruido que sin QSA frente a la atención completa; sin QSA se aparta un
@@ -497,6 +498,29 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
   - velocidad en la 2080 Ti (79 de 256 huecos, prompt de 9.896 tokens): igual con y sin QSA
     (prefill 310-367 s, decode 12-15 tok/s, mismo texto). Ese prefill de 6 minutos es del modelo en una
     tarjeta de 11 GB (cada tanda lee casi todos los expertos de la RAM), no del QSA.
+  **Decode con contexto largo (2026-12-21)**: el flash decode leía todo el KV en cada token y ponía a
+  −∞ lo no elegido, así que el QSA no ahorraba nada y el decode caía con el contexto. Ahora
+  `qsa_select` deja en el decode la lista de grupos elegidos en orden (`qsa_list`, [G, n, grupos…]) y el
+  flash decode solo recorre esas claves y las del grupo sin completar (`FdKeys` en
+  `attention_flash_decode.cu`). La elección iba en un bloque de 256 hilos con bisección de 31 pasadas y
+  pesaba ~1 ms por token a 58k: ahora 1.024 hilos, umbral por radix (4 pasadas de 8 bits, histograma por
+  warp) y cada warp con su tramo de la máscara; misma elección, de 2,5 a 3 veces más rápida que la
+  bisección con la misma estructura. Medido con el hq3 en 4070 Ti + 2080 Ti, `--ctx 102400`, una
+  conversación que crece de 12k en 12k con el texto del repositorio, 256 tokens de decode:
+  | Contexto | 12k | 25k | 37k | 48k | 59k | 69k | 79k | 91k |
+  |---|---|---|---|---|---|---|---|---|
+  | Antes | 71 | 72 | 66 | 61 | 56 | 51 | 47 | 43 |
+  | Ahora | 83 | 87 | 88 | 88 | 87 | 88 | 87 | 87 |
+
+  Fidelidad, contra `grande-qsa` (FP32, 4.096 tokens, puestos 2.052-4.095) por `argmax_sesion`: KL
+  0,0494/0,0485 y 92,0 % el mismo token antes y ahora (McNemar p = 1). Cambia el orden de las sumas: entre
+  los dos motores, KL 0,0090 a 4k y 0,0095 a 13k (no crece con el contexto), y el texto a temperatura 0
+  cambia desde unas decenas de tokens. Con el sintético, 239 (antes) y 238 (ahora) de 240 tokens como
+  transformers.
+  `QsaKernelTest` (sin modelo) compara la elección con la de la CPU (con empates) y el decode con la
+  lista contra FP64; `test_qsa_kernels bench` mide la elección. Sin medir en una GPU sola ni en Windows.
+  Ojo al comparar: `build-main` y `build-qsa` compilan el mismo árbol, así que un «antes» de verdad sale
+  de otra copia (`git worktree`).
   Ojo con la referencia: `--presupuesto` muy grande agota la RAM (transformers rellena los índices
   hasta él); para la atención completa, la longitud de la secuencia. Y Hex prestando el motor a otro
   equipo carga un modelo sin avisar: quitarlo antes de medir.
