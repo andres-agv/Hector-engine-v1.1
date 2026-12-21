@@ -296,6 +296,9 @@ struct InferenceSession::Impl {
     void write_positions(const std::vector<int32_t>& rows);
     // Un punto al que se podrá volver. Sin capas lineales no hace nada.
     void snapshot(bool anchor);
+    // Dónde acaban las instrucciones con que empezó la conversación (sus turnos `system`),
+    // 0 si no se sabe. Su ancla no se desaloja (LinearState::keep).
+    uint32_t instructions_end = 0;
     // Con el modelo repartido, lo pendiente en las dos tarjetas.
     void sync_all();
     bool prefix_usable() const {
@@ -336,7 +339,13 @@ struct InferenceSession::Impl {
     // rebobinado caía en la copia anterior, a menudo el principio, y no se
     // reaprovechaba nada (el extractor de la memoria de Hex, con el Qwen 3.5 9B:
     // 0 de 330 tokens comunes).
+    //
+    // Si `ids` empieza la conversación, también al final de sus turnos `system`
+    // (`instructions_end`): cuando el contexto se llena, Hex suelta los turnos más antiguos
+    // y deja las instrucciones, y sin copia ahí el turno siguiente se leía entero.
     std::vector<size_t> prefill_anchors(const std::vector<int32_t>& ids) const;
+    // El inicio del primer turno que no es `system`, si antes hay alguno; 0 si no.
+    size_t leading_system_end(const std::vector<int32_t>& ids) const;
     // Las de `all` que caen en [begin, end), contadas desde `begin`.
     static std::vector<size_t> anchors_in(const std::vector<size_t>& all, size_t begin, size_t end) {
         std::vector<size_t> out;

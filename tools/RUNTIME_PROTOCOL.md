@@ -179,6 +179,10 @@ quien manda las mismas instrucciones con otro mensaje cada vez, como el
 extractor de memoria de Hex en su sesión de fondo: medido el 2026-12-07 con el
 Qwen 3.5 9B y el 3.6 35B, el segundo extracto reaprovecha las instrucciones
 (323 tokens) y procesa unos 30 (antes, 0 y unos 360; en el 35B, de 16,8 s a 6,6 s).
+Si la conversación empieza con turnos `system`, hay además copia al final de
+ellos, y esa no se desaloja aunque detrás pasen muchos turnos (2026-12-21): un
+cliente que, con el contexto lleno, suelta los turnos más antiguos y reenvía las
+instrucciones con los últimos reaprovecha las instrucciones (antes, nada).
 
 ## Eventos y campos
 

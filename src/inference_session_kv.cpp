@@ -48,6 +48,7 @@ void InferenceSession::Impl::rewind(uint32_t p) {
 
 void InferenceSession::Impl::clear() {
     state->reset();
+    instructions_end = 0;
     kv_tokens.clear();
     kv_tracked = true;
     rope_delta = 0;
@@ -77,7 +78,10 @@ void InferenceSession::Impl::write_positions(const std::vector<int32_t>& rows) {
     put(*engine);
 }
 
-void InferenceSession::Impl::snapshot(bool anchor) { state->snapshot(anchor); }
+void InferenceSession::Impl::snapshot(bool anchor) {
+    state->snapshot(anchor);
+    if (anchor && instructions_end > 0 && position() == instructions_end) state->keep_snapshot(instructions_end);
+}
 
 void InferenceSession::Impl::sync_all() { state->sync(); }
 

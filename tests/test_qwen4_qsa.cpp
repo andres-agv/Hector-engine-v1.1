@@ -11,6 +11,9 @@
 // - Rebobinar no deja nada viejo: volver al principio de un turno después de otro más largo, que
 //   escribió claves del indexador y grupos más allá, da lo mismo que volver sin ese turno en medio.
 // - El QSA hace algo: sin él (HELIOS_QSA=no) el texto es otro.
+// - Soltar los turnos antiguos (lo que hace Hex con el contexto lleno) reaprovecha las
+//   instrucciones del principio: su copia del estado lineal no se desaloja aunque detrás
+//   haya pasado una conversación entera.
 //
 //     test_qwen4_qsa <sintético con presupuesto 64>
 #include "inference_session.hpp"
@@ -111,6 +114,22 @@ int main(int argc, char** argv) {
         require(after.text == direct.text, "con un turno largo en medio el texto cambia: '" + direct.text + "' / '" +
                                                after.text + "'");
 
+        // Una conversación larga, y después solo las instrucciones y el último mensaje: tiene
+        // que volver al final de las instrucciones, no a cero (antes su copia ya se había
+        // desalojado tras unos pocos turnos y se leía todo otra vez).
+        s.reset();
+        const uint32_t system_len = run(s, system, 1).stats.prefill_tokens;
+        s.reset();
+        std::string history = system;
+        for (int i = 0; i < 8; ++i) {
+            const std::string ask = turn(body(("Item " + std::to_string(i)).c_str(), 6) + "Summarise.");
+            history += ask + run(s, history + ask, 16).text + "<|im_end|>\n";
+        }
+        const Reply trimmed = run(s, system + turn(body("Ticket", 6) + "Which tickets are open?"), 16);
+        require(trimmed.stats.prefill_reused == system_len,
+                "tras soltar los turnos antiguos reaprovecha " + std::to_string(trimmed.stats.prefill_reused) +
+                    " en vez de las " + std::to_string(system_len) + " de las instrucciones");
+
         // Sin CUDA Graph, el mismo texto.
         s.reset();
         const Reply graphs = run(s, first, 64);
@@ -130,7 +149,8 @@ int main(int argc, char** argv) {
         require(everything.text != graphs.text, "sin QSA sale el mismo texto: el indexador no está eligiendo");
 
         std::cout << "PASS Qwen4QsaTest: rebobinar tras un turno largo (" << direct.stats.prefill_reused
-                  << " reaprovechados), CUDA Graph y QSA activo\n";
+                  << " reaprovechados), instrucciones tras soltar turnos (" << system_len
+                  << "), CUDA Graph y QSA activo\n";
         return 0;
     } catch (const std::exception& e) {
         std::cerr << "FAIL Qwen4QsaTest: " << e.what() << std::endl;

@@ -241,6 +241,7 @@ bool InferenceSession::run_turn(const std::vector<ChatMessage>& messages,
         bool prefill_cancelled = cancel_flag.load(std::memory_order_relaxed);
         // Donde el turno siguiente puede apartarse de este: inicios de turno y, si su
         // plantilla quita el pensamiento, la marca de pensamiento.
+        if (base == 0) s.instructions_end = static_cast<uint32_t>(s.leading_system_end(ids));
         const std::vector<size_t> anchors = s.prefill_anchors(ids);
         if (!prefill_cancelled && !attachments.empty()) {
             // Los adaptadores admiten un adjunto por llamada, así que el prompt se

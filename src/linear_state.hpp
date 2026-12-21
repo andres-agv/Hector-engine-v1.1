@@ -16,7 +16,9 @@
 //     el final de su prompt, la marca de pensamiento con la que acaba el prompt (ahí se
 //     aparta el turno siguiente cuando la plantilla quita el razonamiento ya contestado)
 //     y, si la respuesta se corta por longitud, el puesto anterior a su último token (para
-//     seguirla volviendo un solo token). Se conservan las de los últimos turnos.
+//     seguirla volviendo un solo token). Se conservan las de los últimos turnos, más la
+//     que se marca con keep(): el final de las instrucciones del principio, que no se
+//     desaloja.
 //   - de paso: cada tanda de prefill y cada kEvery tokens generados. Acotan cuánto hay que
 //     volver a procesar si el turno siguiente se aparta a mitad de una respuesta. Solo se
 //     conservan las más recientes, y nunca desalojan a un ancla.
@@ -120,6 +122,7 @@ public:
     // Sesión vacía: estado a cero y ninguna copia.
     void reset() {
         while (!snapshots_.empty()) drop_back();
+        kept_ = 0;
         if (data_ && cudaMemset(data_, 0, bytes_) != cudaSuccess) {
             throw std::runtime_error("no pude poner a cero el estado de las capas lineales");
         }
@@ -136,12 +139,15 @@ public:
             anchor = anchor || (snapshots_.back().position == position && snapshots_.back().anchor);
             drop_back();
         }
-        // La más antigua de su clase deja sitio.
+        // La más antigua de su clase deja sitio; la que se guarda con keep(), no.
+        const auto evictable = [&](const Snapshot& s) {
+            return s.anchor == anchor && !(s.anchor && kept_ > 0 && s.position == kept_);
+        };
         size_t same = 0;
-        for (const Snapshot& s : snapshots_) same += s.anchor == anchor ? 1 : 0;
+        for (const Snapshot& s : snapshots_) same += evictable(s) ? 1 : 0;
         if (same >= (anchor ? kMaxAnchors : kMaxPassing)) {
             for (auto it = snapshots_.begin(); it != snapshots_.end(); ++it) {
-                if (it->anchor == anchor) { recycle(std::move(it->bytes)); snapshots_.erase(it); break; }
+                if (evictable(*it)) { recycle(std::move(it->bytes)); snapshots_.erase(it); break; }
             }
         }
         Snapshot snapshot{position, anchor, take_buffer()};
@@ -150,6 +156,12 @@ public:
         }
         snapshots_.push_back(std::move(snapshot));
     }
+
+    // El ancla de `position` no deja sitio a las nuevas: el final de las instrucciones con
+    // que empieza la conversación. Hex, cuando el contexto se llena, suelta los turnos más
+    // antiguos y deja esas instrucciones; si esta copia se hubiera desalojado, el turno
+    // siguiente volvía a leerlo todo desde el principio. Una sola a la vez.
+    void keep(uint32_t position) { kept_ = position; }
 
     // Restaura la copia más reciente con posición <= position y olvida las posteriores.
     // Devuelve la posición restaurada, o nada si no hay ninguna copia que sirva.
@@ -190,6 +202,7 @@ private:
 
     float* data_ = nullptr;
     size_t bytes_ = 0;
+    uint32_t kept_ = 0;   // posición del ancla que no se desaloja; 0, ninguna
     std::vector<std::string> names_;
     std::deque<Snapshot> snapshots_;
     std::vector<Buffer> spare_;

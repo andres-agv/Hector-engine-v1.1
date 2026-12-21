@@ -74,6 +74,8 @@ public:
     // Copias de un estado recurrente para poder rebobinar. Sin él, no hace nada.
     virtual bool keeps_snapshots() const { return false; }
     virtual void snapshot(bool anchor) { (void)anchor; }
+    // Que el ancla de `position` no se desaloje (ver LinearState::keep).
+    virtual void keep_snapshot(uint32_t position) { (void)position; }
 
     // Un paso del grafo con los tokens que ya están en `input_tokens`, desde el puesto `pos`:
     // el decode de uno (con grafo CUDA si se puede) o el prefill de `n`. Deja los logits del

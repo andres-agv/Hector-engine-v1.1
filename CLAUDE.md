@@ -205,6 +205,14 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
   reaprovecha 323–328 tokens en los cuatro; el chat principal no cambia de
   velocidad. Pruebas: el caso nuevo de `Qwen35SessionTest` y el del invitado en
   `test_borrowed_rings`.
+- **Copia fija al final de las instrucciones** (2026-12-21): con el contexto lleno Hex suelta
+  los turnos antiguos y reenvía el `system` con los últimos, y en la familia Qwen3.5/Qwen4 se
+  reaprovechaba 0 (en el portátil, 10k tokens releídos en 51 s): de las 8 anclas
+  (`LinearState::kMaxAnchors`) se desaloja la más antigua, y la del final del `system` caía a
+  los pocos turnos. Ahora, cuando el prefill empieza la conversación, `leading_system_end` busca
+  el primer turno que no es `system`, deja ancla ahí (`instructions_end`) y `LinearState::keep`
+  impide desalojarla. Sirve también al cambiar a otra conversación con las mismas
+  instrucciones. `Qwen4QsaTest` lo vigila con el sintético (con el código anterior, 0 de 12).
 - **Se mira la RAM antes de anclar** (2026-12-04): `Model::load` compara lo que
   va a RAM anclada con la disponible y se niega con «no hay RAM suficiente»
   (`src/host_ram.hpp`, `HELIOS_RAM_RESERVA_MB`). Nace de dos caídas del equipo

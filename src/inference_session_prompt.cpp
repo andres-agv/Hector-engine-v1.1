@@ -105,11 +105,24 @@ std::vector<size_t> InferenceSession::Impl::prefill_anchors(const std::vector<in
     for (size_t i = ids.size(); i-- > 1 && out.size() < kTurnAnchors;) {
         if (ids[i] == turn_start) out.push_back(i);
     }
+    if (position() == 0 && instructions_end > 0 && instructions_end < ids.size()) {
+        out.push_back(instructions_end);
+    }
     const size_t think_at = thinking_anchor(ids);
     if (think_at != SIZE_MAX) out.push_back(think_at);
     std::sort(out.begin(), out.end());
     out.erase(std::unique(out.begin(), out.end()), out.end());
     return out;
+}
+
+size_t InferenceSession::Impl::leading_system_end(const std::vector<int32_t>& ids) const {
+    bool system = false;
+    for (size_t i = 0; i + 1 < ids.size(); ++i) {
+        if (ids[i] != turn_start) continue;
+        if (tokenizer->decode({ids[i + 1]}) != "system") return system ? i : 0;
+        system = true;
+    }
+    return 0;
 }
 
 size_t InferenceSession::Impl::thinking_anchor(const std::vector<int32_t>& ids) const {

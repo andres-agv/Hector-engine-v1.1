@@ -111,6 +111,11 @@ public:
         if (secondary_linear_.active()) on_secondary([&](Engine&) { secondary_linear_.save(position(), anchor); });
     }
 
+    void keep_snapshot(uint32_t position) override {
+        linear_.keep(position);
+        secondary_linear_.keep(position);
+    }
+
 protected:
     CommandBuffer build(uint32_t seq, uint32_t pos) override {
         return m_.gb.build_forward_cached(m_.engine, m_.model_config, m_.arch, "input_tokens", 1, seq, prefix_, pos,
