@@ -190,6 +190,9 @@ set(ENGINE_SOURCES
     src/expert_cache_cpu.cpp
     src/expert_cache_profile.cpp
     src/expert_cache_prefill.cpp
+    src/expert_cache_disk.cpp
+    src/direct_file.cpp
+    src/expert_memory.cpp
     src/moe_cpu.cpp
     src/moe_cpu_batch.cpp
     src/moe_cpu_fp4.cpp
@@ -817,7 +820,7 @@ set(HELIOS_TEST_QIMAGE2512_HNF "" CACHE FILEPATH "HNF de Qwen-Image-2512 con Lig
 add_executable(test_qimage2512_pipeline tests/test_qimage2512_pipeline.cpp)
 target_link_libraries(test_qimage2512_pipeline PRIVATE helios-engine)
 set(HELIOS_TEST_INKLING2_HNF "" CACHE FILEPATH "HNF de Inkling 2 (vale el sintético) para Inkling2CacheTest, Inkling2RingTest y RuntimeInkling2Test")
-set(HELIOS_TEST_MINICPM5_HNF "" CACHE FILEPATH "HNF de MiniCPM5 MoE (vale el sintético) para RuntimeMiniCPM5Test y MiniCPM5TokenizerTest")
+set(HELIOS_TEST_MINICPM5_HNF "" CACHE FILEPATH "HNF de MiniCPM5 MoE (vale el sintético) para RuntimeMiniCPM5Test, RuntimeExpertosDiscoTest y MiniCPM5TokenizerTest")
 add_executable(test_inkling2_cache tests/test_inkling2_cache.cpp)
 target_link_libraries(test_inkling2_cache PRIVATE helios-engine)
 set(HELIOS_TEST_QWEN4_QSA_HNF "" CACHE FILEPATH "Qwen4 sintético con presupuesto QSA de 64 (tools/qwen4/qwen4_sintetico.py --presupuesto 64) para Qwen4QsaTest")
@@ -897,6 +900,11 @@ if(Python3_Interpreter_FOUND)
              "-DPRE=${CMAKE_CURRENT_SOURCE_DIR}/tests/test_runtime_reserva.py;$<TARGET_FILE:helios_runtime>"
              "-DMODEL=${HELIOS_26B_VISION_HNF}" -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_with_model.cmake)
     set_tests_properties(RuntimeReservaTest PROPERTIES SKIP_REGULAR_EXPRESSION "SALTADA:" TIMEOUT 1800)
+    # Expertos que no caben ni en la RAM: mismo texto leyéndolos del disco que con la reserva entera.
+    add_test(NAME RuntimeExpertosDiscoTest COMMAND ${CMAKE_COMMAND} -DEXE=${Python3_EXECUTABLE}
+             "-DPRE=${CMAKE_CURRENT_SOURCE_DIR}/tests/test_runtime_expertos_disco.py;$<TARGET_FILE:helios_runtime>"
+             "-DMODEL=${HELIOS_TEST_MINICPM5_HNF}" -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_with_model.cmake)
+    set_tests_properties(RuntimeExpertosDiscoTest PROPERTIES SKIP_REGULAR_EXPRESSION "SALTADA:" TIMEOUT 900)
 endif()
 
 # ============================================================================

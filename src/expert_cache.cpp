@@ -4,6 +4,7 @@
 
 #include "expert_cache.hpp"
 #include "expert_cache_cpu.hpp"
+#include "expert_cache_disk.hpp"
 #include "../kernels/kernels.hpp"
 
 #include <algorithm>
@@ -23,9 +24,12 @@ ExpertCache::ExpertCache(Engine& engine, const ArchDescriptor& arch, uint32_t sl
     slots_ = std::min(slots, E);
     // El modo lo eligió la carga según la RAM (host_ram.hpp) y el cargador lo aplicó.
     const ExpertMemory mode = loader ? loader->expert_memory() : ExpertMemory::Completa;
-    reserve_ = slots_ < E && mode == ExpertMemory::Reserva;
+    // El modo disco es una reserva con menos sitios que expertos: comparte sus intercambios.
+    const bool disk = slots_ < E && mode == ExpertMemory::Disco;
+    reserve_ = disk || (slots_ < E && mode == ExpertMemory::Reserva);
     mapeo_ = slots_ < E && mode == ExpertMemory::Mapeo;
     if (slots_ < K_) throw std::invalid_argument("la caché de expertos necesita al menos top-k huecos");
+    if (disk && slots_ <= K_ + 1) throw std::invalid_argument("el modo disco necesita dos huecos más que expertos por token");
     if (reserve_ && slots_ <= K_) {
         throw std::invalid_argument("la reserva de expertos necesita más huecos que expertos por token");
     }
@@ -45,17 +49,26 @@ ExpertCache::ExpertCache(Engine& engine, const ArchDescriptor& arch, uint32_t sl
     // en CUDA Graph. MiniCPM5 en la 5070 Laptop (2026-12-15), directa y previa en tok/s: 90 de
     // 160 huecos, 48 y 62; 115, 67 y 80; 130, 85 y 89; 142, 98 y 93. El límite era la mitad.
     // HELIOS_RESERVA_PREVIA / HELIOS_RESERVA_DIRECTA lo fuerzan.
-    reserve_before_ = reserve_ && (std::getenv("HELIOS_RESERVA_PREVIA") ||
+    reserve_before_ = reserve_ && (disk || std::getenv("HELIOS_RESERVA_PREVIA") ||
                                    (!std::getenv("HELIOS_RESERVA_DIRECTA") && 6 * size_t(slots_) < 5 * E));
     {
         const char* d = std::getenv("HELIOS_RESERVA_BAJADA");
-        async_down_ = reserve_before_ && slots_ > K_ + 1 && !(d && *d == '0');
+        async_down_ = disk || (reserve_before_ && slots_ > K_ + 1 && !(d && *d == '0'));
         const char* o = std::getenv("HELIOS_RESERVA_SOLAPE");
         overlap_up_ = async_down_ && !(o && *o == '0');
     }
     if (reserve_) {
         used_ = slots_ - (async_down_ ? 2 : 1);
+        if (disk) {
+            try {
+                open_disk(indices);
+            } catch (...) {
+                close_disk();
+                throw;
+            }
+        }
         for (uint32_t l : indices) {
+            if (disk) break;
             for (const char* which : {"gate_up", "down"}) {
                 const TensorInfo& all = engine.tensors().at(expert_name(arch, l, which));
                 // La RAM se contó al empezar la carga y otro proceso puede habérsela
@@ -81,7 +94,7 @@ ExpertCache::ExpertCache(Engine& engine, const ArchDescriptor& arch, uint32_t sl
             }
             if (pool.size() % 2) break;
         }
-        if (pool.size() != indices.size() * 2) {
+        if (!disk && pool.size() != indices.size() * 2) {
             (void)cudaGetLastError();
             for (void* host : pool) cudaFreeHost(host);
             throw std::runtime_error("no pude anclar la reserva de expertos (" +
@@ -137,7 +150,7 @@ ExpertCache::ExpertCache(Engine& engine, const ArchDescriptor& arch, uint32_t sl
     start_prefill_cpu();
     if (async_down_) std::cerr << "[caché de expertos] reserva: el que sale baja en segundo plano (dos huecos libres por capa)"
                                << (overlap_up_ ? "; la subida se solapa con los que ya están" : "") << std::endl;
-    if (reserve_) {
+    if (reserve_ && !disk) {
         std::cerr << "[caché de expertos] " << layers_.size() << " capas: anclar la reserva " << pool_s
                   << " s, llenar la VRAM " << fill_s_ << " s, llenar la reserva " << reserve_s_ << " s" << std::endl;
     }
@@ -178,9 +191,9 @@ void ExpertCache::build_layers(const ArchDescriptor& arch, const std::vector<uin
         layer.index = l;
         filling_ = initial_.empty() ? nullptr : &initial_[i];
         layer.gate_up = part(expert_name(arch, l, "gate_up"), GraphBuilder::expert_cache_name(arch, l, "gate_up"),
-                             reserve_ ? pool[2 * i] : nullptr, ring_gate_up_, ring_gate_up_device_, ring_gate_up_bytes_);
+                             pool.empty() ? nullptr : pool[2 * i], ring_gate_up_, ring_gate_up_device_, ring_gate_up_bytes_);
         layer.down = part(expert_name(arch, l, "down"), GraphBuilder::expert_cache_name(arch, l, "down"),
-                          reserve_ ? pool[2 * i + 1] : nullptr, ring_down_, ring_down_device_, ring_down_bytes_);
+                          pool.empty() ? nullptr : pool[2 * i + 1], ring_down_, ring_down_device_, ring_down_bytes_);
         layer.slot_of.resize(E);
         layer.expert_in.assign(slots_, -1);
         layer.last_used.assign(slots_, 0);
@@ -197,7 +210,7 @@ void ExpertCache::build_layers(const ArchDescriptor& arch, const std::vector<uin
         // En mapeo no están en ningún sitio que la tarjeta lea hasta que fetch() los trae.
         int32_t place = 0;
         for (uint32_t e = 0; e < E; ++e) {
-            if (!in_vram[e]) layer.slot_of[e] = mapeo_ ? -1 : -1 - (reserve_ ? place++ : int32_t(e));
+            if (!in_vram[e]) layer.slot_of[e] = disk_ ? ExpertDisk::kOnDisk : mapeo_ ? -1 : -1 - (reserve_ ? place++ : int32_t(e));
         }
         layer.spare = used_;
         if (async_down_) {
@@ -245,6 +258,7 @@ void ExpertCache::release() {
         up_ready_ = nullptr;
     }
     stop_async();
+    close_disk();   // con los streams de intercambio ya parados
     if (cpu_) {
         cpu_->report();
         cpu_.reset();
@@ -276,7 +290,7 @@ ExpertCache::Part ExpertCache::part(const std::string& source, const std::string
     if (all.shape.size() != 3 || all.shape[0] != E_) throw std::runtime_error(source + ": no son expertos empaquetados");
     // Sin datos: el cargador lo dejó para que se lea aquí del fichero (modos Reserva y Mapeo).
     const bool from_file = all.ptr == nullptr;
-    if (from_file && !reserve && !mapeo_) {
+    if (from_file && !reserve && !mapeo_ && !disk_) {
         throw std::runtime_error(source + ": los expertos sin cargar solo valen con reserva o mapeo");
     }
     if (mapeo_ && !from_file) throw std::runtime_error(source + ": en mapeo el cargador no debía leer los expertos");
@@ -289,6 +303,15 @@ ExpertCache::Part ExpertCache::part(const std::string& source, const std::string
     check(cudaMalloc(&p.cache, p.stride * slots_), "reservar la caché de expertos");
     try {
         fill(p, all, source, cached, reserve, from_file);
+        if (disk_) {
+            // El tensor de expertos de la capa pasa a ser la RAM común, con sus sitios.
+            const bool up = source.find("gate_up") != std::string::npos;
+            p.all = nullptr;
+            const ExpertDisk::Pool& pool = disk_->pool_of(layers_.size() - 1);   // la capa que se está montando
+            p.reserve = up ? pool.gate_up : pool.down;
+            engine_.tensors().point_storage(source, up ? pool.gate_up_device : pool.down_device,
+                                            p.stride * pool.frames.size(), true);
+        }
         if (mapeo_) {
             // La copia completa se queda en el fichero mapeado (de ahí copia fetch() y sube
             // after_token), y el tensor de expertos de la capa pasa a ser el anillo.

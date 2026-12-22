@@ -90,7 +90,8 @@ bool HnfLoader::load_tensor(std::ifstream& f, const TensorEntry& entry,
     // la reserva se llenaba desde ella: el Qwen 3.6 35B pedía 20 + 13,7 GiB a la vez y
     // dejaba un equipo de 30 GB sin memoria).
     const bool cached_expert = is_cached_expert(entry);
-    if (cached_expert && (expert_memory_ == ExpertMemory::Reserva || expert_memory_ == ExpertMemory::Mapeo)) {
+    if (cached_expert && (expert_memory_ == ExpertMemory::Reserva || expert_memory_ == ExpertMemory::Mapeo ||
+                          expert_memory_ == ExpertMemory::Disco)) {
         TensorInfo info;
         info.shape = entry.shape;
         info.dtype = dtype;

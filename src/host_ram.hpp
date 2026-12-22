@@ -74,7 +74,7 @@ inline uint64_t host_ram_total() {
 // ============================================================================
 //
 // Un MoE con caché de expertos (expert_cache.hpp) lee de RAM los que no están en VRAM.
-// Esos pueden estar en cuatro sitios, y cada uno gasta una RAM distinta:
+// Esos pueden estar en cinco sitios, y cada uno gasta una RAM distinta:
 //
 //   Completa  La copia entera de los expertos, anclada. Cada fallo de caché es una sola
 //             copia por PCIe: la más rápida (medido en Linux, 4070 Ti: el 26B a 55-69
@@ -82,6 +82,9 @@ inline uint64_t host_ram_total() {
 //             contra 44-56). Es la que más RAM ancla.
 //   Reserva   Solo los que no están en VRAM, anclados y leídos directamente del fichero:
 //             la copia entera no llega a existir. Cada fallo sube uno y baja otro.
+//   Disco     La reserva cuando no cabe entera: la RAM que haya, anclada, es una segunda caché común
+//             a las capas con expertos del mismo tamaño; el que falta se lee del fichero en el sitio del que lleva más
+//             tiempo sin usarse. Lo que elige qué se queda en RAM es el motor y no el sistema.
 //   Mapeo     Los expertos se quedan en el fichero mapeado, que es caché de disco y se
 //             suelta si hace falta. En cada capa, antes de calcular los expertos, la CPU
 //             copia los que faltan a un anillo anclado del tamaño de una capa, y la tarjeta
@@ -96,7 +99,8 @@ inline uint64_t host_ram_total() {
 // vuelve mientras el modelo esté cargado y el resto del sistema sigue necesitando la suya.
 // Esa holgura no pasa de la mitad de lo que ancla la copia: a un modelo pequeño no se le
 // pide la de uno de 20 GB (el MiniCPM5 ancla 6,5 GB y exigía 15 libres en un equipo de 32).
-// Si no, la reserva; si tampoco cabe, el fichero (Linux); luego el mapeo; si nada cabe,
+// Si no, la reserva; si tampoco cabe, el disco (en Windows, solo si los que no están en VRAM no
+// entran en la caché de disco, donde el mapeo va bien); luego el fichero (Linux); luego el mapeo; si nada cabe,
 // no se carga. El fichero va antes que el mapeo porque es lo que se ha medido en Linux;
 // en Windows no existe, así que allí el mapeo es lo que queda cuando la reserva no entra.
 //
@@ -116,7 +120,7 @@ inline uint64_t host_ram_total() {
 // Además tiene que compensar: subir los que faltan ha de costar más que calcularlos, con el enlace y la
 // CPU medidos al cargar (expert_cpu_rule.hpp). Con pocos fallos o el enlace rápido la CPU pierde.
 
-enum class ExpertMemory { Completa, Reserva, Fichero, Mapeo };
+enum class ExpertMemory { Completa, Reserva, Fichero, Mapeo, Disco };
 enum class ExpertCpuRequest { No, Auto, Siempre };
 
 // HELIOS_EXPERTOS_CPU: auto sigue la regla, 1 la pone siempre que se pueda y 0 (o nada) no la usa.
@@ -132,6 +136,7 @@ inline const char* expert_memory_name(ExpertMemory mode) {
         case ExpertMemory::Completa: return "copia completa anclada";
         case ExpertMemory::Reserva: return "reserva anclada leída del fichero";
         case ExpertMemory::Fichero: return "fichero mapeado";
+        case ExpertMemory::Disco: return "RAM anclada como caché y el resto en el disco";
         case ExpertMemory::Mapeo: return "fichero mapeado con anillo anclado";
     }
     return "?";
@@ -144,6 +149,7 @@ struct ExpertMemoryNeeds {
     uint64_t ring = 0;      // el anillo de una capa (los que no están en VRAM), más su búfer de paso
     bool can_reserve = true;  // hay más huecos que top-k: la reserva necesita uno libre
     bool can_map = false;     // la tarjeta lee memoria paginable (Linux con HMM)
+    uint64_t disk_min = 0;  // modo disco: lo mínimo para que quepan los de una capa de cada tamaño; 0 si no se puede
     bool can_ring = false;    // hay fichero del que leer y menos huecos que expertos
     bool can_cpu = false;     // la CPU sabe calcularlos: formato, AVX2 y una sola tarjeta
     bool mostly_cached = false;  // al menos la mitad de los expertos va en VRAM
@@ -160,7 +166,7 @@ struct ExpertMemoryChoice {
     std::string error;      // si !ok, por qué
 };
 
-// HELIOS_EXPERTOS_RAM=completa|reserva|fichero|mapeo fuerza el modo (si cabe).
+// HELIOS_EXPERTOS_RAM=completa|reserva|disco|fichero|mapeo fuerza el modo (si cabe).
 // HELIOS_EXPERTOS_RESERVA=0, de antes, equivale a pedir la completa.
 inline int expert_memory_request() {
     const char* forced = std::getenv("HELIOS_EXPERTOS_RAM");
@@ -170,6 +176,7 @@ inline int expert_memory_request() {
         if (value == "reserva") return int(ExpertMemory::Reserva);
         if (value == "fichero") return int(ExpertMemory::Fichero);
         if (value == "mapeo") return int(ExpertMemory::Mapeo);
+        if (value == "disco") return int(ExpertMemory::Disco);
         return -2;  // valor desconocido: se dice al cargar
     }
     const char* off = std::getenv("HELIOS_EXPERTOS_RESERVA");
@@ -203,8 +210,11 @@ inline ExpertMemoryChoice choose_expert_memory(const ExpertMemoryNeeds& needs, u
     // Para la CPU, además del anillo tienen que entrar en la caché de disco los que no están en VRAM,
     // que son los de la reserva. Sin margen: esa caché no se ancla y el sistema la recupera.
     const bool cpu_fits = ring + needs.reserve <= available;
+    // Modo disco: toda la RAM que se pueda anclar, sin pasar de la reserva.
+    const uint64_t disk_min = needs.base + needs.disk_min;
+    const uint64_t disk = std::max(disk_min, std::min(reserve, pin_limit ? std::min(usable, pin_limit) : usable));
     if (forced == -2) {
-        out.error = "HELIOS_EXPERTOS_RAM solo admite completa, reserva, fichero o mapeo";
+        out.error = "HELIOS_EXPERTOS_RAM solo admite completa, reserva, disco, fichero o mapeo";
         return out;
     }
     if (forced >= 0) {
@@ -222,7 +232,13 @@ inline ExpertMemoryChoice choose_expert_memory(const ExpertMemoryNeeds& needs, u
             out.error = "HELIOS_EXPERTOS_RAM=mapeo necesita el fichero del modelo y menos huecos de caché que expertos";
             return out;
         }
+        if (mode == ExpertMemory::Disco && !needs.disk_min) {
+            out.error = "HELIOS_EXPERTOS_RAM=disco necesita el fichero del modelo y al menos dos huecos de caché más "
+                        "que expertos por token";
+            return out;
+        }
         const uint64_t pinned = mode == ExpertMemory::Completa ? complete
+                              : mode == ExpertMemory::Disco ? disk
                               : mode == ExpertMemory::Reserva ? reserve
                               : mode == ExpertMemory::Mapeo ? ring : needs.base;
         if (fits(pinned)) {
@@ -254,6 +270,7 @@ inline ExpertMemoryChoice choose_expert_memory(const ExpertMemoryNeeds& needs, u
         return take(ExpertMemory::Completa, complete);
     }
     if (needs.can_reserve && fits(reserve)) return take(ExpertMemory::Reserva, reserve);
+    if (needs.disk_min && fits(disk) && (needs.can_map || !cpu_fits)) return take(ExpertMemory::Disco, disk);
     if (needs.can_map && fits(needs.base)) return take(ExpertMemory::Fichero, needs.base);
     if (needs.can_ring && fits(ring)) return take(ExpertMemory::Mapeo, ring);
     const uint64_t smallest = needs.can_ring ? ring : needs.can_reserve ? reserve : complete;

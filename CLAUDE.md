@@ -569,6 +569,32 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
   `dit_check.cu` de esa carpeta corre el DiT del motor con la entrada de la referencia. Con el DiT
   en HQ8 se aparta un 0,45 % en el primer paso; con `hq31_g16`, un 9-22 % (cuantización), y a ojo
   las imágenes salen bien. A 1024² en la 4070 Ti, 9,1 s el DiT. Sin probar en 8 GB ni en Windows.
+- **Tres niveles: VRAM, RAM y disco** (2026-12-22, rama `expertos-tres-niveles`, sin fusionar;
+  `src/expert_cache_disk.*`, `src/direct_file.*`): si la reserva no cabe en la RAM, el modo `disco` la usa entera como
+  segunda caché y deja el resto en el fichero.
+  - Es la reserva con menos sitios que expertos: el intercambio con la VRAM sigue siendo `fetch_reserve`, y
+    `fetch_disk` trae antes los que faltan. Sale el que lleva más tiempo sin usarse de todas las capas con expertos de
+    ese tamaño (el Qwen4 hq3 y el Gemma 26B llevan dos tamaños, cada uno con su RAM). El prefill también mueve la RAM; en
+    las tandas largas sale antes lo de la capa que se acaba de calcular.
+  - Lee sin caché de disco (`O_DIRECT`) con ocho hilos en trozos de 256 KiB: 1,5-2 GB/s de expertos sueltos en el NVMe
+    del equipo Linux, 0,8 con un hilo.
+  - Medido con el Qwen4 35B hq3 en la 4070 Ti (60 de 256 huecos, `HELIOS_VRAM_RESERVA_MB=5000`), 8 preguntas de 200
+    tokens y la RAM del proceso limitada con un cgroup, caché de disco incluida. Con 6 GiB, 34,8 tok/s de media (el mapeo,
+    2,3-3,9 en las tres que acabó); con 9 GiB, 44,9 (el mapeo, 3,5-5,5 en cuatro). Prompts de 38-52 tokens: 1-3 s frente a
+    12-19.
+  - Política, simulada sobre 1.616 tokens de ese modelo (`HELIOS_EXPERTOS_TRAZA=<fichero>` apunta lo que elige cada capa):
+    las políticas por frecuencia no mejoran al más antiguo; una RAM común lee un 3-11 % menos que repartida por capas, y
+    que el prefill la mueva, un 13-18 % menos en decode. Conociendo el futuro se leería la mitad.
+  - El automático lo elige detrás de la reserva y delante del fichero; en Windows, solo si los expertos de fuera de la
+    VRAM no caben en la caché de disco (si caben, el mapeo). La lectura de Windows está escrita y sin compilar ni probar.
+  - Con la VRAM entera y el modo automático, con 6 y 9 GiB: 4070 Ti (115 huecos) 56,1 y 68,6 tok/s; 2080 Ti (93) 38,9 y
+    46,6. Las dos juntas (244 huecos) no usan el disco: la reserva son 0,9 GB y van a 92,6 con 4, 6 o 9 GiB. La reserva entera va igual que antes (63,7 tok/s en la 4070 Ti).
+  - `RuntimeExpertosDiscoTest` exige el mismo texto que con la reserva, con la RAM mínima (MiniCPM5 sintético, también
+    repartido). A mano, lo mismo con el Qwen4 35B (4 turnos, uno de 2.531 tokens) y el Gemma 26B.
+  - Suite en Linux con los sintéticos de MiniCPM5, Inkling 2 y Qwen4 y el Gemma 26B: 79 pruebas, 59 pasan, 18 se saltan y
+    2 fallan, ninguna por esto: `RuntimeMiniCPM5Test` (repartido en una GPU, otro texto; falla igual con el motor del
+    2026-12-21) y `Gemma4VisionRunner26BTest` («cannot load visual block»; falla igual con `main` en `7246948`
+    recién compilado, pero pasa con el binario de `build-qsa`). Sin mirar la causa.
 - **Generación de imagen, en curso** (empezada el 2026-12-06): FLUX.2 [klein] 4B, Apache 2.0,
   elegido por el usuario para tarjetas de 8-12 GB; después, Qwen-Image-2512 (Apache) para las
   grandes. FLUX.3 klein tiene licencia «FLUX Kommunity» (no comercial, exige filtro de

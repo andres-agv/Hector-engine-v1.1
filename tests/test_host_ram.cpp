@@ -213,6 +213,24 @@ int main(int argc, char** argv) {
             mapped.can_map = true;
             c = choose_expert_memory(mapped, avail, total, margin, -1, limit);
             require(c.ok && c.mode == ExpertMemory::Fichero, "con HMM, el fichero antes que el mapeo");
+            // Modo disco: con HMM va antes que el fichero, con toda la RAM que se pueda anclar.
+            mapped.disk_min = 700 * MiB;
+            c = choose_expert_memory(mapped, 10240 * MiB, total, margin, -1);
+            require(c.ok && c.mode == ExpertMemory::Disco && c.pinned == 8192 * MiB, "sin sitio para la reserva, tocaba el disco");
+            c = choose_expert_memory(mapped, avail, total, margin, -1, limit);
+            require(c.ok && c.mode == ExpertMemory::Disco && c.pinned == limit, "el disco no pasa del tope anclable");
+            c = choose_expert_memory(mapped, avail, total, margin, -1);
+            require(c.ok && c.mode == ExpertMemory::Reserva, "si la reserva entra, va antes que el disco");
+            c = choose_expert_memory(mapped, avail, total, margin, int(ExpertMemory::Disco));
+            require(c.ok && c.mode == ExpertMemory::Disco && c.pinned == 15985 * MiB, "el disco no pasa de la reserva");
+            c = choose_expert_memory(mapped, 1700 * MiB + margin, total, margin, -1);
+            require(c.ok && c.mode == ExpertMemory::Fichero, "sin RAM ni para una capa, el fichero");
+            // Sin HMM (Windows): el mapeo mientras la caché de disco dé para los que no están en VRAM.
+            mapped.can_map = false;
+            c = choose_expert_memory(mapped, avail, total, margin, -1, limit);
+            require(c.ok && c.mode == ExpertMemory::Mapeo, "con sitio en la caché de disco, el mapeo");
+            c = choose_expert_memory(mapped, 10240 * MiB, total, margin, -1, limit);
+            require(c.ok && c.mode == ExpertMemory::Disco, "sin sitio en la caché de disco, el modo disco");
             require(host_pin_limit(0) == 0, "sin presupuesto conocido no hay tope");
             platform::set_env("HELIOS_ANCLABLE_MB", "4096");
             require(host_pin_limit(0) == 4096 * MiB, "no se respeta HELIOS_ANCLABLE_MB");
@@ -223,6 +241,8 @@ int main(int argc, char** argv) {
         require(expert_memory_request() == int(ExpertMemory::Reserva), "HELIOS_EXPERTOS_RAM=reserva no se lee");
         platform::set_env("HELIOS_EXPERTOS_RAM", "mapeo");
         require(expert_memory_request() == int(ExpertMemory::Mapeo), "HELIOS_EXPERTOS_RAM=mapeo no se lee");
+        platform::set_env("HELIOS_EXPERTOS_RAM", "disco");
+        require(expert_memory_request() == int(ExpertMemory::Disco), "HELIOS_EXPERTOS_RAM=disco no se lee");
         platform::set_env("HELIOS_EXPERTOS_RAM", "cualquiera");
         require(expert_memory_request() == -2, "HELIOS_EXPERTOS_RAM desconocido no se señala");
         platform::unset_env("HELIOS_EXPERTOS_RAM");

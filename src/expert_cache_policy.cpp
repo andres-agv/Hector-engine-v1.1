@@ -7,11 +7,28 @@
 #include "../kernels/kernels.hpp"
 
 #include <algorithm>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <thread>
 
 namespace helios {
+namespace {
+
+// HELIOS_EXPERTOS_TRAZA=<fichero>: lo que elige cada pasada por una capa (capa, cuántos, ids; int32),
+// para simular políticas de caché fuera del motor.
+void trace_choices(size_t layer, const int32_t* indices, size_t count) {
+    static std::FILE* out = [] {
+        const char* path = std::getenv("HELIOS_EXPERTOS_TRAZA");
+        return path && *path ? std::fopen(path, "wb") : nullptr;
+    }();
+    if (!out) return;
+    const int32_t head[2] = {int32_t(layer), int32_t(count)};
+    std::fwrite(head, sizeof(int32_t), 2, out);
+    std::fwrite(indices, sizeof(int32_t), count, out);
+}
+
+}  // namespace
 
 void ExpertCache::after_token() {
     if (layers_.empty()) return;
@@ -102,6 +119,8 @@ void ExpertCache::fetch_hook(void* owner, const int32_t* slot_map, const int32_t
                              kernels::MoeFetchResult* result) {
     ExpertCache& cache = *static_cast<ExpertCache*>(owner);
     const size_t layer = size_t(slot_map - cache.maps_) / cache.E_;
+    trace_choices(layer, indices, count);
+    if (cache.disk_) cache.fetch_disk(layer, indices, count);
     if (cache.reserve_) cache.fetch_reserve(layer, indices, count, result);
     else if (cache.complete_before_) cache.fetch_complete(layer, indices, count, result);
     else cache.fetch(layer, indices, count);
@@ -162,6 +181,7 @@ void ExpertCache::fetch_reserve(size_t i, const int32_t* indices, size_t count, 
             const uint32_t victim = oldest_staying(layer);
             const int32_t out = layer.expert_in[victim];
             layer.leaving[victim] = 1;
+            frame_moving(place, i, out);
             if (!down_stream_) check(cudaStreamCreateWithFlags(&down_stream_, cudaStreamNonBlocking), "crear el stream de bajada");
             for (const Part* p : {&layer.gate_up, &layer.down}) {
                 check(cudaMemcpyAsync(p->reserve + size_t(place) * p->stride, p->cache + size_t(victim) * p->stride,
@@ -217,6 +237,7 @@ void ExpertCache::settle_downs(size_t wait) {
         layer.slot_of[size_t(d.expert)] = -1 - int32_t(d.place);
         layer.expert_in[d.slot] = -1;
         layer.leaving[d.slot] = 0;
+        frame_settled(d.place, d.layer, layer.last_used[d.slot]);
         layer.free_slots.push_back(d.slot);
         spare_events_.push_back(d.done);
         touched[d.layer] = 1;

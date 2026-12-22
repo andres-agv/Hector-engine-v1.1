@@ -214,6 +214,10 @@ public:
     void set_expert_memory(ExpertMemory mode) { expert_memory_ = mode; }
     ExpertMemory expert_memory() const { return expert_memory_; }
     // ¿Calcula la CPU los que no están en VRAM? (solo con Mapeo)
+    // Modo disco: la RAM que toca a los expertos de todas las capas, y cuántas capas son.
+    void set_expert_ram(uint64_t bytes, uint32_t layers) { expert_ram_bytes_ = bytes; expert_layers_ = layers; }
+    uint64_t expert_ram_bytes() const { return expert_ram_bytes_; }
+    uint32_t expert_layers() const { return expert_layers_; }
     void set_expert_cpu(bool on) { expert_cpu_ = on; }
     bool expert_cpu() const { return expert_cpu_; }
     // HELIOS_EXPERTOS_CACHE fuerza los huecos (0 la prohíbe). Sin ella, -1: la colocación
@@ -308,6 +312,8 @@ private:
     uint32_t expert_cache_slots_ = 0;
     ExpertMemory expert_memory_ = ExpertMemory::Completa;
     bool expert_cpu_ = false;
+    uint64_t expert_ram_bytes_ = 0;
+    uint32_t expert_layers_ = 0;
     std::string chat_template_;
     ModelConfig config_;                                    // Default/text config
     std::unordered_map<BlockID, ModelConfig> block_configs_; // Per-block configs

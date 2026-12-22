@@ -37,6 +37,9 @@
 //   el 26B con 21 de 128 huecos, de 10-12 a 17-21 tok/s; el MiniCPM5 hq31e con 115 de 160,
 //   de 67 a 80. HELIOS_RESERVA_PREVIA=1 y HELIOS_RESERVA_DIRECTA=1 fuerzan uno u otro.
 //
+//   DISCO. La reserva cuando no cabe: los mismos intercambios, pero la RAM es otra caché, común a
+//   todas las capas con expertos del mismo tamaño, y los que no entran se quedan en el fichero (expert_cache_disk.hpp).
+//
 //   FICHERO (solo Linux). La copia completa es el fichero mapeado: cada lectura son fallos
 //   de página atendidos de 4 KiB en 4 KiB, y si el fichero no cabe en la caché de disco,
 //   además van al disco. No ancla nada; es el último recurso cuando la RAM no da para más.
@@ -58,7 +61,8 @@
 //
 // Implementación: expert_cache.cpp (montaje y registro), expert_cache_policy.cpp (qué
 // experto ocupa cada hueco: after_token, fetch), expert_cache_async.cpp (subidas en
-// segundo plano), expert_cache_cpu.cpp (expertos calculados en la CPU) y expert_cache_io.cpp
+// segundo plano), expert_cache_cpu.cpp (expertos calculados en la CPU), expert_cache_disk.cpp
+// (los que no caben ni en la RAM) y expert_cache_io.cpp
 // (lecturas del fichero y consejos al sistema).
 #pragma once
 
@@ -84,9 +88,13 @@
 namespace helios {
 
 class ExpertCpu;   // expert_cache_cpu.cpp
+struct ExpertDisk;   // expert_cache_disk.hpp
 
 class ExpertCache {
 public:
+    // Modo disco: sitios de RAM de más sobre los de una capa, para los intercambios en marcha.
+    static constexpr size_t kDiskSpareFrames = 8;
+
     // Sube a la VRAM los primeros expertos de cada capa de este motor y deja el resto en la
     // reserva. Con el motor activo. `loader` es el que cargó estos tensores: con él la
     // reserva se lee del fichero directamente, que por USB va cuatro veces más rápido que a
@@ -212,6 +220,14 @@ private:
     // están en VRAM. En prefill no hace nada (la tanda lee de la reserva).
     void fetch_reserve(size_t i, const int32_t* indices, size_t count, kernels::MoeFetchResult* result = nullptr);
 
+    // Modo disco (expert_cache_disk.cpp): fetch_disk deja en la RAM los elegidos de una pasada, y los
+    // otros dos llevan la cuenta de los sitios durante los intercambios de fetch_reserve.
+    void open_disk(const std::vector<uint32_t>& indices);
+    void close_disk();
+    void fetch_disk(size_t i, const int32_t* indices, size_t count);
+    void frame_moving(uint32_t place, size_t layer, int32_t expert);
+    void frame_settled(uint32_t place, size_t layer, uint64_t last_used);
+
     static double seconds_since(std::chrono::steady_clock::time_point t) {
         return std::chrono::duration<double>(std::chrono::steady_clock::now() - t).count();
     }
@@ -303,6 +319,7 @@ private:
     int32_t* maps_ = nullptr;
     int32_t* records_ = nullptr;
     std::unique_ptr<ExpertCpu> cpu_;
+    std::unique_ptr<ExpertDisk> disk_;   // modo disco; con él, reserve_ también
     std::unique_ptr<kernels::MoePrefillHost> prefill_;
     bool async_ = false;
     cudaStream_t upload_stream_ = nullptr;

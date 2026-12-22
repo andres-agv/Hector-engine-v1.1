@@ -387,14 +387,16 @@ Python; su lanzador está en `hexos-core/runtime/run-helios-native`.
   |---|---|---|
   | Copia completa | Todos los expertos | La más rápida: una copia por PCIe en cada fallo de caché |
   | Reserva | Solo los que no están en VRAM, leídos directamente del fichero | Un 20-25 % más lenta: cada fallo sube un experto y baja otro |
+  | Disco | La RAM que haya: es una caché común a las capas, y el experto que no está en ella se lee del fichero en el sitio del que lleva más tiempo sin usarse | Depende de cuántos quepan: el Qwen4 35B con 60 de 256 huecos en VRAM (RTX 4070 Ti, NVMe) va a unos 45 tok/s con 9 GiB de RAM y a unos 35 con 6 |
   | Fichero (solo Linux) | Nada: la tarjeta lee el fichero mapeado | La más lenta; depende del disco |
   | Mapeo | Un anillo del tamaño de una capa; los expertos se quedan en el fichero mapeado y la CPU copia al anillo los que faltan en cada capa | Como la reserva o algo más rápida si el fichero cabe en la caché de disco; si no, depende del disco |
 
   La copia completa solo se elige si después queda libre el margen más una quinta
   parte de la RAM del equipo (al menos 4 GiB), sin pasar esa holgura de la mitad de
   lo que ancla la copia. Si no, la reserva; si tampoco cabe,
-  el fichero (Linux) y luego el mapeo; si nada cabe, no se carga.
-  `HELIOS_EXPERTOS_RAM=completa|reserva|fichero|mapeo`
+  el modo disco (en Windows, solo si los que no están en VRAM no entran en la
+  caché de disco), luego el fichero (Linux) y el mapeo; si nada cabe, no se carga.
+  `HELIOS_EXPERTOS_RAM=completa|reserva|disco|fichero|mapeo`
   fuerza un modo (y sigue negándose si no cabe). La copia completa nunca llega a
   existir en modo reserva, así que no hay un momento en que se junten las dos.
 
