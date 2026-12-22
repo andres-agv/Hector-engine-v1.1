@@ -585,7 +585,8 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
   - Política, simulada sobre 1.616 tokens de ese modelo (`HELIOS_EXPERTOS_TRAZA=<fichero>` apunta lo que elige cada capa):
     las políticas por frecuencia no mejoran al más antiguo; una RAM común lee un 3-11 % menos que repartida por capas, y
     que el prefill la mueva, un 13-18 % menos en decode. Conociendo el futuro se leería la mitad.
-  - El automático lo elige detrás de la reserva y delante del fichero. En Windows, solo forzado (ver abajo).
+  - El automático lo elige detrás de la reserva y delante del fichero. En Windows, si los
+    expertos que no están en VRAM caben en la caché del sistema, se queda en el mapeo.
   - Con la VRAM entera y el modo automático, con 6 y 9 GiB: 4070 Ti (115 huecos) 56,1 y 68,6 tok/s; 2080 Ti (93) 38,9 y
     46,6. Las dos juntas (244 huecos) no usan el disco: la reserva son 0,9 GB y van a 92,6 con 4, 6 o 9 GiB. La reserva entera va igual que antes (63,7 tok/s en la 4070 Ti).
   - La RAM se llena en segundo plano al cargar (`start_disk_preload`: por uso si hay perfil; si no, los primeros de cada
@@ -603,9 +604,11 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
     mira en `/proc` que no quede otra cosa abierta. La precarga va por tandas de ocho expertos en trozos de 1 MiB y los hilos
     que leen no se atan a un núcleo. En Linux la tabla sigue mapeada: la directa va menos de un 1 % peor (4070 Ti con 6 GiB, 55,3
     frente a 55,8 tok/s); la prueba la fuerza. La precarga pasa de 1,4 a 1,9 GB/s.
-  - **En Windows el automático no elige este modo** (`ExpertMemoryNeeds::disk_auto`): con 6 y 10 GB libres iba a 11,4 y 15,4
-    tok/s, y el mapeo a 15,8 y 18,6, antes de lo del punto anterior. Falta repetirlo allí, forzando
-    `HELIOS_EXPERTOS_RAM=disco`; si gana, se quita. Con la torre de visión en Windows no se ha mirado.
+  - En la RTX 5070 Laptop (Windows, 44 huecos, ventana 4096, Qwen4 hq3, seis preguntas y dos rondas, tok/s; RAM bloqueada por
+    otro proceso, aunque en la fila de 6 GB casi todas las tiradas empezaron con unos 8): con 6 GB libres, mapeo 17,2 y 17,7 y disco 27,2 y
+    30,0; con 10 GB, 17,4 y 18,5 y 28,9 y 31,2. El motor lee los expertos a 2,6-2,9 GB/s; con la tabla mapeada, a 0,9 y 18-20
+    tok/s. Con imagen tampoco queda nada mapeado. Gemma 26B con 6 GB
+    (una ronda): mapeo 13,4 y disco 19,4. Sin medir allí: un SSD más lento.
   - Frente a los expertos en la CPU (`HELIOS_EXPERTOS_CPU=1`, que lee del fichero mapeado y no se junta con este modo),
     Qwen4 hq3, media de 8. Con 9 GiB: 4070 Ti recortada (60 huecos) 45,0 en disco y 18,2 con la CPU; 2080 Ti, 47,2 y 25,5. Con
     6 GiB la CPU no acabó en 200 s. Con 22 GiB (reserva): 62,7 y 55,0; 2080 Ti, 54,5 y 51,7; quitando los primeros turnos, que

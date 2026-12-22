@@ -394,7 +394,8 @@ Python; su lanzador está en `hexos-core/runtime/run-helios-native`.
   La copia completa solo se elige si después queda libre el margen más una quinta
   parte de la RAM del equipo (al menos 4 GiB), sin pasar esa holgura de la mitad de
   lo que ancla la copia. Si no, la reserva; si tampoco cabe,
-  el modo disco (en Windows, por ahora, solo si se fuerza), luego el fichero (Linux) y el mapeo; si nada cabe, no se carga.
+  el modo disco (en Windows, solo cuando la RAM libre no da para tener el fichero en la caché del sistema: si da, el mapeo), luego el
+  fichero (Linux) y el mapeo; si nada cabe, no se carga.
   En modo disco la RAM se llena en segundo plano nada más cargar (con
   `HELIOS_PERFIL_EXPERTOS`, empezando por los expertos más usados;
   `HELIOS_EXPERTOS_PRECARGA=0` lo apaga).

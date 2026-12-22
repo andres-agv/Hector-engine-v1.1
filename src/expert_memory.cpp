@@ -29,11 +29,6 @@ ExpertMemoryNeeds expert_memory_needs(const HnfLoader& loader, uint32_t slots, u
                                       uint32_t top_k, bool split) {
     ExpertMemoryNeeds needs;
     needs.can_map = pageable_memory_readable();
-#ifdef _WIN32
-    // Medido en la RTX 5070 Laptop con 6 y 10 GB de RAM libres (2026-12-22): el disco iba un 28 y un 17 %
-    // por detrás del mapeo. Solo forzado hasta que gane allí.
-    needs.disk_auto = false;
-#endif
     needs.can_cpu = !split && moe_cpu::supported();
     needs.mostly_cached = slots * 2 >= experts;
     const char* mapped = getenv("HELIOS_EMBED_MMAP");

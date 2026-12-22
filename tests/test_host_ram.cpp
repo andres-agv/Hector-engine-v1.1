@@ -231,12 +231,8 @@ int main(int argc, char** argv) {
             require(c.ok && c.mode == ExpertMemory::Mapeo, "con sitio en la caché de disco, el mapeo");
             c = choose_expert_memory(mapped, 10240 * MiB, total, margin, -1, limit);
             require(c.ok && c.mode == ExpertMemory::Disco, "sin sitio en la caché de disco, el modo disco");
-            mapped.disk_auto = false;
-            c = choose_expert_memory(mapped, 10240 * MiB, total, margin, -1, limit);
-            require(c.ok && c.mode == ExpertMemory::Mapeo, "donde el disco no gana, el automático no lo elige");
-            c = choose_expert_memory(mapped, 10240 * MiB, total, margin, int(ExpertMemory::Disco), limit);
-            require(c.ok && c.mode == ExpertMemory::Disco, "forzado, el modo disco vale igual");
-            mapped.disk_auto = true;
+            c = choose_expert_memory(mapped, 10240 * MiB, total, margin, int(ExpertMemory::Mapeo), limit);
+            require(c.ok && c.mode == ExpertMemory::Mapeo, "forzado, el mapeo vale igual");
             require(host_pin_limit(0) == 0, "sin presupuesto conocido no hay tope");
             platform::set_env("HELIOS_ANCLABLE_MB", "4096");
             require(host_pin_limit(0) == 4096 * MiB, "no se respeta HELIOS_ANCLABLE_MB");

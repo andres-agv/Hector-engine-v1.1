@@ -150,7 +150,6 @@ struct ExpertMemoryNeeds {
     bool can_reserve = true;  // hay más huecos que top-k: la reserva necesita uno libre
     bool can_map = false;     // la tarjeta lee memoria paginable (Linux con HMM)
     uint64_t disk_min = 0;  // modo disco: lo mínimo para que quepan los de una capa de cada tamaño; 0 si no se puede
-    bool disk_auto = true;    // el automático puede elegir el modo disco; si no, solo forzado
     bool can_ring = false;    // hay fichero del que leer y menos huecos que expertos
     bool can_cpu = false;     // la CPU sabe calcularlos: formato, AVX2 y una sola tarjeta
     bool mostly_cached = false;  // al menos la mitad de los expertos va en VRAM
@@ -271,7 +270,7 @@ inline ExpertMemoryChoice choose_expert_memory(const ExpertMemoryNeeds& needs, u
         return take(ExpertMemory::Completa, complete);
     }
     if (needs.can_reserve && fits(reserve)) return take(ExpertMemory::Reserva, reserve);
-    if (needs.disk_min && needs.disk_auto && fits(disk) && (needs.can_map || !cpu_fits)) return take(ExpertMemory::Disco, disk);
+    if (needs.disk_min && fits(disk) && (needs.can_map || !cpu_fits)) return take(ExpertMemory::Disco, disk);
     if (needs.can_map && fits(needs.base)) return take(ExpertMemory::Fichero, needs.base);
     if (needs.can_ring && fits(ring)) return take(ExpertMemory::Mapeo, ring);
     const uint64_t smallest = needs.can_ring ? ring : needs.can_reserve ? reserve : complete;
