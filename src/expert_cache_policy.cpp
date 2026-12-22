@@ -4,6 +4,7 @@
 
 #include "expert_cache.hpp"
 #include "expert_cache_cpu.hpp"
+#include "expert_cache_disk.hpp"
 #include "../kernels/kernels.hpp"
 
 #include <algorithm>
@@ -32,6 +33,7 @@ void trace_choices(size_t layer, const int32_t* indices, size_t count) {
 
 void ExpertCache::after_token() {
     if (layers_.empty()) return;
+    if (disk_ && disk_->failed) throw std::runtime_error("modo disco: no pude leer un experto del fichero del modelo");
     if (cpu_) {
         cpu_->after_token();
         return;
@@ -120,7 +122,7 @@ void ExpertCache::fetch_hook(void* owner, const int32_t* slot_map, const int32_t
     ExpertCache& cache = *static_cast<ExpertCache*>(owner);
     const size_t layer = size_t(slot_map - cache.maps_) / cache.E_;
     trace_choices(layer, indices, count);
-    if (cache.disk_) cache.fetch_disk(layer, indices, count);
+    if (cache.disk_) cache.fetch_disk(layer, indices, count, cache.overlap_up_ && result);
     if (cache.reserve_) cache.fetch_reserve(layer, indices, count, result);
     else if (cache.complete_before_) cache.fetch_complete(layer, indices, count, result);
     else cache.fetch(layer, indices, count);
@@ -155,10 +157,7 @@ void ExpertCache::fetch_reserve(size_t i, const int32_t* indices, size_t count, 
             const uint32_t place = uint32_t(-1 - layer.slot_of[size_t(expert)]);
             const bool overlap = overlap_up_ && result;
             if (overlap) {
-                if (!up_stream_) {
-                    check(cudaStreamCreateWithFlags(&up_stream_, cudaStreamNonBlocking), "crear el stream de subida");
-                    check(cudaEventCreateWithFlags(&up_ready_, cudaEventDisableTiming), "crear el evento de subida");
-                }
+                open_up_stream();
                 for (const Part* p : {&layer.gate_up, &layer.down}) {
                     check(cudaMemcpyAsync(p->cache + size_t(target) * p->stride, p->reserve + size_t(place) * p->stride,
                                           p->stride, cudaMemcpyHostToDevice, up_stream_), "subir un experto a la caché");
@@ -206,6 +205,12 @@ void ExpertCache::fetch_reserve(size_t i, const int32_t* indices, size_t count, 
         ++fetch_calls_;
     }
     fetch_s_ += seconds_since(t);
+}
+
+void ExpertCache::open_up_stream() {
+    if (up_stream_) return;
+    check(cudaStreamCreateWithFlags(&up_stream_, cudaStreamNonBlocking), "crear el stream de subida");
+    check(cudaEventCreateWithFlags(&up_ready_, cudaEventDisableTiming), "crear el evento de subida");
 }
 
 uint32_t ExpertCache::oldest_staying(const Layer& layer) const {
@@ -271,10 +276,7 @@ void ExpertCache::fetch_complete(size_t i, const int32_t* indices, size_t count,
         if (result && !(o && *o == '0')) {
             const uint32_t victim = oldest(layer);
             replace(layer, expert, false);
-            if (!up_stream_) {
-                check(cudaStreamCreateWithFlags(&up_stream_, cudaStreamNonBlocking), "crear el stream de subida");
-                check(cudaEventCreateWithFlags(&up_ready_, cudaEventDisableTiming), "crear el evento de subida");
-            }
+            open_up_stream();
             for (const Part* p : {&layer.gate_up, &layer.down}) {
                 check(cudaMemcpyAsync(p->cache + size_t(victim) * p->stride, p->all + size_t(expert) * p->stride, p->stride,
                                       cudaMemcpyHostToDevice, up_stream_), "subir un experto a la caché");

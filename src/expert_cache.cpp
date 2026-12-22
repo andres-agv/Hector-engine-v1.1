@@ -147,6 +147,7 @@ ExpertCache::ExpertCache(Engine& engine, const ArchDescriptor& arch, uint32_t sl
     if (layers_.empty()) return;
     uses_.assign(layers_.size() * E_, 0);
     if (mapeo_) start_warmup();
+    if (disk_) start_disk_preload();
     start_prefill_cpu();
     if (async_down_) std::cerr << "[caché de expertos] reserva: el que sale baja en segundo plano (dos huecos libres por capa)"
                                << (overlap_up_ ? "; la subida se solapa con los que ya están" : "") << std::endl;

@@ -17,8 +17,11 @@
 #include "cpu_pool.hpp"
 #include "direct_file.hpp"
 
+#include <atomic>
 #include <climits>
 #include <cstdint>
+#include <deque>
+#include <thread>
 #include <vector>
 
 namespace helios {
@@ -29,6 +32,7 @@ struct ExpertDisk {
         int32_t layer = -1, expert = -1;   // -1: libre
         uint64_t last_used = 0;
         bool moving = false;               // en un intercambio con la VRAM que aún no ha acabado
+        int32_t preload = -1;              // sitio apartado para este puesto de la precarga
     };
     // La RAM de las capas de un tamaño.
     struct Pool {
@@ -46,6 +50,33 @@ struct ExpertDisk {
     std::vector<Source> sources;
     Pool& pool_of(size_t layer) { return pools[sources[layer].pool]; }
     DirectFile file;
+    // Un trozo de experto: de dónde sale y a dónde va.
+    struct Piece { uint64_t from; uint8_t* to; size_t bytes; };
+    void split(std::vector<Piece>& pieces, size_t layer, int32_t expert, uint32_t frame);
+
+    // Lectura en marcha de una capa en decode: la hace una función de anfitrión en el stream de subida,
+    // delante de la copia a la VRAM, y la tarjeta calcula mientras los expertos que ya tiene. Solo hay
+    // una a la vez: antes de la capa siguiente la CPU espera a la tarjeta, que espera a la subida.
+    std::vector<Piece> pieces;
+    std::atomic<bool> failed{false};
+    static void read_pieces(void* disk);
+
+    // Precarga: al abrir el modelo la RAM está vacía y un hilo la va llenando con los más usados según el
+    // perfil (sin perfil, los primeros de cada capa). El hilo solo lee: los mapas los toca quien genera,
+    // que recoge los que han acabado y se queda con el sitio de los que no han empezado si le hace falta.
+    enum : int { kPending, kReading, kDone, kGone };
+    struct Preload {
+        size_t layer = 0;
+        int32_t expert = -1;
+        uint32_t frame = 0;
+        std::atomic<int> state{kPending};
+    };
+    std::deque<Preload> preloads;
+    std::vector<int32_t> preload_of;       // [capas, E]: su puesto en la precarga, o -1
+    size_t preloads_open = 0;              // los que quien genera no ha recogido ni quitado
+    std::thread preloader;
+    std::atomic<bool> preload_stop{false};
+
     CpuPool readers{8};                    // un NVMe da el doble con ocho lecturas a la vez que con una
     uint64_t reads = 0, decode_reads = 0, read_bytes = 0;
     double seconds = 0.0;

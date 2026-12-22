@@ -224,7 +224,10 @@ private:
     // otros dos llevan la cuenta de los sitios durante los intercambios de fetch_reserve.
     void open_disk(const std::vector<uint32_t>& indices);
     void close_disk();
-    void fetch_disk(size_t i, const int32_t* indices, size_t count);
+    void start_disk_preload();
+    void collect_preloads();   // apunta en los mapas los que la precarga ha terminado
+    void fetch_disk(size_t i, const int32_t* indices, size_t count, bool overlap);
+    void open_up_stream();
     void frame_moving(uint32_t place, size_t layer, int32_t expert);
     void frame_settled(uint32_t place, size_t layer, uint64_t last_used);
 

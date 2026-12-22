@@ -396,6 +396,9 @@ Python; su lanzador está en `hexos-core/runtime/run-helios-native`.
   lo que ancla la copia. Si no, la reserva; si tampoco cabe,
   el modo disco (en Windows, solo si los que no están en VRAM no entran en la
   caché de disco), luego el fichero (Linux) y el mapeo; si nada cabe, no se carga.
+  En modo disco la RAM se llena en segundo plano nada más cargar (con
+  `HELIOS_PERFIL_EXPERTOS`, empezando por los expertos más usados;
+  `HELIOS_EXPERTOS_PRECARGA=0` lo apaga).
   `HELIOS_EXPERTOS_RAM=completa|reserva|disco|fichero|mapeo`
   fuerza un modo (y sigue negándose si no cabe). La copia completa nunca llega a
   existir en modo reserva, así que no hay un momento en que se junten las dos.

@@ -589,6 +589,19 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
     VRAM no caben en la caché de disco (si caben, el mapeo). La lectura de Windows está escrita y sin compilar ni probar.
   - Con la VRAM entera y el modo automático, con 6 y 9 GiB: 4070 Ti (115 huecos) 56,1 y 68,6 tok/s; 2080 Ti (93) 38,9 y
     46,6. Las dos juntas (244 huecos) no usan el disco: la reserva son 0,9 GB y van a 92,6 con 4, 6 o 9 GiB. La reserva entera va igual que antes (63,7 tok/s en la 4070 Ti).
+  - La RAM se llena en segundo plano al cargar (`start_disk_preload`: por uso si hay perfil; si no, los primeros de cada
+    capa) y en decode el disco se lee desde `up_stream_` (`cudaLaunchHostFunc`) mientras la tarjeta calcula los expertos
+    residentes; un fallo de lectura queda en `failed` y acaba en error. `HELIOS_EXPERTOS_PRECARGA=0` y
+    `HELIOS_RESERVA_SOLAPE=0` los apagan. Medido con la VRAM entera y 15 s entre la carga y la primera pregunta (media de 8,
+    tok/s: sin nada / leer solapado / más precarga / más perfil): 4070 Ti con 6 GiB 54,7/55,8/56,0/57,6 y con 9 GiB
+    66,6/68,4/70,6/74,3; 2080 Ti con 9 GiB 46,2/46,5/47,2/49,0. Donde se nota es en la primera pregunta (4070 Ti, 9 GiB: 46, 47,
+    61 y 77 tok/s; prefill 2,4, 2,4, 1,4 y 1,0 s). Preguntando nada más cargar, la precarga sin perfil estorba al primer
+    prompt (2,8 en vez de 2,5 s).
+  - Frente a los expertos en la CPU (`HELIOS_EXPERTOS_CPU=1`, que lee del fichero mapeado y no se junta con este modo),
+    Qwen4 hq3, media de 8. Con 9 GiB: 4070 Ti recortada (60 huecos) 45,0 en disco y 18,2 con la CPU; 2080 Ti, 47,2 y 25,5. Con
+    6 GiB la CPU no acabó en 200 s. Con 22 GiB (reserva): 62,7 y 55,0; 2080 Ti, 54,5 y 51,7; quitando los primeros turnos, que
+    en la CPU leen del disco, empatan. En la RTX 5070 Laptop, en cambio, el usuario midió 33-36 sin CPU y 50-51 con ella
+    (48 con 4.530 tokens delante): juntar CPU y disco solo se puede valorar allí.
   - `RuntimeExpertosDiscoTest` exige el mismo texto que con la reserva, con la RAM mínima (MiniCPM5 sintético, también
     repartido). A mano, lo mismo con el Qwen4 35B (4 turnos, uno de 2.531 tokens) y el Gemma 26B.
   - Suite en Linux con los sintéticos de MiniCPM5, Inkling 2 y Qwen4 y el Gemma 26B: 79 pruebas, 59 pasan, 18 se saltan y
