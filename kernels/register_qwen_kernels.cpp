@@ -166,7 +166,7 @@ void register_qwen4_kernels(Engine& engine) {
         else if (table->dtype == dtype::IQ4NLB32()) format = PleTableFormat::IQ4NL;
         else throw std::runtime_error("PLE_LOOKUP: the table must be fp16, q8_b32 or iq4nl_b32");
         if (table->host_only) {
-            staging->lookup(table->ptr, table->shape[0], format, static_cast<const int32_t*>(ids->ptr), as_fp16(out),
+            staging->lookup(table->ptr, table->rows.get(), table->shape[0], format, static_cast<const int32_t*>(ids->ptr), as_fp16(out),
                             out->numel(), static_cast<int>(table->shape[1]), ctx.stream);
             return;
         }

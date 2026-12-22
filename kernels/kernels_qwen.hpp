@@ -9,6 +9,7 @@
 #include <cstdint>
 
 namespace helios {
+class FileRows;
 namespace kernels {
 
 // Gated DeltaNet (Qwen3.5): convolución causal con memoria y regla delta con estado.
@@ -73,12 +74,14 @@ public:
     PleStaging(const PleStaging&) = delete;
     PleStaging& operator=(const PleStaging&) = delete;
     ~PleStaging();
-    void lookup(const void* table, size_t table_rows, PleTableFormat format, const int32_t* ids, half* out,
+    // Con `source`, las filas se leen con él en vez de copiarse de `table` (que puede ser nulo).
+    void lookup(const void* table, FileRows* source, size_t table_rows, PleTableFormat format, const int32_t* ids, half* out,
                 size_t count, int row, cudaStream_t stream);
     size_t calls() const { return calls_; }
     size_t rows() const { return rows_; }
     double seconds() const { return seconds_; }
 private:
+    void copy_mapped(const uint8_t* from, size_t table_rows, size_t n, size_t bytes);
     int32_t* ids_ = nullptr;
     uint8_t* rows_buffer_ = nullptr;
     size_t ids_capacity_ = 0, rows_capacity_ = 0;

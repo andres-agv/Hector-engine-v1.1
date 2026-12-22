@@ -5,6 +5,8 @@
 // dependen prefill y decode: por partes, con la historia y el estado de la convolución
 // dilatada, sale lo mismo que de golpe.
 #include "kernels.hpp"
+#include "../src/file_rows.hpp"
+#include "../src/platform.hpp"
 
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
@@ -12,7 +14,9 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
+#include <cstdio>
 #include <cstring>
+#include <fstream>
 #include <iostream>
 #include <random>
 #include <string>
@@ -188,7 +192,7 @@ void ngrams() {
     const auto same_from_host = [&](const void* host_table, size_t table_rows, PleTableFormat format, const int32_t* ids,
                                     size_t count, int width, const std::vector<half>& gpu, const std::string& what) {
         Device<half> host_out(count);
-        staging.lookup(host_table, table_rows, format, ids, host_out.p, count, width, nullptr);
+        staging.lookup(host_table, nullptr, table_rows, format, ids, host_out.p, count, width, nullptr);
         const std::vector<half> got = host_out.get();
         require(got.size() == gpu.size() && std::memcmp(got.data(), gpu.data(), got.size() * sizeof(half)) == 0,
                 what + ": la tabla leída por la CPU no da lo mismo que la de la GPU");
@@ -244,7 +248,7 @@ void ngrams() {
     Device<half> bad_out(row);
     bool refused = false;
     try {
-        staging.lookup(host_fp16.data(), 16800, PleTableFormat::FP16, bad.p, bad_out.p, row, row, nullptr);
+        staging.lookup(host_fp16.data(), nullptr, 16800, PleTableFormat::FP16, bad.p, bad_out.p, row, row, nullptr);
     } catch (const std::runtime_error&) {
         refused = true;
     }
@@ -252,6 +256,38 @@ void ngrams() {
     require(staging.calls() == 5 && staging.rows() == size_t(L) * 16 * 3 + 12000,
             "ple_lookup desde la CPU: cuentas " + std::to_string(staging.calls()) + " " + std::to_string(staging.rows()));
     std::cout << "  ple_lookup desde la CPU: idéntico en FP16, q8_b32 e iq4nl_b32" << std::endl;
+
+    // Leídas del fichero sin mapearlo (FileRows): la tabla empieza en un sitio cualquiera, las filas
+    // cruzan páginas, hay repetidas en la tanda y la segunda vuelta sale en parte de su caché.
+    {
+        const size_t width = 72, count = 300000, start = 12345;
+        std::vector<uint8_t> raw(start + width * count);
+        for (auto& b : raw) b = uint8_t(byte(rng));
+        const std::string path = helios::platform::temp_path("helios_file_rows_test.bin");
+        std::ofstream(path, std::ios::binary).write(reinterpret_cast<const char*>(raw.data()), std::streamsize(raw.size()));
+        {
+            helios::FileRows source;
+            require(source.open(path, start, width, count), "FileRows: no abre el fichero");
+            std::uniform_int_distribution<int32_t> pick(0, int32_t(count) - 1);
+            std::vector<int32_t> ids(5000);
+            for (auto& id : ids) id = pick(rng);
+            for (size_t k = 0; k < 500; ++k) ids[4000 + k] = ids[k];
+            ids[4999] = int32_t(count) - 1;       // la última, al final del fichero
+            std::vector<uint8_t> out(ids.size() * width);
+            for (int round = 0; round < 2; ++round) {
+                std::fill(out.begin(), out.end(), uint8_t(0));
+                require(source.copy(ids.data(), ids.size(), out.data()), "FileRows: no lee");
+                for (size_t k = 0; k < ids.size(); ++k)
+                    require(std::memcmp(&out[k * width], &raw[start + size_t(ids[k]) * width], width) == 0,
+                            "FileRows: la fila " + std::to_string(ids[k]) + " no es la del fichero");
+            }
+            require(source.asked() == 10000 && source.read() < 5000, "FileRows: ni las repetidas ni la caché ahorran lecturas");
+            const int32_t outside = int32_t(count);
+            require(!source.copy(&outside, 1, out.data()), "FileRows: un id fuera de la tabla no se detuvo");
+        }
+        std::remove(path.c_str());
+        std::cout << "  FileRows: las filas del fichero, con repetidas y caché" << std::endl;
+    }
 }
 
 void ple_gate(std::mt19937& rng) {

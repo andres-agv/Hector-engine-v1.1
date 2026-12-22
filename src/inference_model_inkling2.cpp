@@ -199,6 +199,7 @@ bool Model::finish_inkling2(Impl& s, std::string* error) {
     if (const uint32_t slots = s.placement.expert_cache_slots) {
         s.inkling->use_expert_cache(slots);
         // Un registro por pasada del bucle: la misma capa corre varias veces por token.
+        if (s.loader.expert_memory() == ExpertMemory::Disco) s.loader.release_file();
         s.expert_cache = std::make_unique<ExpertCache>(*s.engine, s.inkling->expert_arch(), slots, &s.loader,
                                                        s.inkling->shape().passes);
         // Con la copia completa, los que faltan suben antes de calcular cada capa: cruzan el PCIe una

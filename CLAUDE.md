@@ -585,8 +585,7 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
   - Política, simulada sobre 1.616 tokens de ese modelo (`HELIOS_EXPERTOS_TRAZA=<fichero>` apunta lo que elige cada capa):
     las políticas por frecuencia no mejoran al más antiguo; una RAM común lee un 3-11 % menos que repartida por capas, y
     que el prefill la mueva, un 13-18 % menos en decode. Conociendo el futuro se leería la mitad.
-  - El automático lo elige detrás de la reserva y delante del fichero; en Windows, solo si los expertos de fuera de la
-    VRAM no caben en la caché de disco (si caben, el mapeo). La lectura de Windows está escrita y sin compilar ni probar.
+  - El automático lo elige detrás de la reserva y delante del fichero. En Windows, solo forzado (ver abajo).
   - Con la VRAM entera y el modo automático, con 6 y 9 GiB: 4070 Ti (115 huecos) 56,1 y 68,6 tok/s; 2080 Ti (93) 38,9 y
     46,6. Las dos juntas (244 huecos) no usan el disco: la reserva son 0,9 GB y van a 92,6 con 4, 6 o 9 GiB. La reserva entera va igual que antes (63,7 tok/s en la 4070 Ti).
   - La RAM se llena en segundo plano al cargar (`start_disk_preload`: por uso si hay perfil; si no, los primeros de cada
@@ -597,6 +596,16 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
     66,6/68,4/70,6/74,3; 2080 Ti con 9 GiB 46,2/46,5/47,2/49,0. Donde se nota es en la primera pregunta (4070 Ti, 9 GiB: 46, 47,
     61 y 77 tok/s; prefill 2,4, 2,4, 1,4 y 1,0 s). Preguntando nada más cargar, la precarga sin perfil estorba al primer
     prompt (2,8 en vez de 2,5 s).
+  - **En Windows, nada mapeado ni abierto con caché sobre el HNF** (2026-12-22, medido en la RTX 5070 Laptop con un
+    programa aparte): si lo hay, la lectura directa se queda en ~1 GB/s; sin eso, 4,3-4,5. Por eso allí, en este modo, la tabla de
+    n-gramas se lee fila a fila con lectura directa y una caché propia (`src/file_rows.*`; `HELIOS_PLE_TABLA=directa|mapeada`
+    lo fuerzan), y el cargador suelta el fichero (`HnfLoader::release_file`; `load_block` lo reabre mientras lee). La prueba
+    mira en `/proc` que no quede otra cosa abierta. La precarga va por tandas de ocho expertos en trozos de 1 MiB y los hilos
+    que leen no se atan a un núcleo. En Linux la tabla sigue mapeada: la directa va menos de un 1 % peor (4070 Ti con 6 GiB, 55,3
+    frente a 55,8 tok/s); la prueba la fuerza. La precarga pasa de 1,4 a 1,9 GB/s.
+  - **En Windows el automático no elige este modo** (`ExpertMemoryNeeds::disk_auto`): con 6 y 10 GB libres iba a 11,4 y 15,4
+    tok/s, y el mapeo a 15,8 y 18,6, antes de lo del punto anterior. Falta repetirlo allí, forzando
+    `HELIOS_EXPERTOS_RAM=disco`; si gana, se quita. Con la torre de visión en Windows no se ha mirado.
   - Frente a los expertos en la CPU (`HELIOS_EXPERTOS_CPU=1`, que lee del fichero mapeado y no se junta con este modo),
     Qwen4 hq3, media de 8. Con 9 GiB: 4070 Ti recortada (60 huecos) 45,0 en disco y 18,2 con la CPU; 2080 Ti, 47,2 y 25,5. Con
     6 GiB la CPU no acabó en 200 s. Con 22 GiB (reserva): 62,7 y 55,0; 2080 Ti, 54,5 y 51,7; quitando los primeros turnos, que

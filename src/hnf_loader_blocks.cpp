@@ -13,9 +13,20 @@ namespace helios {
 // ============================================================================
 
 bool HnfLoader::load_block(BlockID id, Engine& engine) {
-    if (!file_.is_open()) return false;
+    if (file_path_.empty()) return false;
     if (id >= HNF_BLOCK_COUNT || blocks_[id].size == 0) return false;
     if (block_states_[id].loaded) return true;
+    // Con el fichero soltado (release_file), se abre para esta carga y se vuelve a soltar.
+    struct Reopened {
+        std::ifstream* file = nullptr;
+        ~Reopened() { if (file) file->close(); }
+    } reopened;
+    if (!file_.is_open()) {
+        file_.clear();
+        file_.open(file_path_, std::ios::binary);
+        if (!file_.is_open()) return false;
+        reopened.file = &file_;
+    }
 
     size_t scratch_budget = 0;
     if (id == BLOCK_VISION && has_gemma4_vision_config_) {

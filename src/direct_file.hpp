@@ -16,7 +16,7 @@ namespace helios {
 class DirectFile {
 public:
     static constexpr size_t kAlign = 4096;
-    static constexpr size_t kPiece = size_t(256) << 10;   // lo más que lee una llamada
+    static constexpr size_t kPiece = size_t(1) << 20;   // lo más que lee una llamada
 
     DirectFile() = default;
     ~DirectFile() { close(); }

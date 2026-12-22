@@ -89,6 +89,10 @@ public:
     
     // Check if file is open
     bool is_open() const { return file_.is_open(); }
+
+    // Suelta el fichero con el modelo cargado; load_block lo reabre solo mientras lee. En modo disco: en
+    // Windows, un descriptor con caché abierto frena la lectura directa de los expertos (file_rows.hpp).
+    void release_file() { if (file_.is_open()) file_.close(); }
     
     // ========================================
     // BLOCK OPERATIONS (CK interface)
@@ -192,13 +196,18 @@ public:
         constexpr size_t n = sizeof(kSuffix) - 1;
         return entry.name.size() >= n && entry.name.compare(entry.name.size() - n, n, kSuffix) == 0;
     }
-    enum class NgramTable { Cpu, Gpu, Pinned };
+    // En Windows y en modo disco las filas se leen con lectura directa (FileRows): un mapeo del fichero
+    // frena las de los expertos. En Linux no, y el mapeo va algo mejor (menos de un 1 %).
+    // HELIOS_PLE_TABLA=directa|mapeada fuerzan una u otra.
+    enum class NgramTable { Cpu, Gpu, Pinned, Direct, Mapped };
     static NgramTable ngram_table_mode() {
         const char* value = getenv("HELIOS_PLE_TABLA");
         if (!value) return NgramTable::Cpu;
         const std::string mode(value);
         if (mode == "anclada") return NgramTable::Pinned;
         if (mode == "gpu") return NgramTable::Gpu;
+        if (mode == "directa") return NgramTable::Direct;
+        if (mode == "mapeada") return NgramTable::Mapped;
         return NgramTable::Cpu;
     }
     // Un tensor de expertos de un MoE que va con caché de expertos.

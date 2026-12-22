@@ -48,11 +48,9 @@ void pin_to(int cpu) {
 #endif
 }
 
-constexpr auto kSpin = std::chrono::milliseconds(3);
-
 }  // namespace
 
-CpuPool::CpuPool(int threads) {
+CpuPool::CpuPool(int threads, bool pin, int spin_ms) : spin_ms_(spin_ms) {
     const std::vector<int> cores = fast_cores();
     if (threads <= 0) {
         const int physical = cores.empty() ? std::max(1, int(std::thread::hardware_concurrency()) / 2) : int(cores.size());
@@ -60,7 +58,7 @@ CpuPool::CpuPool(int threads) {
     }
     // El que llama no se ata: es el hilo de quien usa el motor.
     for (int i = 1; i < threads; ++i) {
-        const int cpu = size_t(i) < cores.size() ? cores[size_t(i)] : -1;
+        const int cpu = pin && size_t(i) < cores.size() ? cores[size_t(i)] : -1;
         workers_.emplace_back([this, cpu] { loop(cpu); });
     }
 }
@@ -101,11 +99,12 @@ void CpuPool::work() {
 
 void CpuPool::loop(int cpu) {
     pin_to(cpu);
+    const auto spin = std::chrono::milliseconds(spin_ms_);
     for (uint64_t seen = 0;;) {
         const auto since = std::chrono::steady_clock::now();
         for (int turns = 0; round_.load(std::memory_order_acquire) == seen; ++turns) {
             _mm_pause();
-            if ((turns & 1023) != 1023 || std::chrono::steady_clock::now() - since < kSpin) continue;
+            if ((turns & 1023) != 1023 || std::chrono::steady_clock::now() - since < spin) continue;
             std::unique_lock<std::mutex> lock(mutex_);
             ++sleepers_;
             wake_.wait(lock, [&] { return round_.load() != seen; });

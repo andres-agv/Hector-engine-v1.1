@@ -122,6 +122,10 @@ bool Model::finish_graph_model(Impl& s, uint32_t layers, std::string* error) {
     }
     if (const uint32_t slots = s.placement.expert_cache_slots; slots && cache_arch.has_moe()) {
         s.arch.moe_cache_slots = cache_arch.moe_cache_slots = std::min(slots, cache_arch.moe_experts);
+        if (s.loader.expert_memory() == ExpertMemory::Disco) {
+            s.loader.release_file();
+            s.secondary_loader.release_file();
+        }
         s.expert_cache = std::make_unique<ExpertCache>(*s.engine, cache_arch, s.arch.moe_cache_slots, &s.loader);
         if (s.split_active()) {
             s.secondary_engine->activate();

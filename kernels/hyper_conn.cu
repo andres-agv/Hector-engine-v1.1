@@ -24,6 +24,7 @@
 // de transformers (Qwen4MoeTextNGramEmbedding y Qwen4MoeTextPLELayer).
 
 #include "kernels.hpp"
+#include "../src/file_rows.hpp"
 #include "../src/platform.hpp"
 #include <cuda_fp16.h>
 #include <chrono>
@@ -259,7 +260,7 @@ PleStaging::~PleStaging() {
     }
 }
 
-void PleStaging::lookup(const void* table, size_t table_rows, PleTableFormat format, const int32_t* ids, half* out,
+void PleStaging::lookup(const void* table, FileRows* source, size_t table_rows, PleTableFormat format, const int32_t* ids, half* out,
                         size_t count, int row, cudaStream_t stream) {
     if (row <= 0 || count % row != 0) throw std::invalid_argument("ple_lookup: dimensiones inválidas");
     const auto start = std::chrono::steady_clock::now();
@@ -284,7 +285,23 @@ void PleStaging::lookup(const void* table, size_t table_rows, PleTableFormat for
         cudaStreamSynchronize(stream) != cudaSuccess) {
         throw std::runtime_error(std::string("ple_lookup: ") + cudaGetErrorString(cudaGetLastError()));
     }
-    const uint8_t* from = static_cast<const uint8_t*>(table);
+    if (source) {
+        if (source->row_bytes() != bytes) throw std::runtime_error("ple_lookup: la fila del fichero no mide lo que su formato");
+        if (!source->copy(ids_, n, rows_buffer_)) throw std::runtime_error("ple_lookup: no pude leer las filas del fichero");
+    } else {
+        copy_mapped(static_cast<const uint8_t*>(table), table_rows, n, bytes);
+    }
+    void* device = nullptr;
+    if (cudaHostGetDevicePointer(&device, rows_buffer_, 0) != cudaSuccess) {
+        throw std::runtime_error("ple_lookup: el búfer de las filas no tiene puntero de GPU");
+    }
+    launch_ple_lookup(device, format, nullptr, out, count, row, stream);
+    ++calls_;
+    rows_ += n;
+    seconds_ += std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+}
+
+void PleStaging::copy_mapped(const uint8_t* from, size_t table_rows, size_t n, size_t bytes) {
     // Las filas que no están en la caché de disco, pedidas todas a la vez.
     std::vector<platform::Range> ranges(n);
     for (size_t k = 0; k < n; ++k) {
@@ -303,14 +320,6 @@ void PleStaging::lookup(const void* table, size_t table_rows, PleTableFormat for
         for (size_t t = 0; t < threads; ++t) pool.emplace_back(copy, t, threads);
         for (auto& t : pool) t.join();
     }
-    void* device = nullptr;
-    if (cudaHostGetDevicePointer(&device, rows_buffer_, 0) != cudaSuccess) {
-        throw std::runtime_error("ple_lookup: el búfer de las filas no tiene puntero de GPU");
-    }
-    launch_ple_lookup(device, format, nullptr, out, count, row, stream);
-    ++calls_;
-    rows_ += n;
-    seconds_ += std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
 }
 
 void launch_ple_gate(const half* kn, const half* qn, const half* v, half* out, size_t rows, int n, int D,

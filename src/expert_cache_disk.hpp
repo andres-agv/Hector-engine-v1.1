@@ -52,7 +52,8 @@ struct ExpertDisk {
     DirectFile file;
     // Un trozo de experto: de dónde sale y a dónde va.
     struct Piece { uint64_t from; uint8_t* to; size_t bytes; };
-    void split(std::vector<Piece>& pieces, size_t layer, int32_t expert, uint32_t frame);
+    // Una capa en decode pide uno o dos expertos: en trozos de 256 KiB dan trabajo a todos los hilos.
+    void split(std::vector<Piece>& pieces, size_t layer, int32_t expert, uint32_t frame, size_t piece = size_t(256) << 10);
 
     // Lectura en marcha de una capa en decode: la hace una función de anfitrión en el stream de subida,
     // delante de la copia a la VRAM, y la tarjeta calcula mientras los expertos que ya tiene. Solo hay
@@ -77,7 +78,7 @@ struct ExpertDisk {
     std::thread preloader;
     std::atomic<bool> preload_stop{false};
 
-    CpuPool readers{8};                    // un NVMe da el doble con ocho lecturas a la vez que con una
+    CpuPool readers{8, false};                    // un NVMe da el doble con ocho lecturas a la vez que con una
     uint64_t reads = 0, decode_reads = 0, read_bytes = 0;
     double seconds = 0.0;
 };

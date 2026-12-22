@@ -2,6 +2,7 @@
 // Carga de un tensor y dónde se queda: VRAM, RAM anclada, fichero mapeado o
 // memoria gestionada, y los expertos de un MoE que lee la caché de expertos.
 
+#include "file_rows.hpp"
 #include "hnf_loader.hpp"
 #include "platform.hpp"
 #include <cstdlib>
@@ -100,6 +101,29 @@ bool HnfLoader::load_tensor(std::ifstream& f, const TensorEntry& entry,
         return true;
     }
 
+    const NgramTable table_mode = ngram_table_mode();
+#ifdef _WIN32
+    const bool direct_table = table_mode == NgramTable::Direct ||
+                              (table_mode == NgramTable::Cpu && expert_memory_ == ExpertMemory::Disco);
+#else
+    const bool direct_table = table_mode == NgramTable::Direct;
+#endif
+    if (is_ngram_table(entry) && !file_path_.empty() && entry.shape.size() == 2 && entry.shape[0] && direct_table) {
+        auto rows = std::make_shared<FileRows>();
+        if (rows->open(file_path_, entry.offset, entry.size / entry.shape[0], entry.shape[0])) {
+            TensorInfo info;
+            info.shape = entry.shape;
+            info.dtype = dtype;
+            info.size_bytes = entry.size;
+            info.host_only = true;
+            info.rows = std::move(rows);
+            registry.register_tensor(entry.name, info);
+            std::cout << "  [DISCO] " << entry.name << " (" << entry.size / (1024 * 1024)
+                      << " MB, filas por lectura directa)" << std::endl;
+            return true;
+        }
+    }
+
     // ¿Este tensor vive en RAM? La tabla de embeddings ocupa 1.16 GB en un 8B
     // pero por token solo se lee UNA fila (8 KB). Tenerla en VRAM es malgastar
     // memoria carísima: en RAM anclada+mapeada la GPU lee esa fila por PCIe en
@@ -150,7 +174,7 @@ bool HnfLoader::load_tensor(std::ifstream& f, const TensorEntry& entry,
         }
         // La tabla la lee la GPU solo con HELIOS_PLE_TABLA=gpu o =anclada (que con HMM nunca
         // ancló: la RAM que cuenta inference_model.cpp es la de mapearla).
-        if (pageable && !(map_table && ngram_table_mode() == NgramTable::Cpu)) {
+        if (pageable && !(map_table && table_mode != NgramTable::Gpu && table_mode != NgramTable::Pinned)) {
             const platform::Mapping mapping = platform::map_file_readonly(
                 file_path_, entry.offset, static_cast<size_t>(entry.size));
             if (mapping) {
@@ -164,7 +188,7 @@ bool HnfLoader::load_tensor(std::ifstream& f, const TensorEntry& entry,
                           << " MB, paginas bajo demanda)" << std::endl;
             }
         }
-        if (!file_mapped && map_table && ngram_table_mode() != NgramTable::Pinned) {
+        if (!file_mapped && map_table && table_mode != NgramTable::Pinned) {
             // La CPU copia las filas de cada llamada (PleStaging); la GPU no lee el mapeo.
             const platform::Mapping mapping = platform::map_file_readonly(
                 file_path_, entry.offset, static_cast<size_t>(entry.size));

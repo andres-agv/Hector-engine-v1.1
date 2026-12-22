@@ -192,6 +192,7 @@ set(ENGINE_SOURCES
     src/expert_cache_prefill.cpp
     src/expert_cache_disk.cpp
     src/direct_file.cpp
+    src/file_rows.cpp
     src/expert_memory.cpp
     src/moe_cpu.cpp
     src/moe_cpu_batch.cpp
@@ -904,7 +905,12 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME RuntimeExpertosDiscoTest COMMAND ${CMAKE_COMMAND} -DEXE=${Python3_EXECUTABLE}
              "-DPRE=${CMAKE_CURRENT_SOURCE_DIR}/tests/test_runtime_expertos_disco.py;$<TARGET_FILE:helios_runtime>"
              "-DMODEL=${HELIOS_TEST_MINICPM5_HNF}" -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_with_model.cmake)
-    set_tests_properties(RuntimeExpertosDiscoTest PROPERTIES SKIP_REGULAR_EXPRESSION "SALTADA:" TIMEOUT 900)
+    # Lo mismo con el Qwen4, que además lee su tabla de n-gramas del mismo fichero.
+    add_test(NAME RuntimeExpertosDiscoQwen4Test COMMAND ${CMAKE_COMMAND} -DEXE=${Python3_EXECUTABLE}
+             "-DPRE=${CMAKE_CURRENT_SOURCE_DIR}/tests/test_runtime_expertos_disco.py;$<TARGET_FILE:helios_runtime>"
+             "-DMODEL=${HELIOS_TEST_QWEN4_QSA_HNF}" "-DARGS=8;una" -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_with_model.cmake)
+    set_tests_properties(RuntimeExpertosDiscoTest RuntimeExpertosDiscoQwen4Test PROPERTIES
+                         SKIP_REGULAR_EXPRESSION "SALTADA:" TIMEOUT 900)
 endif()
 
 # ============================================================================

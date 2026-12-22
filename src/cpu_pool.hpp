@@ -19,7 +19,10 @@ public:
     using Job = void (*)(void* context, int task);
 
     // `threads` cuenta al que llama. 0: un hilo por núcleo rápido, hasta 8.
-    explicit CpuPool(int threads = 0);
+    // `pin`: en Windows, cada hilo atado a su núcleo rápido. Para leer del disco, no: si justo ese
+    // núcleo lo tiene el hilo que espera girando a la tarjeta, la lectura se queda parada.
+    // `spin_ms`: cuánto esperan girando antes de dormirse.
+    explicit CpuPool(int threads = 0, bool pin = true, int spin_ms = 3);
     ~CpuPool();
     CpuPool(const CpuPool&) = delete;
     CpuPool& operator=(const CpuPool&) = delete;
@@ -38,6 +41,7 @@ private:
     void work();
     void loop(int cpu);
 
+    int spin_ms_ = 3;
     std::vector<std::thread> workers_;
     Job job_ = nullptr;
     void* context_ = nullptr;

@@ -98,12 +98,12 @@ void ExpertCache::frame_settled(uint32_t place, size_t layer, uint64_t last_used
     f.last_used = last_used;
 }
 
-void ExpertDisk::split(std::vector<Piece>& to, size_t layer, int32_t expert, uint32_t frame) {
+void ExpertDisk::split(std::vector<Piece>& to, size_t layer, int32_t expert, uint32_t frame, size_t piece) {
     const Pool& pool = pool_of(layer);
     const Source& source = sources[layer];
     const auto add = [&](uint64_t from, uint8_t* at, size_t bytes) {
         while (bytes) {
-            const size_t n = std::min<size_t>(bytes, DirectFile::kPiece - size_t(from % DirectFile::kPiece));
+            const size_t n = std::min<size_t>(bytes, piece - size_t(from % piece));
             to.push_back({from, at, n});
             from += n, at += n, bytes -= n;
         }
@@ -154,21 +154,28 @@ void ExpertCache::start_disk_preload() {
     d.preloads_open = d.preloads.size();
     d.preloader = std::thread([&d] {
         const auto t = std::chrono::steady_clock::now();
-        CpuPool pool(4);
+        CpuPool pool(8, false);
         std::vector<ExpertDisk::Piece> pieces;
         size_t bytes = 0;
-        for (ExpertDisk::Preload& p : d.preloads) {
-            if (d.preload_stop) break;
-            int expected = ExpertDisk::kPending;
-            if (!p.state.compare_exchange_strong(expected, ExpertDisk::kReading)) continue;
+        // Por tandas de expertos y en trozos de 1 MiB: así el SSD tiene siempre varias lecturas pendientes.
+        constexpr size_t kBatch = 8;
+        std::vector<ExpertDisk::Preload*> batch;
+        for (size_t next = 0; next < d.preloads.size() && !d.preload_stop;) {
             pieces.clear();
-            d.split(pieces, p.layer, p.expert, p.frame);
+            batch.clear();
+            for (; next < d.preloads.size() && batch.size() < kBatch; ++next) {
+                ExpertDisk::Preload& p = d.preloads[next];
+                int expected = ExpertDisk::kPending;
+                if (!p.state.compare_exchange_strong(expected, ExpertDisk::kReading)) continue;
+                d.split(pieces, p.layer, p.expert, p.frame, DirectFile::kPiece);
+                batch.push_back(&p);
+            }
             pool.run(int(pieces.size()), [&](int k) {
                 const ExpertDisk::Piece& piece = pieces[size_t(k)];
                 if (!d.file.read(piece.from, piece.to, piece.bytes)) d.failed = true;
             });
             for (const ExpertDisk::Piece& piece : pieces) bytes += piece.bytes;
-            p.state.store(ExpertDisk::kDone, std::memory_order_release);
+            for (ExpertDisk::Preload* p : batch) p->state.store(ExpertDisk::kDone, std::memory_order_release);
         }
         std::cerr << "[caché de expertos] precarga de la RAM: " << (bytes >> 20) << " MiB en " << seconds_since(t) << " s" << std::endl;
     });
