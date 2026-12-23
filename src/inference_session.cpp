@@ -136,7 +136,7 @@ bool InferenceSession::attach(std::shared_ptr<Model> model, std::string* error,
         s.sampler.set_penalty_window(M.penalty_window);
         s.sampler.set_banned_tokens(M.prompt_only_tokens);
         if (M.seed) s.sampler.set_seed(static_cast<uint64_t>(M.seed));
-        s.sample_config = s.build_sampling(M.base_temperature);
+        s.sample_config = s.build_sampling(-1.0f);
         s.info.max_seq_len = s.kv_config.max_seq_len;
         return true;
     } catch (const std::exception& e) {

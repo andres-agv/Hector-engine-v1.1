@@ -1042,6 +1042,16 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
   paralelo, y medirlo. `SamplerTest` lo vigila sin modelo y `test_runtime_cancellation.py` por el
   protocolo (con un candidato, la temperatura alta da lo mismo que greedy). Comprobado en Windows con
   el Qwen3.5 9B: 71 pruebas, 52 pasan y 19 se saltan por modelos que no están en este equipo.
+- **El muestreo del fabricante va en el HNF** (2026-12-23): el conversor lo guarda en propiedades `sampling_*`
+  (del `generation_config.json`; §26 de su `docs/HNFV10.md`) y el motor lo usa en lo que el turno no pide
+  (`src/model_sampling.hpp`). Manda el turno, luego `--temp` y `HELIOS_TOPK/TOPP/REP`, luego el HNF y al final el
+  motor (0,7/50/0,9; Gemma 64 y 0,95). `sampling_no_thinking_*` son los de los turnos sin razonar, que Qwen y
+  MiniCPM5 piden distintos. `ready.sampling` lo anuncia. A un HNF ya convertido se le escribe en el sitio con
+  `hnf10 sampling`, sin tocar pesos (cambian su tamaño y su SHA-256: hay que actualizar el catálogo de Hex).
+  `min_p` y `presence_penalty` se guardan, pero el motor no los aplica y lo avisa al cargar. `GenConfig` y
+  `Config` llevan ahora temperatura -1, «la del modelo». La página de `helios_server` sigue mandando siempre la
+  suya (0,7). Pruebas: `ModelSamplingTest`; con los sintéticos de MiniCPM5, Qwen4 e Inkling, a mano, el mismo
+  texto que pidiendo esos valores en el turno. Sin probar en Windows ni con un modelo real que los lleve.
 - **Las marcas de adjuntos no se generan** (2026-12-13): el Gemma 4 12B (`hq44i-v52`, por Hex en el
   móvil) soltó un `<image|>` en mitad de una frase («¿En qué puedo<image|>ayudarte?»); el motor pasa al
   texto todo token generado. Ahora el muestreo veta los tokens que solo escribe el prompt

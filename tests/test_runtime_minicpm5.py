@@ -7,6 +7,7 @@ significa nada, así que se comprueba la estructura y que dos caminos que tienen
 Que las cuentas coincidan con transformers lo mira qwen35_dump contra tools/minicpm5/minicpm5_ref.py.
 
 - ready anuncia `<s>`, ChatML, las marcas del razonamiento y las herramientas (`minicpm_xml`), sin visión.
+- ready anuncia el muestreo de los turnos que no fijan el suyo, y `--temp` manda sobre el del HNF.
 - El formato del motor empieza por `<s>` (chat_begin): da el mismo texto y los mismos tokens que el
   prompt preformateado con él, y uno más que sin él.
 - Reenviar la conversación entera reaprovecha lo que ya está en la caché.
@@ -133,6 +134,12 @@ def main():
         tools = m["tools"]
         check(tools is not None and tools["syntax"] == "minicpm_xml" and tools["call"] == {"open": "<function", "close": "</function>"}
               and tools["response"] == {"open": "<tool_response>", "close": "</tool_response>"}, f"herramientas: {tools}")
+        sampling = m["sampling"]
+        values = {"temperature", "top_k", "top_p", "repetition_penalty"}
+        check(set(sampling) == values | {"from_model", "no_thinking"} and set(sampling["no_thinking"]) == values,
+              f"muestreo: {sampling}")
+        check(sampling["temperature"] == 0 and sampling["no_thinking"]["temperature"] == 0,
+              f"--temp 0 no manda: {sampling}")
 
         engine = rt.turn("e", "hola", False)
         rt.reset("r1")

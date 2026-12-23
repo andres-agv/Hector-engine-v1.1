@@ -2,7 +2,9 @@
 #pragma once
 
 #include <cstdint>
+#include <locale>
 #include <mutex>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -45,6 +47,20 @@ std::string marcas_chat(const Info& info) {
            "\",\"system_thinking\":" + texto(info.chat_system_thinking) +
            ",\"system_no_thinking\":" + texto(info.chat_system_no_thinking) +
            ",\"image\":" + texto(info.chat_image) + ",\"audio\":" + texto(info.chat_audio) + "}";
+}
+
+// El muestreo de los turnos que no fijan el suyo. `from_model`: el HNF lo trae.
+template <class Info>
+std::string muestreo(const Info& info) {
+    const auto valores = [](const auto& v) {
+        std::ostringstream o;
+        o.imbue(std::locale::classic());
+        o << "\"temperature\":" << v.temperature << ",\"top_k\":" << v.top_k << ",\"top_p\":" << v.top_p
+          << ",\"repetition_penalty\":" << v.repetition_penalty;
+        return o.str();
+    };
+    return "{\"from_model\":" + std::string(info.sampling.from_model ? "true" : "false") + "," +
+           valores(info.sampling.thinking) + ",\"no_thinking\":{" + valores(info.sampling.no_thinking) + "}}";
 }
 
 std::string state_json(uint32_t before, uint32_t now, uint32_t max_seq);

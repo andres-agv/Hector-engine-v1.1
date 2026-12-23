@@ -45,7 +45,7 @@ int main(int argc, char** argv) {
     uint32_t ctx = 4096;
     bool ctx_auto = false;
     uint32_t ctx_max = 0;
-    float temp = 0.7f;
+    float temp = -1.0f;   // sin --temp, la del modelo
     for (int i = 1; i < argc; i++) {
         std::string a = argv[i];
         if (a == "--model" && i + 1 < argc) hnf = argv[++i];
@@ -141,6 +141,8 @@ int main(int argc, char** argv) {
          ",\"tools\":" + herramientas(info) +
          // Las marcas con las que el motor formatea el chat (del HNF o de su familia).
          ",\"chat\":" + marcas_chat(info) +
+         // Con qué se muestrea lo que el turno no fija.
+         ",\"sampling\":" + muestreo(info) +
          memoria + "}}");
 
     // La sesión por defecto se abre DESPUÉS de `ready`: el protocolo exige que

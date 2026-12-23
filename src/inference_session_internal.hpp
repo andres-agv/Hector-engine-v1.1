@@ -170,12 +170,10 @@ struct Model::Impl {
         return m;
     }
     uint32_t max_seq_len = 4096;
-    float base_temperature = 0.7f;
 
-    // Parametros mecanicos del muestreo: se leen del entorno UNA vez, con los
-    // pesos. Cada sesion se hace su propio muestreador a partir de ellos.
-    float cfg_rep = 1.0f, cfg_freq = 0.0f, cfg_topp = 0.95f;
-    int cfg_topk = 64;
+    // Parametros mecanicos del muestreo: se fijan UNA vez, con los pesos (los del
+    // modelo, en `info.sampling`). Cada sesion se hace su propio muestreador.
+    float cfg_freq = 0.0f;
     int penalty_window = 384;
     int seed = 0;
 
@@ -219,6 +217,7 @@ struct InferenceSession::Impl {
     SamplingConfig sample_config;
     // Lo que pidió el turno en curso para su muestreo; 0, lo del modelo.
     int turn_topk = 0;
+    bool turn_thinks = false;
     float turn_topp = 0.0f, turn_rep = 0.0f;
 
     // Los tokens que hay AHORA MISMO en el KV, en orden. Sirve para saber qué
@@ -368,12 +367,15 @@ struct InferenceSession::Impl {
     size_t thinking_anchor(const std::vector<int32_t>& ids) const;
     int32_t forward_one(int32_t token, cudaStream_t stream);
 
+    // Temperatura negativa: la del modelo, según el turno razone o no.
     SamplingConfig build_sampling(float temperature) const {
+        const SamplingValues& model = M.info.sampling.of(turn_thinks);
+        if (temperature < 0.0f) temperature = model.temperature;
         SamplingConfig c = temperature < 0.01f
             ? SamplingConfig::greedy()
-            : SamplingConfig::creative(temperature, turn_topk > 0 ? turn_topk : M.cfg_topk,
-                                       turn_topp > 0.0f ? turn_topp : M.cfg_topp);
-        c.repetition_penalty = turn_rep > 0.0f ? turn_rep : M.cfg_rep;
+            : SamplingConfig::creative(temperature, turn_topk > 0 ? turn_topk : model.top_k,
+                                       turn_topp > 0.0f ? turn_topp : model.top_p);
+        c.repetition_penalty = turn_rep > 0.0f ? turn_rep : model.repetition_penalty;
         c.frequency_penalty = M.cfg_freq;
         return c;
     }

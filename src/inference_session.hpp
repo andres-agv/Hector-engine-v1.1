@@ -21,6 +21,7 @@
 #include <vector>
 
 #include "chat_template.hpp"
+#include "model_sampling.hpp"
 
 namespace helios {
 
@@ -53,7 +54,7 @@ public:
         // max_seq_len ignorado. auto_max_seq_cap la limita; 0 = el techo del modelo.
         bool auto_max_seq_len = false;
         uint32_t auto_max_seq_cap = 0;
-        float temperature = 0.7f;   // base; cada turno puede cambiarla
+        float temperature = -1.0f;  // la de todos los turnos que no pidan otra; negativa: la del modelo
         bool use_cuda_graphs = true; // replay frente a ejecución normal para A/B
         bool use_split_attention = true; // solo geometrías/longitudes validadas; false para A/B
         bool use_coalesced_prefill = true; // geometrías Gemma validadas; false para A/B
@@ -112,6 +113,9 @@ public:
         std::string chat_assistant_thinking, chat_assistant_no_thinking;
         std::string chat_system_thinking, chat_system_no_thinking;
         std::string chat_image, chat_audio;
+        // Con qué se muestrea lo que un turno no fija: lo que el fabricante publica (en
+        // el HNF) y, lo que no dice, lo del motor.
+        ModelSampling sampling;
     };
 
     // Carga los pesos. Devuelve nullptr y llena `error` si no puede.
@@ -152,10 +156,9 @@ public:
     using ModelInfo = Model::Info;
 
     struct GenConfig {
-        float temperature = 0.7f;
-        // El resto del muestreo de este turno. 0 en cualquiera: el del modelo (el que
-        // se fijó al cargar: 64 y 0,95 en Gemma 4, 50 y 0,9 en los demás, sin
-        // penalización). top_k se recorta a 64. Con temperatura 0 no cuentan top_k ni
+        // Negativa: la del modelo (`Info::sampling`), según el turno razone o no.
+        float temperature = -1.0f;
+        // El resto del muestreo de este turno. 0 en cualquiera: el del modelo. top_k se recorta a 64. Con temperatura 0 no cuentan top_k ni
         // top_p; la penalización sí.
         int top_k = 0;
         float top_p = 0.0f;

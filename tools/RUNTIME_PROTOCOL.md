@@ -139,16 +139,29 @@ El muestreo de un turno va en `generation`, todo opcional:
 
 | Campo | Qué es | Si falta o vale 0 |
 |---|---|---|
-| `temperature` | 0 elige siempre lo más probable (el 0 sí se respeta) | si falta, la del runtime (`--temp`) |
-| `top_k` | solo se elige entre los `top_k` más probables; de 1 a 64 | el del modelo: 64 en Gemma 4 y 50 en los demás |
-| `top_p` | de esos, los que suman esa probabilidad; de 0 a 1 | el del modelo: 0,95 en Gemma 4 y 0,9 en los demás |
-| `repetition_penalty` | más de 1 frena lo ya dicho en la ventana reciente | el del modelo: 1, sin penalización |
+| `temperature` | 0 elige siempre lo más probable (el 0 sí se respeta) | si falta, la de `--temp` y, sin él, la del modelo |
+| `top_k` | solo se elige entre los `top_k` más probables; de 1 a 64 | el del modelo |
+| `top_p` | de esos, los que suman esa probabilidad; de 0 a 1 | el del modelo |
+| `repetition_penalty` | más de 1 frena lo ya dicho en la ventana reciente | la del modelo |
 
 Un `top_k` mayor que 64 se recorta a 64: es el tamaño de la lista de candidatos del
-muestreador. Con `temperature` 0 no cuentan `top_k` ni `top_p`. Los valores «del modelo»
-son los que se fijan al cargar (`HELIOS_TOPK`, `HELIOS_TOPP`, `HELIOS_REP`). Valen para
-ese turno: el siguiente que no los mande vuelve a los del modelo. Un runtime anterior al
-2026-12-12 los ignora sin dar error.
+muestreador. Con `temperature` 0 no cuentan `top_k` ni `top_p`. Lo pedido vale para
+ese turno: el siguiente que no lo mande vuelve a lo del modelo. Un runtime anterior al
+2026-12-12 ignora los tres últimos sin dar error.
+
+Lo «del modelo» es lo que recomienda su fabricante, que viaja en el HNF (propiedades
+`sampling_*`), y `ready` lo anuncia en `sampling`:
+
+```json
+"sampling": {"from_model": true, "temperature": 1, "top_k": 20, "top_p": 0.95, "repetition_penalty": 1,
+             "no_thinking": {"temperature": 0.7, "top_k": 20, "top_p": 0.8, "repetition_penalty": 1}}
+```
+
+`no_thinking` son los de los turnos sin razonamiento (`max_thinking_tokens` 0 y sin
+`thinking_open`); los demás van con los otros. Lo que el HNF no trae es del motor:
+temperatura 0,7, `top_k` 50 y `top_p` 0,9 (64 y 0,95 en Gemma 4), sin penalización; con
+`from_model` a `false`, todo. `--temp`, `HELIOS_TOPK`, `HELIOS_TOPP` y `HELIOS_REP` mandan
+sobre el HNF. Un runtime anterior al 2026-12-23 no anuncia `sampling` ni lee el del HNF.
 
 `generation.greedy_after_tokens` es una lista de tokens: en cuanto la generación emite
 uno, el resto del turno se muestrea a temperatura 0. Sirve para conversar con temperatura

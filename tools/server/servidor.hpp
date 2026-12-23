@@ -54,7 +54,7 @@ struct Server {
     bool ctx_auto = true;         // el contexto lo elige el motor según la VRAM libre
     uint32_t ctx_cap = 32768;     // tope del contexto automático
     std::string model_name;
-    float temperature = 0.7f;
+    float temperature = -1.0f;   // negativa: la del modelo
     bool loopback = true;
     std::atomic<uint64_t> served{0};
 };

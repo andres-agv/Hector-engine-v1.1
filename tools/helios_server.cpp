@@ -41,7 +41,7 @@ int main(int argc, char** argv) {
     std::string model, models_dir, host = "127.0.0.1";
     uint32_t ctx = 8192, ctx_max = 32768, port = 8080;
     bool ctx_auto = true;
-    float temperature = 0.7f;
+    float temperature = -1.0f;   // sin --temp, la del modelo
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];
         const auto next = [&]() -> std::string { return i + 1 < argc ? argv[++i] : ""; };

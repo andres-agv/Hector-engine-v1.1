@@ -400,7 +400,6 @@ std::shared_ptr<Model> Model::load(const Config& config, std::string* error) {
         }
         s.is_gemma4 = s.loader.has_gemma4_config();
         s.max_seq_len = plan_seq;
-        s.base_temperature = config.temperature;
         if (inkling ? !finish_inkling2(s, error) : !finish_graph_model(s, layers, error)) return nullptr;
         const bool multimodal_file = !config.multimodal_hnf_path.empty();
         const uint32_t scratch_tokens = max_prefill_tanda(s.loader, s.is_gemma4);
@@ -411,13 +410,26 @@ std::shared_ptr<Model> Model::load(const Config& config, std::string* error) {
         // proponer la versión correg»): la ventana arrastra el código de la llamada anterior,
         // los tokens corrientes quedan castigados y <|im_end|>, que nunca se penaliza, gana.
         // Quien la quiera la pide con HELIOS_REP / HELIOS_FREQ.
-        s.cfg_rep  = env_f("HELIOS_REP", 1.0f);
+        // Lo demás, y la penalización si su fabricante la pide, viene en el HNF.
         s.cfg_freq = env_f("HELIOS_FREQ", 0.0f);
         s.penalty_window = env_i("HELIOS_WINDOW", 384);
-        std::cerr << "[modelo] muestreo: repetición " << s.cfg_rep << ", frecuencia " << s.cfg_freq
-                  << ", ventana " << s.penalty_window << std::endl;
-        s.cfg_topk = env_i("HELIOS_TOPK", s.is_gemma4 ? 64 : 50);
-        s.cfg_topp = env_f("HELIOS_TOPP", s.is_gemma4 ? 0.95f : 0.9f);
+        {
+            SamplingValues engine;
+            if (s.is_gemma4) { engine.top_k = 64; engine.top_p = 0.95f; }
+            const FixedSampling fixed{config.temperature, env_i("HELIOS_TOPK", 0),
+                                      env_f("HELIOS_TOPP", 0.0f), env_f("HELIOS_REP", 0.0f)};
+            s.info.sampling = model_sampling(s.model_config, engine, fixed);
+            for (SamplingValues* v : {&s.info.sampling.thinking, &s.info.sampling.no_thinking}) {
+                v->top_k = effective_top_k(v->top_k);
+                std::cerr << "[modelo] muestreo " << (v == &s.info.sampling.thinking ? "razonando" : "sin razonar")
+                          << ": temperatura " << v->temperature << ", top_k " << v->top_k << ", top_p " << v->top_p
+                          << ", repetición " << v->repetition_penalty << std::endl;
+            }
+            std::cerr << "[modelo] muestreo: " << (s.info.sampling.from_model ? "del HNF" : "del motor (el HNF no lo trae)")
+                      << ", frecuencia " << s.cfg_freq << ", ventana " << s.penalty_window << std::endl;
+            if (const std::string missing = unsupported_sampling(s.model_config); !missing.empty())
+                std::cerr << "[modelo] AVISO: el HNF pide " << missing << ", que el motor no aplica" << std::endl;
+        }
         s.seed = env_i("HELIOS_SEED", 0);
 
         const ModelCapabilities caps = inspect_model_capabilities(s.loader);

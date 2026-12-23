@@ -198,6 +198,7 @@ bool InferenceSession::run_turn(const std::vector<ChatMessage>& messages,
 
     // Config MECÁNICA COMPLETA por turno: reconstruirla evita que un turno
     // greedy deje al siguiente creativo corriendo en greedy.
+    s.turn_thinks = gen.max_thinking_tokens > 0 || gen.thinking_open;
     s.turn_topk = gen.top_k;
     s.turn_topp = gen.top_p <= 1.0f ? gen.top_p : 1.0f;
     s.turn_rep = gen.repetition_penalty;
