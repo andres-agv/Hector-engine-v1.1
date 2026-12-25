@@ -14,8 +14,8 @@
 #include <memory>
 
 // Cada familia se registra en su fichero: memoria y MoE en register_memory_kernels.cpp,
-// atención en register_attention_kernels.cpp, Qwen3.5/Qwen4 en register_qwen_kernels.cpp
-// y FLUX.2 en register_flux2_kernels.cpp.
+// atención en register_attention_kernels.cpp, Qwen3.5/Qwen4 en register_qwen_kernels.cpp,
+// FLUX.2 en register_flux2_kernels.cpp y Wan 2.2 en register_wan22_kernels.cpp.
 
 namespace helios {
 namespace kernels {
@@ -448,6 +448,7 @@ void register_all_kernels(Engine& engine) {
     register_qwen35_kernels(engine);
     register_qwen4_kernels(engine);
     register_flux2_kernels(engine);
+    register_wan22_kernels(engine);
     register_inkling2_kernels(engine);
 }
 

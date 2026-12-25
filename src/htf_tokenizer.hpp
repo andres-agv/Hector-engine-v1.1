@@ -239,6 +239,8 @@ private:
     void merge_piece(const std::string& processed, std::vector<int32_t>& out) const;
     std::vector<int32_t> encode_sentencepiece(const std::string& text) const;
     std::vector<int32_t> encode_wordpiece(const std::string& text) const;
+    std::vector<int32_t> encode_unigram(const std::string& text) const;
+    void unigram_word(const std::string& word, std::vector<int32_t>& out) const;
     
     // ========================================
     // BYTE-LEVEL HELPERS
@@ -256,6 +258,11 @@ private:
     // Vocab: token <-> id
     std::unordered_map<std::string, int32_t> vocab_;
     std::unordered_map<int32_t, std::string> vocab_inv_;
+
+    // Unigram: puntuación de cada id, la mínima y la pieza más larga.
+    std::vector<double> unigram_scores_;
+    double unigram_min_score_ = 0.0;
+    size_t unigram_max_bytes_ = 0;
     
     // BPE merges: (id1, id2) pairs in priority order
     std::vector<std::pair<int32_t, int32_t>> merges_;

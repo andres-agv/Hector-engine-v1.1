@@ -162,6 +162,38 @@ safetensors; los convierte [Hector-convert-v10](https://github.com/andres-agv/He
 - **Generación de imagen por `helios_runtime`.** Con un HNF de imagen arranca en modo imagen:
   petición `image`, fotos de referencia como adjuntos (también RGBA8) y la imagen de vuelta en RGB8,
   o en RGBA8 con `alpha: true` ([contrato](tools/RUNTIME_PROTOCOL.md)).
+- **Generación de vídeo: Wan 2.2 T2V-A14B (Apache 2.0), en 4 pasos.** Desde texto, a MP4:
+  `wan22_generate <hnf> "<prompt>" salida.mp4 [--width W --height H] [--frames N] [--seed N] [--quality N]`.
+  Por defecto 832×480 y 81 cuadros a 16 por segundo (5 s). El HNF lo escribe el conversor con las dos
+  LoRA de 4 pasos fusionadas y la modulación en tablas. Piezas:
+  - codificador UMT5-XXL (`src/wan22_text_encoder.*`), con el residuo en FP32 (llega a 4e5); su
+    tokenizer Unigram, en `src/htf_tokenizer_unigram.cpp`;
+  - los dos DiT de 14B (`src/wan22_dit.*`): uno hace los dos pasos de mucho ruido y el otro los dos de
+    poco, sin CFG. Los bloques están siempre en RAM anclada y suben de uno en uno mientras la tarjeta
+    calcula el anterior, así que en la VRAM solo hay dos. Si en la RAM caben los dos modelos se quedan
+    para el siguiente vídeo; si no, se leen del disco cuando les toca;
+  - VAE temporal de Wan 2.1 (`src/wan22_vae.*`), cuadro a cuadro: cada convolución causal guarda sus dos
+    cuadros anteriores, así que la memoria no depende de la duración;
+  - H.264 por el codificador de la tarjeta (`src/video_h264.*`, NVENC del driver) y un MP4 propio, sin
+    ffmpeg. Hace falta una tarjeta con NVENC; si no lo hay, lo dice antes de empezar.
+
+  Con el HNF recomendado (DiT en HQ8, HQ52 y HQ44 según lo delicada que es cada matriz, codificador en HQ8;
+  27,2 GB), en Linux con 30 GB de RAM:
+
+  | | 4070 Ti, 832×480×81 | 4070 Ti, 1280×720×81 | 2080 Ti, 832×480×81 |
+  |---|---|---|---|
+  | Los 4 pasos | 84 s | 363 s | 165 s |
+  | VAE y H.264 | 16 s | 36 s | 20 s |
+
+  A eso se suman 5-7 s del codificador y, en el primer vídeo, unos 28 s de leer los DiT. En la RAM ocupan 20 GB los
+  dos, o 10 si van de uno en uno. A 720p el pico de
+  VRAM es de 7,4 GB; a 480p funciona con 4,1 GB libres. Si no cabe, se niega antes de empezar.
+
+  `tools/wan22/wan22_ref.py` es la referencia (diffusers). El DiT en FP16 se aparta de ella un 0,06-0,11 %
+  por bloque y el VAE da 66-68 dB. Con el HNF recomendado, en tres textos cada paso se aparta
+  un 6-22 % (9-33 % con todo en HQ44) y el vídeo no es el mismo píxel a píxel: a ojo, la misma escena o muy
+  parecida, con la misma calidad. Sin probar en Windows, en una tarjeta
+  de 8 GB ni en dos GPUs; tampoco va aún por `helios_runtime`.
 - **Visión.** Gemma 4 con torre (E2B/E4B y 26B). Por `helios_runtime` un turno
   admite varias imágenes y las ya procesadas se reaprovechan del KV (comprobado
   con el E4B); `helios_server` admite una por turno. La torre
@@ -266,6 +298,7 @@ está, CTest las lista como no ejecutadas en vez de darlas por buenas:
 | `HELIOS_TEST_FLUX2_HNF` | FLUX.2 [klein] (HQ8 o HQ44) | `Flux2PipelineTest` |
 | `HELIOS_TEST_QIMAGE21_HNF` | Qwen-Image-2.1 en HQ44 (en HQ8, la edición a 1024² no cabe en 12 GB) | `QImage21PipelineTest`, `RuntimeImageTest` (este con Python 3) |
 | `HELIOS_TEST_QIMAGE2512_HNF` | Qwen-Image-2512 con Lightning (`hq31_g16`) | `QImage2512PipelineTest` |
+| `HELIOS_TEST_WAN22_HNF` | Wan 2.2 T2V-A14B con las LoRA de 4 pasos | `Wan22PipelineTest`, `Wan22TokenizerTest` |
 | `HELIOS_TEST_INKLING2_HNF` | Inkling 2 (vale el sintético de `tools/inkling2/`) | `Inkling2CacheTest`, `Inkling2RingTest`, `RuntimeInkling2Test` |
 | `HELIOS_TEST_QWEN4_QSA_HNF` | Qwen4 sintético con presupuesto QSA de 64 (`tools/qwen4/qwen4_sintetico.py --presupuesto 64`) | `Qwen4QsaTest` |
 | `HELIOS_TEST_MINICPM5_HNF` | MiniCPM5 MoE (vale el sintético de `tools/minicpm5/`) | `RuntimeMiniCPM5Test`, `MiniCPM5TokenizerTest` |
@@ -538,6 +571,9 @@ rutas mantienen cada operación fusionada.
   - `tools/qimage/`: lo mismo para Qwen-Image-2.1 (`qimage21_ref.py`, `qimage21_dump`,
     `qimage21_generate`) y para Qwen-Image-2512 (`qimage2512_ref.py`, `qimage2512_generate`).
     `tools/npy.hpp` lee y escribe los volcados.
+  - `tools/wan22/`: referencia de Wan 2.2 con diffusers y sus volcados (`wan22_ref.py`), `wan22_dump`, que
+    compara el motor con ella (`texto`, `dit` o `vae`), `wan22_sensibilidad.py`, que mide qué matrices son las
+    delicadas al cuantizar y escribe la importancia para el conversor, y `wan22_generate`, que genera.
   - `tools/bench/`: bancos de velocidad de los kernels GEMV.
   - `tools/quant_bench/`: banco de fidelidad de la cuantización, con su README.
   - `tools/ejecutor/`: banco de encadenar herramientas por `helios_runtime`
@@ -557,4 +593,5 @@ rutas mantienen cada operación fusionada.
 
 ## Licencia
 
-MIT. Ver [LICENSE](LICENSE).
+MIT. Ver [LICENSE](LICENSE). `third_party/` lleva sus propias licencias en cada fichero:
+`stb_image.h` (MIT o dominio público) y `nvEncodeAPI.h` (NVIDIA, MIT).

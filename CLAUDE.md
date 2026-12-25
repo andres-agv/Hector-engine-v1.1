@@ -800,6 +800,28 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
   - **Pendiente:** varias referencias, escrito pero sin probar.
 
   Plan en `informes/PLAN_QWEN_IMAGE21_2026-12-06.md` (no se publica).
+- **Vídeo con Wan 2.2 T2V-A14B, en curso** (empezado el 2026-12-24, rama `wan22` en motor y conversor):
+  - Hecho: texto a vídeo en 4 pasos de principio a fin, hasta MP4 (`wan22_generate`). Apache 2.0. Piezas y
+    cifras en el README; HNF en el §27 de `docs/HNFV10.md` del conversor. Checkpoint en
+    `~/Documentos/modelos/Wan2.2-T2V-A14B`, volcados en `~/Documentos/ref_wan22/` del equipo Linux.
+  - El «MoE» es por pasos: dos DiT de 14B, cada uno con los suyos. Nada que ver con la caché de expertos: los
+    bloques van siempre desde la RAM con `HostWeightStreamer`, y tenerlos en VRAM no lo haría más rápido.
+  - Receta de los DiT (2026-12-25, idea del usuario: HQ52 en las capas delicadas): HQ8, HQ52 o HQ44 por matriz y tramo de
+    cinco bloques (`recetas/wan22-t2v-a14b.txt` del conversor), con importancia: 27,2 GB. El usuario prima que los vídeos salgan bien
+    sobre el tamaño. Los bloques 0-14 ponen el 92-97 % del error (`wan22_sensibilidad.py`). Con esos 15 en HQ52 y el resto en
+    HQ44, 24,3 GB y algo peor: es la opción para menos RAM. HQ31 en los últimos, descartado. Tabla en el §27.
+    Las cuentas del motor no pesan: con los mismos pesos, la referencia en FP32 se aparta casi lo mismo.
+  - El UMT5 va en **HQ8**. En HQ44 su salida se apartaba un 16-35 % y cambiaba la escena
+    (costa, mismo ruido que diffusers: latentes al 89 %; con HQ8, 63 %, y con el texto exacto, 64 %).
+  - El DiT en HQ44 se aparta de la trayectoria de la referencia: los latentes finales no sirven de listón;
+    sí la velocidad con la entrada forzada (`WAN_FORZAR=1`) y mirar los cuadros. «Drone shot» mete un
+    dron en el plano también en diffusers: es del modelo.
+  - El H.264 es NVENC cargado al vuelo del driver (`src/video_h264.*`): sin ffmpeg ni dependencias nuevas.
+  - Los 4,1 GB libres se midieron con todo el DiT en HQ44: con esta receta los dos bloques en VRAM ocupan unos 300 MB más.
+  - Siguiente (decidido con el usuario el 2026-12-25): LoRA de estilo, movimiento o personaje cargadas al generar, sin tocar el HNF,
+    y después la petición de vídeo en `helios_runtime` para que Hex las elija.
+  - Falta además: imagen a vídeo (otro checkpoint), VAE por trozos para 720p en tarjetas pequeñas, `helios_runtime`
+    y Windows.
 - **El servidor no lleva herramientas**: se quitaron las de búsqueda web
   (2026-12-04), que iban escritas a mano solo para Gemma 4. Declarar y ejecutar
   herramientas es cosa del cliente (Hexos). No volver a meterlas en

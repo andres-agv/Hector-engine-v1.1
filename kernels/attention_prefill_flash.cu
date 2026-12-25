@@ -516,5 +516,16 @@ bool launch_attention_prefill_flash_fp16(
     return cudaGetLastError() == cudaSuccess;
 }
 
+// Atención cruzada sin máscara: el kernel FULL recorre las claves hasta past_len + seq_new y no usa
+// las posiciones para nada más, así que past_len = keys − queries (puede ser negativo) deja `keys`.
+bool launch_attention_cross_flash_fp16(const half* q, const half* k, const half* v, half* out, int queries, int keys, int heads,
+                                       int head_dim, float scale, cudaStream_t stream) {
+    if (queries <= 0 || keys <= 0 || head_dim != FA_HD || !device_has_mma_turing()) return false;
+    const dim3 grid((queries + FA_BR - 1) / FA_BR, heads);
+    attention_prefill_flash_hd128_kernel<true><<<grid, FA_THREADS, 0, stream>>>(q, k, v, out, queries, keys - queries, heads, heads,
+                                                                                scale * 1.4426950408889634f);
+    return cudaGetLastError() == cudaSuccess;
+}
+
 }  // namespace kernels
 }  // namespace helios
