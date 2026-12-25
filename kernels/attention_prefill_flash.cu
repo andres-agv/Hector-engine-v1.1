@@ -241,7 +241,7 @@ __global__ __launch_bounds__(FA_THREADS) void attention_prefill_flash_hd128_kern
             const float m_new = fmaxf(m_row[r], tile_max[r]);
             alpha[r] = m_new == -INFINITY ? 1.0f : exp2f(m_row[r] - m_new);
             m_row[r] = m_new;
-            l_row[r] = __fmul_rn(l_row[r], alpha[r]);  // likewise
+            l_row[r] *= alpha[r];
         }
         #pragma unroll
         for (int n = 0; n < FA_BC / 8; ++n) {
