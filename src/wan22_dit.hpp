@@ -20,6 +20,7 @@
 #include "engine.hpp"
 #include "hnf_loader.hpp"
 #include "host_weight_streamer.hpp"
+#include "wan22_lora.hpp"
 
 #include <cstdint>
 #include <string>
@@ -51,6 +52,9 @@ public:
     void run_step(Engine& engine, const std::vector<CommandBuffer>& commands);
     void set_streamer(HostWeightStreamer* streamer) { streamer_ = streamer; }
 
+    // LoRA que se suman a los pesos (nullptr: ninguna). Antes de prepare(): decide un búfer.
+    void set_loras(const Wan22LoraSet* loras) { loras_ = loras; }
+
     uint32_t steps() const { return uint32_t(experts_.size()) * steps_per_expert_; }
     // Qué modelo hace el paso.
     uint32_t expert(uint32_t step) const { return step / steps_per_expert_; }
@@ -65,7 +69,7 @@ public:
     static constexpr const char* kResidual = "_wan.h";
 
 private:
-    CommandBuffer block(const std::string& prefix, uint32_t index, uint32_t row) const;
+    CommandBuffer block(uint32_t expert, uint32_t index, uint32_t row) const;
     void rope_table(Engine& engine) const;
     // El puesto y la columna de cada latente en la entrada (velocity: en la salida de proj_out).
     template <typename F> void each_latent(bool velocity, F&& f) const;
@@ -78,6 +82,7 @@ private:
     double theta_ = 10000.0;
     float eps_ = 1e-6f;
     HostWeightStreamer* streamer_ = nullptr;
+    const Wan22LoraSet* loras_ = nullptr;
 };
 
 }  // namespace helios

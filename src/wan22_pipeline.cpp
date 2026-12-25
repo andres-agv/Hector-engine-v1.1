@@ -53,6 +53,7 @@ void Wan22Pipeline::drop(Engine& engine, BlockID block) {
     if (block == BLOCK_DIFFUSION) {
         dit_.set_streamer(nullptr);
         streamer_.reset();
+        loras_.unload(engine);
         loaded_.clear();
     }
     if (loader_.is_block_loaded(block) && !loader_.unload_block(block, engine))
@@ -114,18 +115,26 @@ void Wan22Pipeline::load_expert(Engine& engine, uint32_t expert, Wan22Video& out
     const std::string& prefix = experts.at(expert);
     dit_.set_streamer(nullptr);
     streamer_.reset();
+    uint64_t lora_bytes = 0;   // las que aún no están en la RAM
+    for (uint32_t e = 0; e < experts.size(); ++e) if (!loras_.loaded(e)) lora_bytes += loras_.bytes(e);
+    // Los DiT ya estaban, pero con las LoRA nuevas no cabe todo: se empieza de cero.
+    if (!loaded_.empty() && lora_bytes && !ram_fits(loaded_ == "*" ? lora_bytes : loras_.bytes(expert))) {
+        drop(engine, BLOCK_DIFFUSION);
+        lora_bytes = 0;
+        for (uint32_t e = 0; e < experts.size(); ++e) lora_bytes += loras_.bytes(e);
+    }
     if (loaded_ != "*" && loaded_ != prefix) {
         drop(engine, BLOCK_DIFFUSION);
         const uint64_t all = loader_.block_vram_bytes(BLOCK_DIFFUSION) - loader_.block_working_bytes(BLOCK_DIFFUSION);
-        if (ram_fits(all)) {
+        if (ram_fits(all + lora_bytes)) {
             std::vector<std::string> ram;
             for (const std::string& p : experts) ram.push_back(p + "block");
             load_in_ram(engine, BLOCK_DIFFUSION, ram, "");
             loaded_ = "*";
         } else {
-            const uint64_t one = weight_bytes(loader_, prefix);
+            const uint64_t one = weight_bytes(loader_, prefix) + loras_.bytes(expert);
             if (!ram_fits(one))
-                throw std::runtime_error("no hay RAM para el modelo de vídeo: pide " + std::to_string(mib(one)) +
+                throw std::runtime_error(std::string("no hay RAM para el modelo de vídeo") + (loras_.empty() ? "" : " con sus LoRA") + ": pide " + std::to_string(mib(one)) +
                                          " MiB y " + std::to_string(mib(host_ram_margin())) + " de margen, y hay " +
                                          std::to_string(mib(host_ram_available())) + " disponibles");
             load_in_ram(engine, BLOCK_DIFFUSION, {prefix + "block"}, prefix);
@@ -133,12 +142,15 @@ void Wan22Pipeline::load_expert(Engine& engine, uint32_t expert, Wan22Video& out
         }
         spill_ = VramSpillWatch();
     }
+    for (uint32_t e = 0; e < experts.size(); ++e)
+        if (loaded_ == "*" || e == expert) loras_.load(engine, e);
     out.both_in_ram = loaded_ == "*";
     streamer_ = std::make_unique<HostWeightStreamer>(engine, Wan22Dit::block_prefixes(config_, expert));
     dit_.set_streamer(streamer_.get());
 }
 
 std::vector<float> Wan22Pipeline::denoise(Engine& engine, const Wan22Request& request, uint32_t t, uint32_t h, uint32_t w, Wan22Video& out) {
+    dit_.set_loras(&loras_);
     dit_.prepare(engine, config_, t, h, w);
     std::vector<float> noise(size_t(config_.get<int64_t>("dit_in_channels", 0)) * t * h * w);
     std::mt19937_64 rng(request.seed);
@@ -204,7 +216,9 @@ Wan22Video Wan22Pipeline::generate(Engine& engine, const Wan22Request& request) 
     uint64_t block = 0;   // el más grande: los primeros pueden ir en un formato más fino que los demás
     for (uint32_t expert = 0; expert < Wan22Dit::expert_prefixes(config_).size(); ++expert)
         for (const std::string& prefix : Wan22Dit::block_prefixes(config_, expert)) block = std::max(block, weight_bytes(loader_, prefix));
-    require(Wan22Dit::working_bytes(config_, t, h, w) + 2 * block, "el modelo de difusión");
+    loras_.open(engine, config_, request.loras);
+    const uint64_t rows = std::max<uint64_t>(uint64_t(t) * h * w / 4, 512);   // parches de 2×2
+    require(Wan22Dit::working_bytes(config_, t, h, w) + 2 * (block + loras_.largest_block_bytes()) + rows * loras_.max_rank() * 2, "el modelo de difusión");
     require(vae_.decode_bytes(h, w), "pasar los latentes a imagen");
     spill_ = VramSpillWatch();
     try {

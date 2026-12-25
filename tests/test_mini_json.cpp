@@ -10,7 +10,7 @@
 #include <cstring>
 #include <string>
 
-#include "../tools/mini_json.hpp"
+#include "../src/mini_json.hpp"
 
 using namespace helios::mini_json;
 

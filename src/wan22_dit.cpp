@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <sstream>
 #include <stdexcept>
 
@@ -119,6 +120,7 @@ void Wan22Dit::prepare(Engine& engine, const ModelConfig& config, uint32_t frame
         view(engine, "_wan.q" + part, "_wan.q", at, rows);
         view(engine, "_wan.up" + part, "_wan.up", 0, rows);
     }
+    if (loras_ && !loras_->empty()) make("_wan.lora", {std::max(N, text_), loras_->max_rank()}, dtype::FP16());
     make("_wan.prompt", {text_, context_}, dtype::FP16());
     for (const char* name : {"_wan.ctx", "_wan.ck", "_wan.cv"}) make(name, {text_, D}, dtype::FP16());
     make("_wan.lat32", {N, C}, dtype::FP32());
@@ -215,18 +217,25 @@ std::vector<float> Wan22Dit::velocity(Engine& engine) const {
     return out;
 }
 
-CommandBuffer Wan22Dit::block(const std::string& prefix, uint32_t index, uint32_t row) const {
-    const std::string p = prefix + "block" + std::to_string(index) + ".", mod = p + "mod";
+CommandBuffer Wan22Dit::block(uint32_t expert, uint32_t index, uint32_t row) const {
+    const std::string p = experts_[expert] + "block" + std::to_string(index) + ".", mod = p + "mod";
     const uint32_t D = width_, N = tokens_, at = 6 * row;   // la fila de la tabla, en unidades del ancho
     const float scale = 1.0f / std::sqrt(float(head_dim_));
     CommandBuffer cb;
-    const auto project = [&](const std::string& out, const std::string& in, const std::string& name) {
+    // out = in por el peso, más lo que sumen las LoRA.
+    const auto multiply = [&](const std::string& out, const std::string& in, const std::string& name) {
         cb.add_matmul(out, in, p + name + ".weight");
+        if (!loras_) return;
+        for (const Wan22LoraSet::Use& lora : loras_->uses(expert, index, name))
+            cb.add_op(op_id("wan_lora"), out).in({in, lora.down, lora.up}).set("mid", std::string("_wan.lora")).set("factor", lora.factor);
+    };
+    const auto project = [&](const std::string& out, const std::string& in, const std::string& name) {
+        multiply(out, in, name);
         cb.add_bias(out, out, p + name + ".bias");
     };
     // q o k: el sesgo va con la norma.
     const auto normed = [&](const std::string& out, const std::string& in, const std::string& name, bool rope) {
-        cb.add_matmul(out, in, p + name + ".weight");
+        multiply(out, in, name);
         const std::string bias = p + name + ".bias", norm = p + name + "_norm.weight";
         Command& c = cb.add_op(op_id("wan_qk_norm"), out);
         if (rope) c.in({bias, norm, "_wan.rope_cos", "_wan.rope_sin"});
@@ -238,10 +247,10 @@ CommandBuffer Wan22Dit::block(const std::string& prefix, uint32_t index, uint32_
     normed("_wan.q", "_wan.n", "self.q", true);
     normed("_wan.k", "_wan.n", "self.k", true);
     project("_wan.v", "_wan.n", "self.v");
-    cb.add_op(op_id("attention_prefill_cached"), "_wan.n").in({"_wan.q", "_wan.k", "_wan.v"})
-        .set("num_heads", heads_).set("num_kv_heads", heads_).set("head_dim", head_dim_).set("scale", scale)
-        .set("seq_len", N).set("past_len", uint32_t(0)).set("max_seq_len", N)
-        .set("bidir_begin", uint32_t(0)).set("bidir_end", N).set("flash", uint32_t(1));
+    // Las sumas de la atención en FP16: un tercio más rápida y el mismo error que en FP32 (CLAUDE.md).
+    const uint32_t fp16_sums = std::getenv("HELIOS_WAN_ATENCION_FP32") == nullptr;
+    cb.add_op(op_id("wan_cross_attention"), "_wan.n").in({"_wan.q", "_wan.k", "_wan.v"})
+        .set("heads", heads_).set("head_dim", head_dim_).set("scale", scale).set("fp16_sums", fp16_sums);
     project("_wan.q", "_wan.n", "self.o");
     cb.add_op(op_id("flux2_gated_add"), kResidual).in({mod, "_wan.q"}).set("width", D).set("gate_at", at + 2);
     // Sobre el texto.
@@ -250,14 +259,14 @@ CommandBuffer Wan22Dit::block(const std::string& prefix, uint32_t index, uint32_
     normed("_wan.ck", "_wan.ctx", "cross.k", false);
     project("_wan.cv", "_wan.ctx", "cross.v");
     cb.add_op(op_id("wan_cross_attention"), "_wan.n").in({"_wan.q", "_wan.ck", "_wan.cv"})
-        .set("heads", heads_).set("head_dim", head_dim_).set("scale", scale);
-    cb.add_matmul("_wan.q", "_wan.n", p + "cross.o.weight");
+        .set("heads", heads_).set("head_dim", head_dim_).set("scale", scale).set("fp16_sums", fp16_sums);
+    multiply("_wan.q", "_wan.n", "cross.o");
     cb.add_op(op_id("wan_add"), kResidual).in({"_wan.q", p + "cross.o.bias"}).set("width", D);
     // MLP.
     cb.add_op(op_id("flux2_ln_mod"), "_wan.n").in({kResidual, mod}).set("width", D).set("shift_at", at + 3).set("scale_at", at + 4).set("eps", eps_);
     for (uint32_t row0 = 0; row0 < N; row0 += kMlpRows) {
         const std::string part = "." + std::to_string(row0 / kMlpRows);
-        cb.add_matmul("_wan.up" + part, "_wan.n" + part, p + "mlp_up.weight");
+        multiply("_wan.up" + part, "_wan.n" + part, "mlp_up");
         cb.add_op(op_id("wan_gelu_bias"), "_wan.up" + part).in({p + "mlp_up.bias"});
         project("_wan.q" + part, "_wan.up" + part, "mlp_down");
     }
@@ -275,7 +284,7 @@ std::vector<CommandBuffer> Wan22Dit::step(uint32_t index) const {
     in.add_bias("_wan.n", "_wan.n", p + "patch_in.bias");
     in.add_op(op_id("flux2_to_f32"), kResidual).in({"_wan.n"});
     out.push_back(std::move(in));
-    for (uint32_t l = 0; l < layers_; ++l) out.push_back(block(p, l, row));
+    for (uint32_t l = 0; l < layers_; ++l) out.push_back(block(expert(index), l, row));
     CommandBuffer tail;
     tail.add_op(op_id("flux2_ln_mod"), "_wan.n").in({kResidual, p + "norm_out.mod"})
         .set("width", width_).set("scale_at", 2 * row).set("shift_at", 2 * row + 1).set("eps", eps_);

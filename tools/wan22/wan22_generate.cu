@@ -1,7 +1,10 @@
 // Genera un vídeo con Wan 2.2 A14B (texto a vídeo, 4 pasos) en el motor, de principio a fin.
 //
 //     wan22_generate <modelo.hnf> "<prompt>" <salida.mp4> [--width W --height H] [--frames N] [--seed N]
-//                    [--quality N] [--repite N]
+//                    [--quality N] [--repite N] [--lora <high>[,<low>][,<fuerza>]]...
+//
+// --lora se puede repetir. La pareja de ficheros de la LoRA (high_noise y low_noise), o uno solo si trae
+// los dos modelos; "-" en lugar de uno deja ese modelo sin ella. Fuerza 1 si no se dice.
 //
 // Por defecto 832×480, 81 cuadros a 16 por segundo (5 s) y semilla 0. Tamaños múltiplos de 16; cuadros,
 // 4n + 1. --quality es la del H.264 (0-51, menos es mejor; 19).
@@ -13,14 +16,36 @@
 #include <cstdlib>
 #include <fstream>
 #include <iostream>
+#include <sstream>
 #include <string>
+#include <vector>
 
 using namespace helios;
+
+namespace {
+
+Wan22LoraSpec parse_lora(const std::string& text) {
+    std::vector<std::string> parts;
+    std::stringstream in(text);
+    for (std::string part; std::getline(in, part, ',');) parts.push_back(part);
+    Wan22LoraSpec out;
+    if (parts.size() > 1) {   // ¿la última es la fuerza?
+        char* end = nullptr;
+        const float strength = std::strtof(parts.back().c_str(), &end);
+        if (end != parts.back().c_str() && !*end) { out.strength = strength; parts.pop_back(); }
+    }
+    if (parts.empty() || parts.size() > 2) throw std::runtime_error("--lora <high>[,<low>][,<fuerza>]");
+    out.high = parts[0];
+    if (parts.size() == 2) out.low = parts[1];
+    return out;
+}
+
+}  // namespace
 
 int main(int argc, char** argv) {
     if (argc < 4) {
         std::cerr << "uso: " << argv[0] << " <modelo.hnf> \"<prompt>\" <salida.mp4> [--width W --height H] [--frames N] [--seed N]"
-                  << " [--quality N] [--repite N]" << std::endl;
+                  << " [--quality N] [--repite N] [--lora <high>[,<low>][,<fuerza>]]..." << std::endl;
         return 1;
     }
     try {
@@ -37,6 +62,7 @@ int main(int argc, char** argv) {
             else if (key == "--frames") request.frames = uint32_t(value);
             else if (key == "--seed") request.seed = value;
             else if (key == "--quality") request.quality = uint32_t(value);
+            else if (key == "--lora") request.loras.push_back(parse_lora(argv[i + 1]));
             else if (key == "--repite") repeat = uint32_t(value);
             else throw std::runtime_error("opción desconocida: " + key);
         }

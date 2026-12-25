@@ -163,8 +163,8 @@ safetensors; los convierte [Hector-convert-v10](https://github.com/andres-agv/He
   petición `image`, fotos de referencia como adjuntos (también RGBA8) y la imagen de vuelta en RGB8,
   o en RGBA8 con `alpha: true` ([contrato](tools/RUNTIME_PROTOCOL.md)).
 - **Generación de vídeo: Wan 2.2 T2V-A14B (Apache 2.0), en 4 pasos.** Desde texto, a MP4:
-  `wan22_generate <hnf> "<prompt>" salida.mp4 [--width W --height H] [--frames N] [--seed N] [--quality N]`.
-  Por defecto 832×480 y 81 cuadros a 16 por segundo (5 s). El HNF lo escribe el conversor con las dos
+  `wan22_generate <hnf> "<prompt>" salida.mp4 [--width W --height H] [--frames N] [--seed N] [--quality N]
+  [--lora high.safetensors,low.safetensors[,fuerza]]`. Por defecto 832×480 y 81 cuadros a 16 por segundo (5 s). El HNF lo escribe el conversor con las dos
   LoRA de 4 pasos fusionadas y la modulación en tablas. Piezas:
   - codificador UMT5-XXL (`src/wan22_text_encoder.*`), con el residuo en FP32 (llega a 4e5); su
     tokenizer Unigram, en `src/htf_tokenizer_unigram.cpp`;
@@ -172,6 +172,12 @@ safetensors; los convierte [Hector-convert-v10](https://github.com/andres-agv/He
     poco, sin CFG. Los bloques están siempre en RAM anclada y suben de uno en uno mientras la tarjeta
     calcula el anterior, así que en la VRAM solo hay dos. Si en la RAM caben los dos modelos se quedan
     para el siguiente vídeo; si no, se leen del disco cuando les toca;
+  - LoRA de estilo, movimiento o personaje al generar (`src/wan22_lora.*`, `src/safetensors.*`), sin tocar el
+    HNF: `--lora` con la pareja de ficheros (o uno, si trae los dos modelos; `-` deja un modelo sin ella), y
+    se puede repetir. Sus dos factores viajan sin cuantizar con cada bloque y se suman a la salida de cada
+    matriz. Lee los nombres originales, los de diffusers y los de kohya; si la LoRA no es de este modelo o
+    trae algo que no se sabe aplicar, lo dice y no genera. Las de velocidad (4 pasos) no valen aquí: ya van
+    fusionadas. Una de rango 32 ocupa 0,3 GB de RAM por modelo y añade unos 3 s;
   - VAE temporal de Wan 2.1 (`src/wan22_vae.*`), cuadro a cuadro: cada convolución causal guarda sus dos
     cuadros anteriores, así que la memoria no depende de la duración;
   - H.264 por el codificador de la tarjeta (`src/video_h264.*`, NVENC del driver) y un MP4 propio, sin
@@ -182,7 +188,7 @@ safetensors; los convierte [Hector-convert-v10](https://github.com/andres-agv/He
 
   | | 4070 Ti, 832×480×81 | 4070 Ti, 1280×720×81 | 2080 Ti, 832×480×81 |
   |---|---|---|---|
-  | Los 4 pasos | 84 s | 363 s | 165 s |
+  | Los 4 pasos | 69 s | 273 s (con LoRA) | 158 s (con LoRA) |
   | VAE y H.264 | 16 s | 36 s | 20 s |
 
   A eso se suman 5-7 s del codificador y, en el primer vídeo, unos 28 s de leer los DiT. En la RAM ocupan 20 GB los
@@ -192,7 +198,8 @@ safetensors; los convierte [Hector-convert-v10](https://github.com/andres-agv/He
   `tools/wan22/wan22_ref.py` es la referencia (diffusers). El DiT en FP16 se aparta de ella un 0,06-0,11 %
   por bloque y el VAE da 66-68 dB. Con el HNF recomendado, en tres textos cada paso se aparta
   un 6-22 % (9-33 % con todo en HQ44) y el vídeo no es el mismo píxel a píxel: a ojo, la misma escena o muy
-  parecida, con la misma calidad. Sin probar en Windows, en una tarjeta
+  parecida, con la misma calidad. Con una LoRA de estilo se aparta de diffusers lo mismo que sin ella (3-7 % por paso;
+  sin aplicarla, 33-54 %). Sin probar en Windows, en una tarjeta
   de 8 GB ni en dos GPUs; tampoco va aún por `helios_runtime`.
 - **Visión.** Gemma 4 con torre (E2B/E4B y 26B). Por `helios_runtime` un turno
   admite varias imágenes y las ya procesadas se reaprovechan del KV (comprobado
@@ -572,7 +579,7 @@ rutas mantienen cada operación fusionada.
     `qimage21_generate`) y para Qwen-Image-2512 (`qimage2512_ref.py`, `qimage2512_generate`).
     `tools/npy.hpp` lee y escribe los volcados.
   - `tools/wan22/`: referencia de Wan 2.2 con diffusers y sus volcados (`wan22_ref.py`), `wan22_dump`, que
-    compara el motor con ella (`texto`, `dit` o `vae`), `wan22_sensibilidad.py`, que mide qué matrices son las
+    compara el motor con ella (`texto`, `dit` o `vae`; las dos admiten una LoRA), `wan22_sensibilidad.py`, que mide qué matrices son las
     delicadas al cuantizar y escribe la importancia para el conversor, y `wan22_generate`, que genera.
   - `tools/bench/`: bancos de velocidad de los kernels GEMV.
   - `tools/quant_bench/`: banco de fidelidad de la cuantización, con su README.

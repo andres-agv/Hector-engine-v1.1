@@ -70,6 +70,7 @@ private:
 
     const std::string& s_;
     size_t i_ = 0;
+    int depth_ = 0;   // anidamiento: el parser es recursivo y la entrada, ajena
     std::string err_;
 };
 
@@ -244,8 +245,13 @@ inline bool Parser::value(Value* v) {
     skip_ws();
     if (i_ >= s_.size()) return fail("fin inesperado");
     char c = s_[i_];
-    if (c == '{') return object(v);
-    if (c == '[') return array(v);
+    if (c == '{' || c == '[') {
+        if (depth_ >= 256) return fail("demasiado anidamiento");
+        ++depth_;
+        const bool ok = c == '{' ? object(v) : array(v);
+        --depth_;
+        return ok;
+    }
     if (c == '"') {
         v->type = Value::Type::String;
         return string(&v->text);

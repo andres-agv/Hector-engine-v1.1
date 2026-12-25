@@ -173,6 +173,8 @@ set(ENGINE_SOURCES
     src/qimage21_pipeline.cpp
     src/qimage2512_dit.cpp
     src/wan22_dit.cpp
+    src/wan22_lora.cpp
+    src/safetensors.cpp
     src/wan22_vae.cpp
     src/wan22_pipeline.cpp
     src/video_h264.cpp
@@ -740,6 +742,9 @@ add_executable(test_wan22_kernels tests/test_wan22_kernels.cu)
 target_link_libraries(test_wan22_kernels PRIVATE helios-engine)
 target_include_directories(test_wan22_kernels PRIVATE kernels)
 add_test(NAME Wan22KernelsTest COMMAND test_wan22_kernels)
+add_executable(test_wan22_lora tests/test_wan22_lora.cpp)
+target_link_libraries(test_wan22_lora PRIVATE helios-engine)
+add_test(NAME Wan22LoraTest COMMAND test_wan22_lora)
 
 # Volcador de referencia del CK (E2): no toca CUDA, solo la politica.
 add_executable(ck_dump heredado/ck_dump.cpp heredado/ck_policy.cpp)

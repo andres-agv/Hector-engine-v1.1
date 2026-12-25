@@ -38,7 +38,7 @@ void launch_wan_text_attention(const half* q, const half* k, const half* v, cons
 // Atención cruzada de `queries` filas sobre `keys` claves, sin máscara, con cabezas de 128
 // (kernels/attention_prefill_flash.cu). false si la GPU no puede.
 bool launch_attention_cross_flash_fp16(const half* q, const half* k, const half* v, half* out, int queries, int keys, int heads,
-                                       int head_dim, float scale, cudaStream_t stream);
+                                       int head_dim, float scale, cudaStream_t stream, bool fp16_sums = false);
 // Paso de Euler: la velocidad sale de proj_out por parches (sub-puesto, canal) y los latentes
 // entran a patch_in por canales (canal, sub-puesto): latents[c·patch + p] += dt · velocity[p·channels + c].
 void launch_wan_euler(float* latents, half* latents16, const half* velocity, float dt, size_t count, int channels, int patch,

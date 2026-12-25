@@ -12,7 +12,7 @@
 #include <vector>
 
 #include "imagenes.hpp"
-#include "../mini_json.hpp"
+#include "../../src/mini_json.hpp"
 
 namespace helios::server {
 

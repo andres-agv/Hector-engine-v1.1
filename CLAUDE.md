@@ -818,8 +818,23 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
     dron en el plano también en diffusers: es del modelo.
   - El H.264 es NVENC cargado al vuelo del driver (`src/video_h264.*`): sin ffmpeg ni dependencias nuevas.
   - Los 4,1 GB libres se midieron con todo el DiT en HQ44: con esta receta los dos bloques en VRAM ocupan unos 300 MB más.
-  - Siguiente (decidido con el usuario el 2026-12-25): LoRA de estilo, movimiento o personaje cargadas al generar, sin tocar el HNF,
-    y después la petición de vídeo en `helios_runtime` para que Hex las elija.
+  - **Atención con las sumas en FP16** (2026-12-25, `launch_attention_cross_flash_fp16(..., fp16_sums)`, solo la
+    pide Wan; `HELIOS_WAN_ATENCION_FP32=1` vuelve a FP32): las puntuaciones y P·V se acumulan en FP16 dentro de cada bloque de 64
+    claves; entre bloques, en FP32 (con 32.000 claves desbordaría). De paso, las lecturas de K y V del kernel son
+    asíncronas desde Ampere, para todos los modelos que lo usan (head_dim 128), con los mismos bits que antes en FP32 (397 casos
+    comparados entre la 4070 Ti y la 2080 Ti). La atención de 32.760 puestos pasa de 333 a 229 ms en la 4070 Ti y de 723 a 635 en
+    la 2080 Ti; los pasos a 480p, de 84 a 69 s. La velocidad forzada da el mismo error que en FP32 en las cinco
+    referencias, y el PSNR también. La unidad tensorial va al 63 %: queda margen, pero pide rediseñar el kernel.
+    Al tocarlo: que el compilador no fusione las multiplicaciones del softmax (`__fmul_rn`), o cambian los bits.
+  - **LoRA al generar** (2026-12-25, `src/wan22_lora.*`): los factores van en FP16 en RAM anclada con el prefijo de su bloque, así
+    que los sube `HostWeightStreamer`; la op `wan_lora` suma `factor · up·(down·x)` tras cada matriz. Se niega entera si trae algo que
+    no se sabe aplicar (imagen a vídeo, `diff`, tablas de tiempo). Se cuentan en la RAM y en la VRAM antes de empezar y se quedan
+    cargadas mientras se pidan las mismas; cambiar la fuerza no las relee. Comprobado con
+    `YarnwovenStyle-Redmond` (CC0, `lora-lana/` del checkpoint) contra diffusers en FP32 (`wan22_ref.py --lora`,
+    `WAN_LORA=high,low` en `wan22_dump`, volcados en `ref_wan22/lana`): 7,2/6,5/5,6/3,4 % por paso, y 54/50/33/37 % sin aplicarla.
+    `Wan22LoraTest` (sin modelo) cubre los nombres de kohya y diffusers, `alpha` y los rechazos; `Wan22PipelineTest`, que al
+    quitarla el vídeo vuelve byte a byte. Sin probar: ficheros reales de kohya y de diffusers, y dos LoRA reales a la vez.
+  - Siguiente (decidido con el usuario el 2026-12-25): la petición de vídeo en `helios_runtime`, con las LoRA, para que Hex las elija.
   - Falta además: imagen a vídeo (otro checkpoint), VAE por trozos para 720p en tarjetas pequeñas, `helios_runtime`
     y Windows.
 - **El servidor no lleva herramientas**: se quitaron las de búsqueda web

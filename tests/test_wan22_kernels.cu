@@ -74,10 +74,12 @@ void cross(int nq, int nk) {
     const auto q = noise(size_t(nq) * heads * dim, 1), k = noise(size_t(nk) * heads * dim, 1), v = noise(size_t(nk) * heads * dim, 1);
     Gpu<half> gq(q), gk(k), gv(v), out(q.size());
     const float scale = 1.0f / std::sqrt(float(dim));
-    if (!kernels::launch_attention_cross_flash_fp16(gq.ptr, gk.ptr, gv.ptr, out.ptr, nq, nk, heads, dim, scale, nullptr))
-        throw std::runtime_error("la atención cruzada no corre en esta GPU");
-    compare("atención cruzada " + std::to_string(nq) + " x " + std::to_string(nk), out.host(),
-            attention(q, k, v, nq, nk, heads, dim, scale, [](int, int, int) { return 0.0; }), 2e-3);
+    const auto want = attention(q, k, v, nq, nk, heads, dim, scale, [](int, int, int) { return 0.0; });
+    for (const bool fp16_sums : {false, true}) {
+        if (!kernels::launch_attention_cross_flash_fp16(gq.ptr, gk.ptr, gv.ptr, out.ptr, nq, nk, heads, dim, scale, nullptr, fp16_sums))
+            throw std::runtime_error("la atención no corre en esta GPU");
+        compare("atención " + std::to_string(nq) + " x " + std::to_string(nk) + (fp16_sums ? ", sumas FP16" : ""), out.host(), want, 2e-3);
+    }
 }
 
 void text_attention(int n) {

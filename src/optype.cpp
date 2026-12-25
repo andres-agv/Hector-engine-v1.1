@@ -213,6 +213,7 @@ void OpTypeRegistry::register_builtins() {
             {"wan_qk_norm", 2, 4},           // la salida es q o k; sesgo, peso y, opcionales, cos y sin
             {"wan_ln_affine", 3, 3},         // residuo FP32, peso, sesgo
             {"wan_gelu_bias", 1, 1},         // en el sitio; sesgo
+            {"wan_lora", 3, 3},              // x, down, up; la salida se suma a lo que haya
             {"wan_add", 1, 2},               // la salida es el residuo; y, sesgo opcional
             {"wan_geglu_scale", 2, 2},       // gate y up FP32; salida FP16 escalada por fila
             {"wan_text_attention", 5, 5},    // q, k, v, cubos, sesgo relativo

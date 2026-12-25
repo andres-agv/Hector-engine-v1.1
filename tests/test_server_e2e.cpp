@@ -44,7 +44,7 @@ const Socket kNoSocket = -1;
 void close_socket(Socket s) { ::close(s); }
 #endif
 
-#include "../tools/mini_json.hpp"
+#include "../src/mini_json.hpp"
 
 namespace mj = helios::mini_json;
 namespace fs = std::filesystem;

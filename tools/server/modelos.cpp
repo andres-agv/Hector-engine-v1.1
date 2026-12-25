@@ -12,7 +12,7 @@
 #include <utility>
 #include <vector>
 
-#include "../mini_json.hpp"
+#include "../../src/mini_json.hpp"
 
 #include <cuda_runtime.h>
 #ifdef _WIN32

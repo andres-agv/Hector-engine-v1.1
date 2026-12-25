@@ -8,7 +8,7 @@
 // dit: los dos DiT con el texto y el ruido de la referencia. Compara el residuo tras cada bloque de los
 // pasos volcados (stepN_blockK.npy, si se hizo con --bloques), la velocidad de cada paso y los latentes
 // finales, que deja en <carpeta>/motor/latents_final.npy. Los bloques van en la RAM y suben a la VRAM
-// según tocan. Con WAN_FORZAR=1 cada paso parte de la entrada de la referencia, no de la del motor. Con
+// según tocan. WAN_LORA=high,low[,fuerza] suma esa pareja. Con WAN_FORZAR=1 cada paso parte de la entrada de la referencia, no de la del motor. Con
 // «motor» detrás, el texto es el que dejó `texto`: así se ve lo que pone la cuantización del UMT5.
 // vae: decodifica los latentes de la referencia (latents_final.npy) y compara cada cuadro con los suyos
 // (video.npy): PSNR. Con «motor» detrás, los de motor/latents_final.npy (lo que dejó `dit`). Deja los
@@ -69,7 +69,17 @@ int run_dit(Engine& engine, HnfLoader& loader, const fs::path& ref, bool own_tex
         for (size_t i = 0; i < low.size(); ++i) low[i] = __float2half(float(prompt.data[i]));
         cudaMemcpy(engine.tensors().get(Wan22TextEncoder::kOutput)->ptr, low.data(), low.size() * 2, cudaMemcpyHostToDevice);
     }
+    Wan22LoraSet loras;
+    if (const char* text = std::getenv("WAN_LORA")) {
+        std::stringstream in(text);
+        std::string high, low, strength;
+        std::getline(in, high, ',');
+        std::getline(in, low, ',');
+        std::getline(in, strength);
+        loras.open(engine, config, {{high, low, strength.empty() ? 1.0f : std::stof(strength)}});
+    }
     Wan22Dit dit;
+    dit.set_loras(&loras);
     dit.prepare(engine, config, uint32_t(noise.shape.at(1)), uint32_t(noise.shape.at(2)), uint32_t(noise.shape.at(3)));
     dit.set_latents(engine, std::vector<float>(noise.data.begin(), noise.data.end()));
     const std::vector<float> sigmas = Wan22Dit::sigmas(config);
@@ -86,6 +96,8 @@ int run_dit(Engine& engine, HnfLoader& loader, const fs::path& ref, bool own_tex
             loader.set_tensor_filter([prefix](const TensorEntry& e) { return e.name.rfind(prefix, 0) == 0; });
             loader.set_host_ram_filter([prefix](const TensorEntry& e) { return e.name.rfind(prefix + "block", 0) == 0; });
             if (!loader.load_block(BLOCK_DIFFUSION, engine)) throw std::runtime_error("no cargo el DiT: " + loader.last_error());
+            loras.unload(engine);
+            loras.load(engine, dit.expert(i));
             streamer = std::make_unique<HostWeightStreamer>(engine, Wan22Dit::block_prefixes(config, dit.expert(i)));
             dit.set_streamer(streamer.get());
             dit.set_prompt(engine, Wan22TextEncoder::kOutput, dit.expert(i));

@@ -82,8 +82,20 @@ void register_wan22_kernels(Engine& engine) {
         const int heads = int(cmd.get<uint32_t>("heads", 0)), head_dim = int(cmd.get<uint32_t>("head_dim", 0));
         const size_t width = size_t(heads) * head_dim;
         if (!launch_attention_cross_flash_fp16(as_fp16_const(q), as_fp16_const(k), as_fp16_const(v), as_fp16(ctx.output), int(q->numel() / width),
-                                               int(k->numel() / width), heads, head_dim, cmd.get<float>("scale", 1.0f), ctx.stream))
+                                               int(k->numel() / width), heads, head_dim, cmd.get<float>("scale", 1.0f), ctx.stream, cmd.get<uint32_t>("fp16_sums", 0) != 0))
             throw std::runtime_error("WAN_CROSS_ATTENTION: esta GPU no puede");
+    });
+    // y += factor · up·(down·x), con down [rango, K] y up [N, rango] (wan22_lora.hpp).
+    engine.register_kernel(id("wan_lora"), [=](ExecContext& ctx, const Command& cmd) {
+        TensorInfo* x = ctx.in(0); TensorInfo* down = ctx.in(1); TensorInfo* up = ctx.in(2); TensorInfo* y = ctx.output;
+        TensorInfo* mid = ctx.registry->get(cmd.get<std::string>("mid", ""));
+        need({x, down, up, y, mid}, "WAN_LORA");
+        for (const TensorInfo* t : {x, down, up, y, mid}) typed(t, dtype::FP16(), "WAN_LORA");
+        const size_t rank = down->shape[0], K = down->shape[1], N = up->shape[0], M = x->numel() / K;
+        if (up->shape[1] != rank || y->numel() != M * N || mid->numel() < M * rank) throw std::runtime_error("WAN_LORA: las formas no cuadran");
+        launch_matmul_fp16_cublas_scaled(as_fp16_const(x), as_fp16_const(down), as_fp16(mid), int(M), int(K), int(rank), 1.0f, ctx.stream);
+        launch_matmul_fp16_cublas_scaled(as_fp16_const(mid), as_fp16_const(up), as_fp16(y), int(M), int(rank), int(N),
+                                         cmd.get<float>("factor", 0.0f), ctx.stream, true);
     });
     engine.register_kernel(id("wan_euler"), [=](ExecContext& ctx, const Command& cmd) {
         TensorInfo* velocity = ctx.in(0); TensorInfo* latents = ctx.output;

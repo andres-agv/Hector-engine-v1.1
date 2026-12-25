@@ -3,6 +3,7 @@
 
     wan22_ref.py <checkpoint/> <salida/> [--prompt "..."] [--width 832 --height 480] [--cuadros 81]
                  [--seed 0] [--dtype fp32|bf16] [--gpu 0] [--bloques] [--sin-video]
+                 [--lora high.safetensors low.safetensors [--fuerza 1.0]]
 
 <checkpoint/> es Wan2.2-T2V-A14B-Diffusers, con las LoRA en lora-4pasos/ (*high_noise* y *low_noise*,
 sin alpha: W + up·down).
@@ -78,7 +79,7 @@ LORA = {'attn1.to_q': 'self_attn.q', 'attn1.to_k': 'self_attn.k', 'attn1.to_v': 
         'attn2.to_v': 'cross_attn.v', 'attn2.to_out.0': 'cross_attn.o', 'ffn.net.0.proj': 'ffn.0', 'ffn.net.2': 'ffn.2'}
 
 
-def monta_dit(carpeta, nombre, fichero_lora, disp, dtype):
+def monta_dit(carpeta, nombre, fichero_lora, disp, dtype, extra=None, fuerza=1.0):
     from safetensors import safe_open
     from diffusers import WanTransformer3DModel
     from diffusers.models.transformers.transformer_wan import WanRotaryPosEmbed
@@ -96,6 +97,9 @@ def monta_dit(carpeta, nombre, fichero_lora, disp, dtype):
         return abiertos[f].get_tensor(n)
     lora = safe_open(str(fichero_lora), 'pt', device=disp)
     usadas = set()
+    # La otra LoRA (estilo, movimiento…), con los nombres originales y lora_A/lora_B, sin alpha.
+    extra = safe_open(str(extra), 'pt', device=disp) if extra else None
+    sobran = set(extra.keys()) if extra else set()
     # Lo que diffusers deja siempre en fp32.
     def tipo(n):
         return torch.float32 if 'time_embedder' in n or 'scale_shift_table' in n or 'norm' in n else dtype
@@ -109,6 +113,9 @@ def monta_dit(carpeta, nombre, fichero_lora, disp, dtype):
                     k = 'diffusion_model.blocks.%d.%s.lora_' % (j, base)
                     w = w.float() + lora.get_tensor(k + 'up.weight').float() @ lora.get_tensor(k + 'down.weight').float()
                     usadas.update((k + 'up.weight', k + 'down.weight'))
+                    if extra and k + 'A.weight' in extra.keys():
+                        w = w + fuerza * (extra.get_tensor(k + 'B.weight').float() @ extra.get_tensor(k + 'A.weight').float())
+                        sobran.difference_update((k + 'A.weight', k + 'B.weight'))
                 estado[n] = w.to(tipo(n))
             bloque.load_state_dict(estado, assign=True, strict=True)
         return antes
@@ -119,7 +126,7 @@ def monta_dit(carpeta, nombre, fichero_lora, disp, dtype):
         if not n.startswith('blocks.'):
             modulo, p = n.rpartition('.')[::2]
             dit.get_submodule(modulo)._parameters[p] = torch.nn.Parameter(lee(n).to(tipo(n)), requires_grad=False)
-    return dit.eval(), usadas, set(lora.keys())
+    return dit.eval(), usadas, set(lora.keys()), sobran
 
 
 def main():
@@ -134,6 +141,8 @@ def main():
     ap.add_argument('--shift', type=float, default=5.0)
     ap.add_argument('--dtype', choices=('fp32', 'bf16'), default='fp32')
     ap.add_argument('--gpu', type=int, default=0)
+    ap.add_argument('--lora', nargs=2, metavar=('HIGH', 'LOW'), help='otra pareja de LoRA, sumada a la de 4 pasos')
+    ap.add_argument('--fuerza', type=float, default=1.0)
     ap.add_argument('--bloques', action='store_true', help='vuelca capas del codificador y bloques de los DiT')
     ap.add_argument('--sin-video', action='store_true', help='no decodifica')
     args = ap.parse_args()
@@ -160,7 +169,7 @@ def main():
     segundos = []
     for e, (nombre, clase) in enumerate((('transformer', 'high_noise'), ('transformer_2', 'low_noise'))):
         lora, = (carpeta / 'lora-4pasos').glob('*%s*.safetensors' % clase)
-        dit, usadas, todas = monta_dit(carpeta, nombre, lora, disp, dtype)
+        dit, usadas, todas, sobran = monta_dit(carpeta, nombre, lora, disp, dtype, args.lora and args.lora[e], args.fuerza)
         paso = {'i': 0}
         def condicion(_m, _a, out):
             guarda(salida, 'step%d_temb' % paso['i'], out[0][0])
@@ -179,6 +188,8 @@ def main():
             x = x + (sigmas[i + 1] - sigmas[i]) * v
             segundos.append(time.time() - t1)
             print('paso %d (%s, sigma %.4f): %.0f s' % (i, nombre, sigmas[i], segundos[-1]), flush=True)
+        if sobran:
+            raise SystemExit('la LoRA extra trae %d tensores sin usar' % len(sobran))
         if usadas != todas:
             raise SystemExit('la LoRA de %s trae %d tensores sin usar' % (nombre, len(todas - usadas)))
         del dit

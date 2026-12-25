@@ -14,6 +14,7 @@
 #include "image_progress.hpp"
 #include "vram_budget.hpp"
 #include "wan22_dit.hpp"
+#include "wan22_lora.hpp"
 #include "wan22_text_encoder.hpp"
 #include "wan22_vae.hpp"
 
@@ -30,6 +31,7 @@ struct Wan22Request {
     uint32_t width = 0, height = 0, frames = 0;
     uint64_t seed = 0;
     uint32_t quality = 19;     // del H.264: 0-51, menos es mejor
+    std::vector<Wan22LoraSpec> loras;   // se suman a los pesos de este vídeo; el HNF no cambia
     ImageProgress progress;    // opcional: "encode", "denoise" (pasos) y "decode" (cuadros), y cancelar
     Wan22Vae::OnFrame on_frame;   // opcional: cada cuadro RGB, según sale del VAE
 };
@@ -63,6 +65,7 @@ private:
     ModelConfig config_;
     Wan22TextEncoder encoder_;
     Wan22Dit dit_;
+    Wan22LoraSet loras_;   // se quedan en la RAM, como los DiT, mientras se pidan las mismas
     Wan22Vae vae_;
     std::unique_ptr<HostWeightStreamer> streamer_;
     std::string loaded_;   // el modelo cargado ("dit_high."), "*" si están los dos, "" si ninguno
