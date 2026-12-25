@@ -834,9 +834,12 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
     `WAN_LORA=high,low` en `wan22_dump`, volcados en `ref_wan22/lana`): 7,2/6,5/5,6/3,4 % por paso, y 54/50/33/37 % sin aplicarla.
     `Wan22LoraTest` (sin modelo) cubre los nombres de kohya y diffusers, `alpha` y los rechazos; `Wan22PipelineTest`, que al
     quitarla el vídeo vuelve byte a byte. Sin probar: ficheros reales de kohya y de diffusers, y dos LoRA reales a la vez.
-  - Siguiente (decidido con el usuario el 2026-12-25): la petición de vídeo en `helios_runtime`, con las LoRA, para que Hex las elija.
-  - Falta además: imagen a vídeo (otro checkpoint), VAE por trozos para 720p en tarjetas pequeñas, `helios_runtime`
-    y Windows.
+  - **En `helios_runtime`** (2026-12-25, `tools/runtime/video.cpp`): `ready.model.kind: "video"`, petición `video` con sus `loras`, MP4
+    pegado a `video_result`, progreso y cancelación por bloque (`Wan22Request::on_block`: un paso dura hasta un minuto).
+    Contrato en `tools/RUNTIME_PROTOCOL.md`; `RuntimeVideoTest` (Python, 320×192) lo prueba de punta a punta. La parte de Hex la lleva otra instancia.
+  - Publicado (2026-12-25) en `hex-community/wan2.2-t2v-a14b`: `wan2.2-t2v-a14b-4steps.v10.hnf`, 27,2 GB. Pide un motor con Wan (rama
+    `wan22`; aún sin release).
+  - Falta además: imagen a vídeo (otro checkpoint), VAE por trozos para 720p en tarjetas pequeñas y Windows.
 - **El servidor no lleva herramientas**: se quitaron las de búsqueda web
   (2026-12-04), que iban escritas a mano solo para Gemma 4. Declarar y ejecutar
   herramientas es cosa del cliente (Hexos). No volver a meterlas en

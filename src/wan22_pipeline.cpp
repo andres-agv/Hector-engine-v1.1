@@ -39,6 +39,10 @@ bool ram_fits(uint64_t bytes) {
     return host_ram_fits(bytes) && (!budget || budget >= bytes + (uint64_t(256) << 20));
 }
 
+template <class F> void as_lora_error(F&& f) {
+    try { f(); } catch (const std::exception& e) { throw Wan22LoraError(e.what()); }
+}
+
 }  // namespace
 
 void Wan22Pipeline::open(Engine& engine, const std::string& path) {
@@ -110,7 +114,7 @@ void Wan22Pipeline::encode(Engine& engine, const std::string& prompt, Wan22Video
     drop(engine, BLOCK_TEXT_MODEL);
 }
 
-void Wan22Pipeline::load_expert(Engine& engine, uint32_t expert, Wan22Video& out) {
+void Wan22Pipeline::load_expert(Engine& engine, uint32_t expert, const ImageProgress& progress, Wan22Video& out) {
     const std::vector<std::string> experts = Wan22Dit::expert_prefixes(config_);
     const std::string& prefix = experts.at(expert);
     dit_.set_streamer(nullptr);
@@ -124,6 +128,7 @@ void Wan22Pipeline::load_expert(Engine& engine, uint32_t expert, Wan22Video& out
         for (uint32_t e = 0; e < experts.size(); ++e) lora_bytes += loras_.bytes(e);
     }
     if (loaded_ != "*" && loaded_ != prefix) {
+        report_progress(progress, "load", 0, 1);
         drop(engine, BLOCK_DIFFUSION);
         const uint64_t all = loader_.block_vram_bytes(BLOCK_DIFFUSION) - loader_.block_working_bytes(BLOCK_DIFFUSION);
         if (ram_fits(all + lora_bytes)) {
@@ -143,7 +148,7 @@ void Wan22Pipeline::load_expert(Engine& engine, uint32_t expert, Wan22Video& out
         spill_ = VramSpillWatch();
     }
     for (uint32_t e = 0; e < experts.size(); ++e)
-        if (loaded_ == "*" || e == expert) loras_.load(engine, e);
+        if (loaded_ == "*" || e == expert) as_lora_error([&] { loras_.load(engine, e); });
     out.both_in_ram = loaded_ == "*";
     streamer_ = std::make_unique<HostWeightStreamer>(engine, Wan22Dit::block_prefixes(config_, expert));
     dit_.set_streamer(streamer_.get());
@@ -163,13 +168,18 @@ std::vector<float> Wan22Pipeline::denoise(Engine& engine, const Wan22Request& re
     for (uint32_t i = 0; i < out.steps; ++i) {
         if (i == 0 || dit_.expert(i) != dit_.expert(i - 1)) {
             const auto start = Clock::now();
-            load_expert(engine, dit_.expert(i), out);
+            load_expert(engine, dit_.expert(i), request.progress, out);
             dit_.set_prompt(engine, encoder_.output(), dit_.expert(i));
             engine.sync();
             out.load_ms += ms_since(start);
         }
         const auto start = Clock::now();
-        dit_.run_step(engine, dit_.step(i));
+        if (request.on_block)
+            dit_.run_step(engine, dit_.step(i), [&](uint32_t block) {
+                if (!request.on_block(i * dit_.layers() + block, out.steps * dit_.layers())) throw ImageCancelled();
+            });
+        else
+            dit_.run_step(engine, dit_.step(i));
         engine.execute(dit_.euler(sigmas[i + 1] - sigmas[i]));
         engine.sync();
         out.steps_ms += ms_since(start);
@@ -216,7 +226,7 @@ Wan22Video Wan22Pipeline::generate(Engine& engine, const Wan22Request& request) 
     uint64_t block = 0;   // el más grande: los primeros pueden ir en un formato más fino que los demás
     for (uint32_t expert = 0; expert < Wan22Dit::expert_prefixes(config_).size(); ++expert)
         for (const std::string& prefix : Wan22Dit::block_prefixes(config_, expert)) block = std::max(block, weight_bytes(loader_, prefix));
-    loras_.open(engine, config_, request.loras);
+    as_lora_error([&] { loras_.open(engine, config_, request.loras); });
     const uint64_t rows = std::max<uint64_t>(uint64_t(t) * h * w / 4, 512);   // parches de 2×2
     require(Wan22Dit::working_bytes(config_, t, h, w) + 2 * (block + loras_.largest_block_bytes()) + rows * loras_.max_rank() * 2, "el modelo de difusión");
     require(vae_.decode_bytes(h, w), "pasar los latentes a imagen");

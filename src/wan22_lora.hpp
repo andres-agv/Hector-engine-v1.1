@@ -16,6 +16,7 @@
 
 #include <cstdint>
 #include <map>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -25,6 +26,9 @@ struct Wan22LoraSpec {
     std::string high, low;    // vacío: ese modelo va sin ella. Un fichero con los dos, en `high`
     float strength = 1.0f;
 };
+
+// El fichero no está, no es de este modelo o trae algo que no se sabe aplicar.
+struct Wan22LoraError : std::runtime_error { using std::runtime_error::runtime_error; };
 
 class Wan22LoraSet {
 public:

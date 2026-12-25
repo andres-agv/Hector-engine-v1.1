@@ -760,6 +760,7 @@ endif()
 add_executable(helios_runtime tools/helios_runtime.cpp
     tools/runtime/salida.cpp tools/runtime/registro.cpp tools/runtime/cola.cpp
     tools/runtime/sesiones.cpp tools/runtime/turno.cpp tools/runtime/imagen.cpp
+    tools/runtime/video.cpp
     ${HELIOS_ICON_RC})
 target_link_libraries(helios_runtime PRIVATE helios-engine)
 
@@ -905,6 +906,11 @@ if(Python3_Interpreter_FOUND)
              "-DPRE=${CMAKE_CURRENT_SOURCE_DIR}/tests/test_runtime_image.py;$<TARGET_FILE:helios_runtime>"
              "-DMODEL=${HELIOS_TEST_QIMAGE21_HNF}" -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_with_model.cmake)
     set_tests_properties(RuntimeImageTest PROPERTIES SKIP_REGULAR_EXPRESSION "SALTADA:" TIMEOUT 900)
+    # helios_runtime en modo vídeo (MP4, progreso, cancelar a mitad de un paso, LoRA y rechazos).
+    add_test(NAME RuntimeVideoTest COMMAND ${CMAKE_COMMAND} -DEXE=${Python3_EXECUTABLE}
+             "-DPRE=${CMAKE_CURRENT_SOURCE_DIR}/tests/test_runtime_video.py;$<TARGET_FILE:helios_runtime>"
+             "-DMODEL=${HELIOS_TEST_WAN22_HNF}" -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_with_model.cmake)
+    set_tests_properties(RuntimeVideoTest PROPERTIES SKIP_REGULAR_EXPRESSION "SALTADA:" TIMEOUT 900)
     # Lo del protocolo que no depende del modelo (líneas rotas, adjuntos que no cuadran, sesiones
     # que no existen): con el primer HNF de texto que haya configurado.
     set(HELIOS_PROTOCOL_HNF "")

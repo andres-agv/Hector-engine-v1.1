@@ -195,12 +195,16 @@ safetensors; los convierte [Hector-convert-v10](https://github.com/andres-agv/He
   dos, o 10 si van de uno en uno. A 720p el pico de
   VRAM es de 7,4 GB; a 480p funciona con 4,1 GB libres. Si no cabe, se niega antes de empezar.
 
+  `helios_runtime --model <hnf>` arranca con él en modo vídeo: petición `video`, LoRA por petición, progreso y
+  cancelación por bloque del modelo y el MP4 de vuelta ([contrato](tools/RUNTIME_PROTOCOL.md)). El HNF está en
+  `hex-community/wan2.2-t2v-a14b`.
+
   `tools/wan22/wan22_ref.py` es la referencia (diffusers). El DiT en FP16 se aparta de ella un 0,06-0,11 %
   por bloque y el VAE da 66-68 dB. Con el HNF recomendado, en tres textos cada paso se aparta
   un 6-22 % (9-33 % con todo en HQ44) y el vídeo no es el mismo píxel a píxel: a ojo, la misma escena o muy
   parecida, con la misma calidad. Con una LoRA de estilo se aparta de diffusers lo mismo que sin ella (3-7 % por paso;
   sin aplicarla, 33-54 %). Sin probar en Windows, en una tarjeta
-  de 8 GB ni en dos GPUs; tampoco va aún por `helios_runtime`.
+  de 8 GB ni en dos GPUs.
 - **Visión.** Gemma 4 con torre (E2B/E4B y 26B). Por `helios_runtime` un turno
   admite varias imágenes y las ya procesadas se reaprovechan del KV (comprobado
   con el E4B); `helios_server` admite una por turno. La torre
@@ -305,7 +309,7 @@ está, CTest las lista como no ejecutadas en vez de darlas por buenas:
 | `HELIOS_TEST_FLUX2_HNF` | FLUX.2 [klein] (HQ8 o HQ44) | `Flux2PipelineTest` |
 | `HELIOS_TEST_QIMAGE21_HNF` | Qwen-Image-2.1 en HQ44 (en HQ8, la edición a 1024² no cabe en 12 GB) | `QImage21PipelineTest`, `RuntimeImageTest` (este con Python 3) |
 | `HELIOS_TEST_QIMAGE2512_HNF` | Qwen-Image-2512 con Lightning (`hq31_g16`) | `QImage2512PipelineTest` |
-| `HELIOS_TEST_WAN22_HNF` | Wan 2.2 T2V-A14B con las LoRA de 4 pasos | `Wan22PipelineTest`, `Wan22TokenizerTest` |
+| `HELIOS_TEST_WAN22_HNF` | Wan 2.2 T2V-A14B con las LoRA de 4 pasos | `Wan22PipelineTest`, `Wan22TokenizerTest`, `RuntimeVideoTest` (este con Python 3) |
 | `HELIOS_TEST_INKLING2_HNF` | Inkling 2 (vale el sintético de `tools/inkling2/`) | `Inkling2CacheTest`, `Inkling2RingTest`, `RuntimeInkling2Test` |
 | `HELIOS_TEST_QWEN4_QSA_HNF` | Qwen4 sintético con presupuesto QSA de 64 (`tools/qwen4/qwen4_sintetico.py --presupuesto 64`) | `Qwen4QsaTest` |
 | `HELIOS_TEST_MINICPM5_HNF` | MiniCPM5 MoE (vale el sintético de `tools/minicpm5/`) | `RuntimeMiniCPM5Test`, `MiniCPM5TokenizerTest` |

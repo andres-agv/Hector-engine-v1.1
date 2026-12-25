@@ -1,6 +1,6 @@
 # Contrato operativo de helios_runtime (NDJSON)
 
-Revisado el 2026-12-14 contra `tools/helios_runtime.cpp`, `tools/runtime/` e
+Revisado el 2026-12-25 contra `tools/helios_runtime.cpp`, `tools/runtime/` e
 `src/inference_session_turn.cpp`. `ready.protocol` sigue siendo **2**;
 los eventos/campos opt-in posteriores amplían el contrato inicial.
 
@@ -385,10 +385,71 @@ viejo que no lo mire verá `max_seq_len: 0`.
 Medido en una RTX 5070 Laptop de 8 GB, 1024²: hex-image 21 s la primera imagen (con la carga) y
 11 s las siguientes; FLUX.2 [klein] 13 s y 5,7 s; edición con una referencia, 17 s y 9 s.
 
+## Modelos de vídeo (2026-12-25)
+
+Si el HNF declara `video_family` (`wan22`: Wan 2.2 T2V-A14B en 4 pasos), `helios_runtime --model <hnf>`
+arranca en modo vídeo, que funciona como el de imagen: `ready` sale enseguida, con `model.kind: "video"`, y
+los pesos se leen con el primer vídeo. Un runtime anterior a este cambio no sabe abrir estos HNF.
+
+```json
+{"type":"ready","protocol":2,"model":{"kind":"video","architecture":"wan22","max_seq_len":0, …,
+ "video":{"default_width":832,"default_height":480,"default_frames":81,"fps":16,"size_multiple":16,
+          "min_size":192,"max_pixels":921600,"frames_multiple":4,"max_frames":81,"default_steps":4,
+          "steps_fixed":true,"references":false,"loras":true,"max_loras":8}}}
+```
+
+| Petición | Campos | Terminal |
+|---|---|---|
+| `video` | `prompt`, `width`, `height`, `frames`, `seed`, `quality`, `loras` (todos opcionales salvo `prompt`) | `video_result` o `error` |
+| `attachment`, `attachment_drop`, `cancel`, `status`, `shutdown` | como en texto | como en texto |
+| `turn` | — | `error: not_text_model` |
+
+- `width`/`height`: múltiplos de `size_multiple`, de `min_size` en adelante y hasta `max_pixels` en total
+  (1280×720 o 720×1280). `frames`: un múltiplo de `frames_multiple` más uno, hasta `max_frames`; la duración es
+  `frames / fps`. Lo que falte o sea 0, por defecto. Lo que no cuadre no se redondea: `error: invalid_size`.
+- `seed`: entero de 0 a 2^53 − 1; ausente, el runtime elige una y la devuelve. La misma petición con la misma
+  semilla da el mismo fichero, byte a byte, en la misma tarjeta.
+- `quality`: el del H.264, de 0 a 51; menos es mejor y ocupa más. Por defecto, 19.
+- `loras`: LoRA de estilo, movimiento o personaje para este vídeo; el HNF no cambia y cada petición lleva las
+  suyas. Se suman en el orden de la lista, cada una con su `strength` (1 si falta, de −10 a 10):
+
+  ```json
+  "loras":[{"high":"/ruta/estilo_high.safetensors","low":"/ruta/estilo_low.safetensors","strength":0.8}]
+  ```
+
+  Wan 2.2 son dos modelos y sus LoRA van por parejas: `high` es la del mucho ruido y `low` la del poco. Un
+  fichero que trae las dos va solo, en `high`. `"-"` en una de las dos deja ese modelo sin LoRA. Las rutas son de
+  la máquina donde corre el runtime. Si el fichero no existe, es de otro modelo o trae algo que no se sabe
+  aplicar, `error: invalid_lora` con el motivo, casi siempre antes de empezar (se leen las cabeceras; un
+  peso no válido sale al cargarla). Las LoRA de velocidad (4 pasos) ya van en el HNF: no se piden.
+  Se quedan en la RAM mientras se pidan las mismas; cambiar la fuerza no las relee.
+- Progreso: `{"type":"progress","request_id":"v1","phase":"encode|load|denoise|decode","step":1,"steps":4,"fraction":0.41}`.
+  `fraction` es lo hecho de la fase, de 0 a 1. En `denoise`, `step` son los pasos acabados, pero hay un aviso por
+  bloque (40 por paso, uno cada medio segundo a 480p); en `decode`, uno por cuadro. `load` solo sale si hay que leer un modelo del disco, y puede
+  salir entre dos avisos de `denoise` (si en la RAM no caben los dos, en cada vídeo).
+- `cancel`: como en imagen, pero en `denoise` para al acabar el bloque en curso, sin esperar al paso. El
+  codificador (unos segundos) y la carga de un modelo no se cortan a medias.
+- Resultado: una línea y, pegados detrás, `bytes` bytes de un MP4 (H.264, sin sonido) y un salto de línea.
+
+```json
+{"type":"video_result","request_id":"v1","kind":"mp4","width":832,"height":480,"frames":81,"fps":16,
+ "bytes":2411724,"seed":7,"steps":4,"loras":1,
+ "timings":{"encode_ms":6700,"load_ms":28000,"denoise_ms":72000,"decode_ms":16000,"total_ms":123000},
+ "spilled_mib":0}
+```
+
+- Errores: `insufficient_vram` e `insufficient_ram` (el mensaje dice cuánto pide y cuánto hay), `invalid_size`,
+  `invalid_lora`, `invalid_request` (falta `prompt`, o `seed` o `quality` no valen), `references_unsupported`
+  (llegaron `attachment_ids`: este modelo no parte de una imagen), `cancelled` y `video_failed`, que es también lo
+  que sale en una tarjeta sin NVENC.
+- Es otro proceso, como el de imagen: el cliente cierra el modelo de texto antes. Los modelos de vídeo se quedan
+  en la RAM (unos 20 GB) hasta el `shutdown`.
+
 ## Evidencia
 
 [Test de protocolo real](../tests/test_runtime_cancellation.py),
 [test de sesiones](../tests/test_inference_session_gemma4.cpp) y, para el modo imagen,
-[RuntimeImageTest](../tests/test_runtime_image.py) (hex-image: alfa, adjuntos RGBA8).
+[RuntimeImageTest](../tests/test_runtime_image.py) (hex-image: alfa, adjuntos RGBA8); para el de vídeo,
+[RuntimeVideoTest](../tests/test_runtime_video.py).
 Las fixtures iniciales de `hexos-core/tools/protocolo_test.py` describen un
 esquema anterior; no certifican por sí solas estas extensiones.

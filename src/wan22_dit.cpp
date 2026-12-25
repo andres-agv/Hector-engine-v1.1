@@ -294,11 +294,15 @@ std::vector<CommandBuffer> Wan22Dit::step(uint32_t index) const {
     return out;
 }
 
-void Wan22Dit::run_step(Engine& engine, const std::vector<CommandBuffer>& commands) {
+void Wan22Dit::run_step(Engine& engine, const std::vector<CommandBuffer>& commands, const std::function<void(uint32_t)>& after_block) {
     for (size_t i = 0; i < commands.size(); ++i) {
         // [entrada, bloque 0 … bloque L−1, salida]
         if (streamer_ && i >= 1 && i <= layers_) streamer_->run(i - 1, commands[i]);
         else engine.execute(commands[i]);
+        if (after_block && i >= 1 && i <= layers_) {
+            engine.sync();
+            after_block(uint32_t(i));
+        }
     }
 }
 

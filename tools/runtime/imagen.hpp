@@ -5,8 +5,9 @@
 
 namespace helios::runtime {
 
-// La familia de imagen que declara el HNF, o vacío si es un modelo de chat.
-std::string familia_de_imagen(const std::string& hnf);
+// Lo que genera el HNF: su familia de imagen o de vídeo. Las dos vacías si es un modelo de chat.
+struct FamiliaVisual { std::string imagen, video; };
+FamiliaVisual familia_visual(const std::string& hnf);
 
 // Anuncia `ready` con `kind: "image"` y atiende peticiones `image` hasta el fin.
 int modo_imagen(const std::string& hnf, const std::string& familia);

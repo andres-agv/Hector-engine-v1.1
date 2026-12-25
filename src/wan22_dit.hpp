@@ -23,6 +23,7 @@
 #include "wan22_lora.hpp"
 
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -49,7 +50,10 @@ public:
     std::vector<CommandBuffer> step(uint32_t index) const;
     CommandBuffer euler(float dt) const;
     // Los bloques van por el streamer si lo hay (sus fases, los bloques del modelo de este paso).
-    void run_step(Engine& engine, const std::vector<CommandBuffer>& commands);
+    // Con `after_block`, espera a la tarjeta tras cada bloque y la llama con los bloques hechos: es
+    // donde se puede cancelar (lanzando) sin esperar al paso entero, que dura hasta un minuto.
+    void run_step(Engine& engine, const std::vector<CommandBuffer>& commands, const std::function<void(uint32_t)>& after_block = {});
+    uint32_t layers() const { return layers_; }
     void set_streamer(HostWeightStreamer* streamer) { streamer_ = streamer; }
 
     // LoRA que se suman a los pesos (nullptr: ninguna). Antes de prepare(): decide un búfer.
