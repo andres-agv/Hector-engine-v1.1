@@ -1,6 +1,7 @@
 #include "registro.hpp"
 
 #include <cstdio>
+#include <cstdlib>
 #include <ctime>
 
 namespace helios::runtime {
@@ -17,6 +18,10 @@ namespace helios::runtime {
 //   anillos  guardar y devolver el KV de la sesión principal (sesiones que lo toman prestado)
 //   total    desde que se sacó de la cola hasta terminar
 //   expertos_de_RAM  expertos que el decode leyó de la RAM por no estar en VRAM
+//
+// Si el turno relee 64 tokens o más de los que ya tenía, otra línea, [prompt], dice en qué puesto cambió lo que
+// mandó el cliente y el texto de antes y de ahora ahí. Lleva trozos de la conversación:
+// HELIOS_REGISTRO_PROMPT=0 la quita.
 // --------------------------------------------------------------------------
 
 double ms_desde(std::chrono::steady_clock::time_point t) {
@@ -44,6 +49,10 @@ void apuntar_peticion(const std::string& sesion, const std::string& id, const ch
                  st.decode_ms > 0 ? st.generated_tokens * 1000.0 / st.decode_ms : 0.0,
                  st.first_token_ms, total_ms, static_cast<unsigned long long>(expertos_de_ram),
                  st.cache_position_before, st.cache_position);
+    const char* prompt_env = std::getenv("HELIOS_REGISTRO_PROMPT");
+    if (!st.prompt_change.empty() && !(prompt_env && *prompt_env == '0')) {
+        std::fprintf(stderr, "[prompt] %s sesión=%s id=%.16s %s\n", hora, sesion.c_str(), id.c_str(), st.prompt_change.c_str());
+    }
 }
 
 }  // namespace helios::runtime

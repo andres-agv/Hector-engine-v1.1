@@ -171,6 +171,9 @@ y que una llamada a herramienta salga exacta. Un token que el modelo no tiene es
 Con `generation.preformatted=true` se exige un único mensaje cuyo contenido ya
 es el prompt formateado. El cliente puede reenviar su prompt completo con
 `reuse_prefix=true`; se reutiliza solo la parte válida que coincide con el KV.
+Si por eso relee 64 tokens o más de los que tenía, el registro (stderr) lleva una línea
+`[prompt]` con el puesto donde cambia y unos tokens de antes y de ahora. Es texto de la
+conversación: `HELIOS_REGISTRO_PROMPT=0` la quita.
 `close_turn=false` evita añadir automáticamente el cierre. `stop_tokens` es una
 lista de tokens especiales existentes; un token desconocido se rechaza.
 Estas opciones permiten que Hexos aplique la plantilla oficial y su catálogo.

@@ -931,6 +931,11 @@ if(Python3_Interpreter_FOUND)
              "-DPRE=${CMAKE_CURRENT_SOURCE_DIR}/tests/test_runtime_protocolo.py;$<TARGET_FILE:helios_runtime>"
              "-DMODEL=${HELIOS_PROTOCOL_HNF}" -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_with_model.cmake)
     set_tests_properties(RuntimeProtocolTest PROPERTIES SKIP_REGULAR_EXPRESSION "SALTADA:" TIMEOUT 900)
+    # La línea [prompt] del registro: dónde cambia lo que manda el cliente cuando no se reaprovecha.
+    add_test(NAME RuntimePromptLogTest COMMAND ${CMAKE_COMMAND} -DEXE=${Python3_EXECUTABLE}
+             "-DPRE=${CMAKE_CURRENT_SOURCE_DIR}/tests/test_runtime_registro_prompt.py;$<TARGET_FILE:helios_runtime>"
+             "-DMODEL=${HELIOS_PROTOCOL_HNF}" -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_with_model.cmake)
+    set_tests_properties(RuntimePromptLogTest PROPERTIES SKIP_REGULAR_EXPRESSION "SALTADA:" TIMEOUT 900)
     # El protocolo de texto con el E4B: cancelar, progreso, orden, reaprovechar e imágenes en el KV.
     add_test(NAME RuntimeCancellationTest COMMAND ${CMAKE_COMMAND} -DEXE=${Python3_EXECUTABLE}
              "-DPRE=${CMAKE_CURRENT_SOURCE_DIR}/tests/test_runtime_cancellation.py;$<TARGET_FILE:helios_runtime>"

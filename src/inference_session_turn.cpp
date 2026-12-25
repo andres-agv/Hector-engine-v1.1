@@ -161,7 +161,7 @@ bool InferenceSession::run_turn(const std::vector<ChatMessage>& messages,
         return true;
     }
     uint32_t reutilizados = 0;
-    if (gen.preformatted && gen.reuse_prefix && s.prefix_usable()) reutilizados = s.reuse_prefix(ids);
+    if (gen.preformatted && gen.reuse_prefix && s.prefix_usable()) reutilizados = s.reuse_prefix(ids, &stats->prompt_change);
     // Con prompt preformateado el marcador lo coloca quien renderiza la plantilla,
     // y aquí ya no hay mensajes que anotar. Se comprueba en vez de suponerlo: sin
     // marcador el prefill visual falla en silencio aunque los pixeles esten bien, y

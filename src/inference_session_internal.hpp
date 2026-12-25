@@ -323,7 +323,10 @@ struct InferenceSession::Impl {
     // Deja de alimentar el prefijo de `ids` que ya está en el KV: rebobina hasta donde
     // dejan de coincidir, lo quita de `ids` y devuelve los puestos reaprovechados. Si
     // no se puede reaprovechar nada, vacía el KV y devuelve 0.
-    uint32_t reuse_prefix(std::vector<int32_t>& ids);
+    // `change`: ver `TurnStats::prompt_change`.
+    uint32_t reuse_prefix(std::vector<int32_t>& ids, std::string* change);
+    // Los tokens [from, to) en una línea, para el registro: sin saltos ni UTF-8 a medias.
+    std::string log_text(const std::vector<int32_t>& tokens, size_t from, size_t to) const;
 
     // Cuántos inicios de turno del prompt, de los últimos, llevan ancla.
     static constexpr size_t kTurnAnchors = 3;

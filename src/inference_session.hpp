@@ -214,6 +214,9 @@ public:
         uint32_t cache_position = 0;
         // Tokens que no hubo que volver a prefillear por estar ya en el KV.
         uint32_t prefill_reused = 0;
+        // Si se vuelve a leer algo que ya estaba (64 tokens o más): dónde se aparta el prompt de lo que había en
+        // el KV, con un poco del texto de cada lado. En una línea; vacío si no.
+        std::string prompt_change;
         uint32_t decode_graph_captures = 0;
         uint32_t decode_graph_replays = 0;
         uint32_t decode_graph_fallbacks = 0;

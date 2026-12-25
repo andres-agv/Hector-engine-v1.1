@@ -140,7 +140,34 @@ size_t InferenceSession::Impl::thinking_anchor(const std::vector<int32_t>& ids) 
     return at;
 }
 
-uint32_t InferenceSession::Impl::reuse_prefix(std::vector<int32_t>& ids) {
+std::string InferenceSession::Impl::log_text(const std::vector<int32_t>& tokens, size_t from, size_t to) const {
+    std::vector<int32_t> part;
+    for (size_t i = from; i < std::min(to, tokens.size()); ++i) if (tokens[i] != kKvFill) part.push_back(tokens[i]);
+    if (part.empty()) return "(fin)";
+    const std::string text = tokenizer->decode(part);
+    std::string out;
+    for (size_t i = 0; i < text.size();) {
+        const unsigned char c = static_cast<unsigned char>(text[i]);
+        const size_t n = c < 0x80 ? 1 : c >= 0xF0 ? 4 : c >= 0xE0 ? 3 : c >= 0xC0 ? 2 : 0;
+        bool whole = n > 0 && i + n <= text.size();
+        for (size_t k = 1; whole && k < n; ++k) whole = (static_cast<unsigned char>(text[i + k]) & 0xC0) == 0x80;
+        if (!whole) { ++i; continue; }   // un carácter partido por el corte entre tokens
+        if (c == '\n') out += "\\n";
+        else if (c < 0x20 || c == 0x7F) out += ' ';
+        else out.append(text, i, n);
+        i += n;
+    }
+    return out;
+}
+
+uint32_t InferenceSession::Impl::reuse_prefix(std::vector<int32_t>& ids, std::string* change) {
+    const size_t had = kv_tokens.size();
+    std::string where;   // antes de rebobinar, que borra los tokens de antes
+    const auto done = [&](uint32_t reused) {
+        constexpr size_t kWorthLogging = 64;   // menos que eso se relee en un momento
+        if (had - reused >= kWorthLogging) *change = where + ", reaprovecha " + std::to_string(reused);
+        return reused;
+    };
     // `puesto[i]` es el puesto del KV donde empieza el token i del prompt. Coincide
     // con i hasta el primer adjunto ya procesado, que ocupa muchos puestos para un
     // solo marcador del prompt (ver `kKvFill`).
@@ -153,6 +180,12 @@ uint32_t InferenceSession::Impl::reuse_prefix(std::vector<int32_t>& ids) {
         while (en_kv < kv_tokens.size() && kv_tokens[en_kv] == Impl::kKvFill) ++en_kv;
     }
     size_t comun = puesto.size();
+    if (had >= 64) {
+        constexpr size_t kBefore = 12, kAfter = 24;
+        where = "coincide hasta " + std::to_string(en_kv) + " de " + std::to_string(had) + " tras «" +
+                (comun ? log_text(ids, comun - std::min(comun, kBefore), comun) : std::string("(principio)")) +
+                "»: antes «" + log_text(kv_tokens, en_kv, en_kv + kAfter) + "», ahora «" + log_text(ids, comun, comun + kAfter) + "»";
+    }
     // Keep the final token for forward when the entire prompt matches.
     // Validate the actual target before discarding any input IDs.
     if (comun == ids.size() && comun > 0) --comun;
@@ -175,10 +208,10 @@ uint32_t InferenceSession::Impl::reuse_prefix(std::vector<int32_t>& ids) {
             }
         }
         ids.erase(ids.begin(), ids.begin() + static_cast<long>(comun));
-        return position();
+        return done(position());
     }
     clear();
-    return 0;
+    return done(0);
 }
 
 }  // namespace helios
