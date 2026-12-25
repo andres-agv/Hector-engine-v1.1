@@ -104,7 +104,11 @@ MoePrefillStage::MoePrefillStage(const MoeExpertCache* cache, const std::vector<
 MoePrefillStage::~MoePrefillStage() {
     // Devuelto en el orden del stream de cálculo: detrás de todo lo que lo lee, y las subidas ya llegaron
     // (cada cálculo espera a la suya).
-    if (buffer_) cudaFreeAsync(buffer_, stream_);
+    if (!buffer_) return;
+    // Si la tanda se cortó por un error, quedan subidas que nadie espera: leen la RAM de los expertos y
+    // escriben en el búfer, así que acaban antes de soltarlo.
+    if (taken_ < issued_) cudaStreamSynchronize(up_);
+    cudaFreeAsync(buffer_, stream_);
 }
 
 void MoePrefillStage::issue() {
