@@ -1,6 +1,7 @@
 // Los kernels propios de Wan 2.2 contra una cuenta en CPU en FP64, sin modelo (Wan22KernelsTest):
 // la atención cruzada (más o menos claves que consultas), la del UMT5 con su sesgo relativo, la
 // RMSNorm sobre la fila entera con RoPE, la convolución causal 3×3×3 y el paso de Euler.
+#include "kernels_flux2.hpp"
 #include "kernels_wan22.hpp"
 #include "wan22_text_encoder.hpp"
 
@@ -173,6 +174,20 @@ void euler() {
     compare("Euler", lat.host(), want, 1e-6);
 }
 
+// La atención del VAE por tandas de consultas, contra hacerlas todas a la vez.
+void vae_attention(int tokens, int dim, int rows) {
+    std::normal_distribution<float> normal(0.0f, 1.0f);
+    std::vector<float> qkv(size_t(3) * tokens * dim);
+    for (float& x : qkv) x = normal(rng);
+    const size_t plane = size_t(tokens) * dim;
+    Gpu<float> in(qkv), whole(plane), sliced(plane), all(size_t(tokens) * tokens), some(size_t(tokens) * rows);
+    kernels::launch_vae_attention_f32(in.ptr, in.ptr + plane, in.ptr + 2 * plane, whole.ptr, tokens, dim, all.ptr, nullptr);
+    kernels::launch_vae_attention_f32(in.ptr, in.ptr + plane, in.ptr + 2 * plane, sliced.ptr, tokens, dim, some.ptr, nullptr, rows);
+    const auto want = whole.host();
+    compare("atención del VAE, " + std::to_string(tokens) + " puestos de " + std::to_string(rows) + " en " + std::to_string(rows),
+            sliced.host(), std::vector<double>(want.begin(), want.end()), 1e-5);
+}
+
 }  // namespace
 
 int main() {
@@ -187,6 +202,8 @@ int main() {
         qk_norm();
         conv3(size_t(1) << 20);
         conv3(64 * 2 * 5 * 27);   // en franjas de 64 píxeles
+        vae_attention(1000, 384, 300);   // la última tanda, más corta
+        vae_attention(6240, 384, 2912);
         euler();
         std::printf("PASS\n");
         return 0;

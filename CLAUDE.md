@@ -839,7 +839,11 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
     Contrato en `tools/RUNTIME_PROTOCOL.md`; `RuntimeVideoTest` (Python, 320×192) lo prueba de punta a punta. La parte de Hex la lleva otra instancia.
   - Publicado (2026-12-25) en `hex-community/wan2.2-t2v-a14b`: `wan2.2-t2v-a14b-4steps.v10.hnf`, 27,2 GB. Pide un motor con Wan (rama
     `wan22`; aún sin release).
-  - Falta además: imagen a vídeo (otro checkpoint), VAE por trozos para 720p en tarjetas pequeñas y Windows.
+  - **720p en 8 GB** (2026-12-25, RTX 5070 Laptop, Windows 11): la tabla de puntuaciones de la atención del VAE (P² en FP32, 791 MiB) va
+    por tandas de consultas de hasta 160 MiB (`HELIOS_WAN_VAE_TROZO_MB`); sin ellas faltaban 121 MiB. A 832×480 cabe entera y no
+    cambia nada. Partirla cambia el redondeo de TF32: con tandas de 40 MiB, el 99,76 % de los valores RGB iguales y el resto ±1, menos de
+    lo que TF32 se aparta de FP32. 1280×720×81 en 585 s (pasos 500, VAE y H.264 55), pico de 6,7 GB; 832×480×81, 178 s.
+  - Falta además: imagen a vídeo (otro checkpoint) y leer los pesos sin la caché de Windows (ver el informe de velocidades).
 - **El servidor no lleva herramientas**: se quitaron las de búsqueda web
   (2026-12-04), que iban escritas a mano solo para Gemma 4. Declarar y ejecutar
   herramientas es cosa del cliente (Hexos). No volver a meterlas en

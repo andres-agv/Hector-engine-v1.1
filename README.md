@@ -203,8 +203,8 @@ safetensors; los convierte [Hector-convert-v10](https://github.com/andres-agv/He
   por bloque y el VAE da 66-68 dB. Con el HNF recomendado, en tres textos cada paso se aparta
   un 6-22 % (9-33 % con todo en HQ44) y el vídeo no es el mismo píxel a píxel: a ojo, la misma escena o muy
   parecida, con la misma calidad. Con una LoRA de estilo se aparta de diffusers lo mismo que sin ella (3-7 % por paso;
-  sin aplicarla, 33-54 %). Sin probar en Windows, en una tarjeta
-  de 8 GB ni en dos GPUs.
+  sin aplicarla, 33-54 %). Probado también en Windows con una RTX 5070 Laptop de 8 GB: 832×480 en 3 minutos y
+  1280×720 en 10. Sin probar en dos GPUs.
 - **Visión.** Gemma 4 con torre (E2B/E4B y 26B). Por `helios_runtime` un turno
   admite varias imágenes y las ya procesadas se reaprovechan del KV (comprobado
   con el E4B); `helios_server` admite una por turno. La torre

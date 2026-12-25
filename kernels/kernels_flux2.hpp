@@ -86,9 +86,9 @@ void launch_vae_dup_up_add(const float* in, float* out, int in_channels, int out
 void launch_vae_avg_down_add(const float* in, float* out, int in_channels, int out_channels, int H, int W, int ft, int fs,
                              cudaStream_t stream);
 // Atención de una cabeza en FP32 (TF32) sobre tokens × dim planos por canal ([dim, tokens]):
-// out = softmax(QᵀK/√dim)·V. `scores`: tokens² floats.
+// out = softmax(QᵀK/√dim)·V. Hace `rows` consultas a la vez (0, todas); `scores`: rows × tokens floats.
 void launch_vae_attention_f32(const float* q, const float* k, const float* v, float* out, int tokens, int dim, float* scores,
-                              cudaStream_t stream);
+                              cudaStream_t stream, int rows = 0);
 // Convolución k×k (1 o 3) con sesgo; pesos [Co, Ci·k·k] y sesgo en FP16 (los del HNF); H×W es la
 // salida. `mode`: 0, paso 1 con relleno 1; 1, la entrada mide la mitad y se aumenta ×2 por el
 // vecino más cercano; 2, la entrada mide el doble, paso 2 y un cero abajo y a la derecha (solo

@@ -7,6 +7,7 @@
 #include <cuda_runtime.h>
 
 #include <algorithm>
+#include <cstdlib>
 #include <sstream>
 #include <stdexcept>
 
@@ -15,6 +16,15 @@ namespace {
 
 constexpr size_t kWorkspaceBytes = size_t(256) << 20;   // el im2col, por franjas
 constexpr int kOut = 3;
+
+// Consultas de la atención que se hacen a la vez: las que dejan la tabla de puntuaciones (P claves en
+// FP32 por consulta) en 160 MiB. A 832×480 caben todas; a 1280×720 pediría 791 y va en cinco tandas.
+// HELIOS_WAN_VAE_TROZO_MB lo cambia (para las pruebas).
+size_t attention_rows(size_t P) {
+    const char* custom = std::getenv("HELIOS_WAN_VAE_TROZO_MB");
+    const size_t mib = custom && *custom ? size_t(std::strtoull(custom, nullptr, 10)) : 160;
+    return std::clamp<size_t>((mib << 20) / (P * sizeof(float)), 1, P);
+}
 
 void need(cudaError_t error, const char* where) {
     if (error != cudaSuccess) throw std::runtime_error(std::string("VAE de Wan 2.2: ") + where + ": " + cudaGetErrorString(error));
@@ -151,7 +161,8 @@ void Wan22Vae::attention(const Act& x, const std::string& prefix, int channels, 
         kernels::launch_vae_rms_apply(at(x), pixel_scale_, f16(prefix + ".norm.gamma"), at(t), channels, P, stream_);
     }
     conv2(t, qkv, prefix + ".to_qkv", channels, 3 * channels, h, w, 1, 0, false);
-    if (!dry_) kernels::launch_vae_attention_f32(at(qkv), at(qkv) + plane, at(qkv) + 2 * plane, at(t), int(P), channels, scores_, stream_);
+    if (!dry_) kernels::launch_vae_attention_f32(at(qkv), at(qkv) + plane, at(qkv) + 2 * plane, at(t), int(P), channels, scores_, stream_,
+                                                     int(attention_rows(P)));
     conv2(t, x, prefix + ".proj", channels, channels, h, w, 1, 0, true);
     free(qkv);
     free(t);
@@ -244,7 +255,7 @@ void Wan22Vae::plan(uint32_t height, uint32_t width) {
 uint64_t Wan22Vae::decode_bytes(uint32_t height, uint32_t width) {
     plan(height, width);
     const uint64_t P = uint64_t(height) * width;
-    return 4 * (uint64_t(peak_) + P * scale_ * scale_ + P * P) + 2 * uint64_t(widest_input_) + memory_bytes_ + kWorkspaceBytes;
+    return 4 * (uint64_t(peak_) + P * scale_ * scale_ + P * attention_rows(P)) + 2 * uint64_t(widest_input_) + memory_bytes_ + kWorkspaceBytes;
 }
 
 void Wan22Vae::release(Engine& engine) {
@@ -271,7 +282,7 @@ void Wan22Vae::decode(Engine& engine, const std::vector<float>& latents, uint32_
         };
         arena_ = floats("_wanv.arena", peak_);
         pixel_scale_ = floats("_wanv.pixel_scale", P * scale_ * scale_);
-        scores_ = floats("_wanv.scores", P * P);
+        scores_ = floats("_wanv.scores", P * attention_rows(P));
         workspace_ = floats("_wanv.workspace", kWorkspaceBytes / 4);
         input_ = reinterpret_cast<half*>(floats("_wanv.input", (widest_input_ + 1) / 2));
         size_t largest = 0;

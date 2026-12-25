@@ -276,20 +276,24 @@ void launch_vae_avg_down_add(const float* in, float* out, int in_channels, int o
 }
 
 void launch_vae_attention_f32(const float* q, const float* k, const float* v, float* out, int tokens, int dim, float* scores,
-                              cudaStream_t stream) {
+                              cudaStream_t stream, int rows) {
     cublasHandle_t handle = cublas_handle_for_stream(stream);
     const float scale = 1.0f / sqrtf(float(dim)), one = 1.0f, zero = 0.0f;
+    if (rows <= 0 || rows > tokens) rows = tokens;
     // q, k, v y out son [dim, tokens] (planos por canal): en columnas, matrices tokens × dim.
-    // S' (tokens_k × tokens_q) = K · Qᵀ, cada columna las claves de una consulta.
-    if (!handle || cublasGemmEx(handle, CUBLAS_OP_N, CUBLAS_OP_T, tokens, tokens, dim, &scale, k, CUDA_R_32F, tokens, q, CUDA_R_32F,
-                                tokens, &zero, scores, CUDA_R_32F, tokens, CUBLAS_COMPUTE_32F_FAST_TF32, CUBLAS_GEMM_DEFAULT) !=
-                       CUBLAS_STATUS_SUCCESS)
-        throw std::runtime_error("VAE: atención, puntuaciones");
-    softmax_columns_kernel<<<tokens, 256, 0, stream>>>(scores, tokens);
-    // O (tokens × dim) = S'ᵀ · V.
-    if (cublasGemmEx(handle, CUBLAS_OP_T, CUBLAS_OP_N, tokens, dim, tokens, &one, scores, CUDA_R_32F, tokens, v, CUDA_R_32F, tokens,
-                     &zero, out, CUDA_R_32F, tokens, CUBLAS_COMPUTE_32F_FAST_TF32, CUBLAS_GEMM_DEFAULT) != CUBLAS_STATUS_SUCCESS)
-        throw std::runtime_error("VAE: atención, salida");
+    for (int at = 0; at < tokens; at += rows) {
+        const int n = std::min(rows, tokens - at);
+        // S' (tokens_k × n) = K · Qᵀ, cada columna las claves de una consulta.
+        if (!handle || cublasGemmEx(handle, CUBLAS_OP_N, CUBLAS_OP_T, tokens, n, dim, &scale, k, CUDA_R_32F, tokens, q + at, CUDA_R_32F,
+                                    tokens, &zero, scores, CUDA_R_32F, tokens, CUBLAS_COMPUTE_32F_FAST_TF32, CUBLAS_GEMM_DEFAULT) !=
+                           CUBLAS_STATUS_SUCCESS)
+            throw std::runtime_error("VAE: atención, puntuaciones");
+        softmax_columns_kernel<<<n, 256, 0, stream>>>(scores, tokens);
+        // O (n × dim) = S'ᵀ · V.
+        if (cublasGemmEx(handle, CUBLAS_OP_T, CUBLAS_OP_N, n, dim, tokens, &one, scores, CUDA_R_32F, tokens, v, CUDA_R_32F, tokens,
+                         &zero, out + at, CUDA_R_32F, tokens, CUBLAS_COMPUTE_32F_FAST_TF32, CUBLAS_GEMM_DEFAULT) != CUBLAS_STATUS_SUCCESS)
+            throw std::runtime_error("VAE: atención, salida");
+    }
 }
 
 const double* launch_vae_group_stats(const float* x, int channels, size_t hw, int groups, float eps, double* partial, int chunks,
