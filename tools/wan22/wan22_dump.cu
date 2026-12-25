@@ -29,6 +29,8 @@
 #include <cstdlib>
 #include <fstream>
 #include <memory>
+#include <sstream>
+#include <string>
 
 using namespace helios;
 namespace fs = std::filesystem;

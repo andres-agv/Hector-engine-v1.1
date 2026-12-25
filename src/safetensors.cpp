@@ -3,6 +3,7 @@
 #include "mini_json.hpp"
 
 #include <cmath>
+#include <filesystem>
 #include <fstream>
 #include <stdexcept>
 
@@ -30,7 +31,7 @@ uint64_t dtype_bytes(const std::string& dtype) {
 
 std::vector<SafetensorsEntry> read_safetensors(const std::string& path) {
     const auto bad = [&](const std::string& why) { return std::runtime_error(path + ": " + why); };
-    std::ifstream file(path, std::ios::binary | std::ios::ate);
+    std::ifstream file(std::filesystem::u8path(path), std::ios::binary | std::ios::ate);
     if (!file) throw bad("no se puede abrir");
     const uint64_t total = uint64_t(file.tellg());
     unsigned char raw[8];
