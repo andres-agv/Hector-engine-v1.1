@@ -4,6 +4,7 @@
 
 #include "htf_tokenizer.hpp"
 #include <algorithm>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -29,8 +30,12 @@ std::vector<int32_t> HTFTokenizer::encode(const std::string& text,
             text_ids = encode_bpe(text);
             break;
         case EncodingType::SENTENCEPIECE:
-        case EncodingType::UNIGRAM:
             text_ids = encode_sentencepiece(text);
+            break;
+        case EncodingType::UNIGRAM:
+            // Sin puntuaciones (un HTF anterior a ellas) no hay forma de elegir la partición.
+            if (unigram_scores_.empty()) throw std::runtime_error("el tokenizer Unigram no trae puntuaciones: reconvierte el modelo");
+            text_ids = encode_unigram(text);
             break;
         case EncodingType::WORDPIECE:
             text_ids = encode_wordpiece(text);

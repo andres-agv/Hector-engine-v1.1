@@ -36,10 +36,10 @@ constexpr uint64_t kMaxPixeles = 4ull * 1024 * 1024;
 // en un segundo y la primera imagen paga la carga.
 // --------------------------------------------------------------------------
 
-std::string familia_de_imagen(const std::string& hnf) {
+FamiliaVisual familia_visual(const std::string& hnf) {
     helios::HnfLoader loader;
     if (!loader.open(hnf)) return {};
-    return loader.config().get<std::string>("image_family", "");
+    return {loader.config().get<std::string>("image_family", ""), loader.config().get<std::string>("video_family", "")};
 }
 
 // Un pipeline de imagen u otro, con la misma petición.

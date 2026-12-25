@@ -172,6 +172,13 @@ set(ENGINE_SOURCES
     src/qimage21_vae.cpp
     src/qimage21_pipeline.cpp
     src/qimage2512_dit.cpp
+    src/wan22_dit.cpp
+    src/wan22_lora.cpp
+    src/safetensors.cpp
+    src/wan22_vae.cpp
+    src/wan22_pipeline.cpp
+    src/video_h264.cpp
+    src/wan22_text_encoder.cpp
     src/qimage2512_pipeline.cpp
     src/inkling2_model.cpp
     src/png_write.cpp
@@ -180,6 +187,7 @@ set(ENGINE_SOURCES
     src/htf_tokenizer_domains.cpp
     src/htf_tokenizer_bpe.cpp
     src/htf_tokenizer_encode.cpp
+    src/htf_tokenizer_unigram.cpp
     src/htf_pretokenizer.cpp
     src/chat_template.cpp
     src/tool_format.cpp
@@ -257,6 +265,8 @@ set(KERNEL_SOURCES
     kernels/flux2.cu
     kernels/dit_f32.cu
     kernels/flux2_vae.cu
+    kernels/wan22.cu
+    kernels/wan22_vae.cu
     kernels/inkling2.cu
     kernels/inkling2_vision.cu
     kernels/register_kernels.cpp
@@ -265,6 +275,7 @@ set(KERNEL_SOURCES
     kernels/register_attention_kernels.cpp
     kernels/register_qwen_kernels.cpp
     kernels/register_flux2_kernels.cpp
+    kernels/register_wan22_kernels.cpp
     kernels/register_inkling2_kernels.cpp
 )
 
@@ -473,6 +484,10 @@ add_executable(qimage21_generate tools/qimage/qimage21_generate.cu tools/stb_ima
 target_link_libraries(qimage21_generate PRIVATE helios-engine)
 add_executable(qimage2512_generate tools/qimage/qimage2512_generate.cu)
 target_link_libraries(qimage2512_generate PRIVATE helios-engine)
+add_executable(wan22_dump tools/wan22/wan22_dump.cu)
+target_link_libraries(wan22_dump PRIVATE helios-engine)
+add_executable(wan22_generate tools/wan22/wan22_generate.cu)
+target_link_libraries(wan22_generate PRIVATE helios-engine)
 
 # Cola MoE de una capa real contra el oraculo FP32. Necesita references/ y no es
 # un add_test porque esos datos no viven en el repositorio.
@@ -724,6 +739,21 @@ target_link_libraries(test_bulk_reader PRIVATE helios-engine)
 add_test(NAME BulkReaderTest COMMAND test_bulk_reader)
 set_tests_properties(BulkReaderTest PROPERTIES SKIP_RETURN_CODE 77)
 
+# H.264 con el codificador de la tarjeta (NVENC) y el MP4 (src/video_h264.cpp), sin modelo.
+add_executable(test_video_h264 tests/test_video_h264.cpp)
+target_link_libraries(test_video_h264 PRIVATE helios-engine)
+add_test(NAME VideoH264Test COMMAND test_video_h264)
+set_tests_properties(VideoH264Test PROPERTIES SKIP_RETURN_CODE 77)
+
+# Los kernels propios de Wan 2.2 contra la CPU, sin modelo.
+add_executable(test_wan22_kernels tests/test_wan22_kernels.cu)
+target_link_libraries(test_wan22_kernels PRIVATE helios-engine)
+target_include_directories(test_wan22_kernels PRIVATE kernels)
+add_test(NAME Wan22KernelsTest COMMAND test_wan22_kernels)
+add_executable(test_wan22_lora tests/test_wan22_lora.cpp)
+target_link_libraries(test_wan22_lora PRIVATE helios-engine)
+add_test(NAME Wan22LoraTest COMMAND test_wan22_lora)
+
 # Volcador de referencia del CK (E2): no toca CUDA, solo la politica.
 add_executable(ck_dump heredado/ck_dump.cpp heredado/ck_policy.cpp)
 target_include_directories(ck_dump PRIVATE src tools)
@@ -738,6 +768,7 @@ endif()
 add_executable(helios_runtime tools/helios_runtime.cpp
     tools/runtime/salida.cpp tools/runtime/registro.cpp tools/runtime/cola.cpp
     tools/runtime/sesiones.cpp tools/runtime/turno.cpp tools/runtime/imagen.cpp
+    tools/runtime/video.cpp
     ${HELIOS_ICON_RC})
 target_link_libraries(helios_runtime PRIVATE helios-engine)
 
@@ -830,8 +861,11 @@ set(HELIOS_TEST_QIMAGE21_HNF "" CACHE FILEPATH "HNF de Qwen-Image-2.1 (hex-image
 add_executable(test_qimage21_pipeline tests/test_qimage21_pipeline.cpp)
 target_link_libraries(test_qimage21_pipeline PRIVATE helios-engine)
 set(HELIOS_TEST_QIMAGE2512_HNF "" CACHE FILEPATH "HNF de Qwen-Image-2512 con Lightning para QImage2512PipelineTest")
+set(HELIOS_TEST_WAN22_HNF "" CACHE FILEPATH "HNF de Wan 2.2 T2V-A14B con las LoRA de 4 pasos para Wan22PipelineTest y Wan22TokenizerTest")
 add_executable(test_qimage2512_pipeline tests/test_qimage2512_pipeline.cpp)
 target_link_libraries(test_qimage2512_pipeline PRIVATE helios-engine)
+add_executable(test_wan22_pipeline tests/test_wan22_pipeline.cpp)
+target_link_libraries(test_wan22_pipeline PRIVATE helios-engine)
 set(HELIOS_TEST_INKLING2_HNF "" CACHE FILEPATH "HNF de Inkling 2 (vale el sintético) para Inkling2CacheTest, Inkling2RingTest y RuntimeInkling2Test")
 set(HELIOS_TEST_MINICPM5_HNF "" CACHE FILEPATH "HNF de MiniCPM5 MoE (vale el sintético) para RuntimeMiniCPM5Test, RuntimeExpertosDiscoTest y MiniCPM5TokenizerTest")
 add_executable(test_inkling2_cache tests/test_inkling2_cache.cpp)
@@ -841,6 +875,8 @@ add_executable(test_qwen4_qsa tests/test_qwen4_qsa.cpp)
 target_link_libraries(test_qwen4_qsa PRIVATE helios-engine)
 add_executable(test_inkling2_ring tests/test_inkling2_ring.cpp)
 target_link_libraries(test_inkling2_ring PRIVATE helios-engine)
+add_executable(test_wan22_tokenizer tests/test_wan22_tokenizer.cpp)
+target_link_libraries(test_wan22_tokenizer PRIVATE helios-engine)
 add_executable(test_minicpm5_tokenizer tests/test_minicpm5_tokenizer.cpp)
 target_link_libraries(test_minicpm5_tokenizer PRIVATE helios-engine)
 add_executable(test_flux2_pipeline tests/test_flux2_pipeline.cpp)
@@ -865,6 +901,8 @@ helios_model_test(HostRamModelTest test_host_ram "${HELIOS_TEST_GEMMA4_HNF}")
 helios_model_test(Flux2PipelineTest test_flux2_pipeline "${HELIOS_TEST_FLUX2_HNF}")
 helios_model_test(QImage21PipelineTest test_qimage21_pipeline "${HELIOS_TEST_QIMAGE21_HNF}")
 helios_model_test(QImage2512PipelineTest test_qimage2512_pipeline "${HELIOS_TEST_QIMAGE2512_HNF}")
+helios_model_test(Wan22PipelineTest test_wan22_pipeline "${HELIOS_TEST_WAN22_HNF}")
+helios_model_test(Wan22TokenizerTest test_wan22_tokenizer "${HELIOS_TEST_WAN22_HNF}")
 helios_model_test(Inkling2CacheTest test_inkling2_cache "${HELIOS_TEST_INKLING2_HNF}")
 helios_model_test(Inkling2RingTest test_inkling2_ring "${HELIOS_TEST_INKLING2_HNF}")
 helios_model_test(Qwen4QsaTest test_qwen4_qsa "${HELIOS_TEST_QWEN4_QSA_HNF}")
@@ -876,6 +914,11 @@ if(Python3_Interpreter_FOUND)
              "-DPRE=${CMAKE_CURRENT_SOURCE_DIR}/tests/test_runtime_image.py;$<TARGET_FILE:helios_runtime>"
              "-DMODEL=${HELIOS_TEST_QIMAGE21_HNF}" -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_with_model.cmake)
     set_tests_properties(RuntimeImageTest PROPERTIES SKIP_REGULAR_EXPRESSION "SALTADA:" TIMEOUT 900)
+    # helios_runtime en modo vídeo (MP4, progreso, cancelar a mitad de un paso, LoRA y rechazos).
+    add_test(NAME RuntimeVideoTest COMMAND ${CMAKE_COMMAND} -DEXE=${Python3_EXECUTABLE}
+             "-DPRE=${CMAKE_CURRENT_SOURCE_DIR}/tests/test_runtime_video.py;$<TARGET_FILE:helios_runtime>"
+             "-DMODEL=${HELIOS_TEST_WAN22_HNF}" -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_with_model.cmake)
+    set_tests_properties(RuntimeVideoTest PROPERTIES SKIP_REGULAR_EXPRESSION "SALTADA:" TIMEOUT 900)
     # Lo del protocolo que no depende del modelo (líneas rotas, adjuntos que no cuadran, sesiones
     # que no existen): con el primer HNF de texto que haya configurado.
     set(HELIOS_PROTOCOL_HNF "")

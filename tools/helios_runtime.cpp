@@ -14,7 +14,7 @@
 // cancelación no podría llegar nunca.
 //
 // Las piezas están en tools/runtime/: salida (eventos), cola (lector de stdin
-// y adjuntos), sesiones (anillos prestados), turno, imagen y registro.
+// y adjuntos), sesiones (anillos prestados), turno, imagen, vídeo y registro.
 
 #include <chrono>
 #include <cmath>
@@ -34,6 +34,7 @@
 #include "runtime/salida.hpp"
 #include "runtime/sesiones.hpp"
 #include "runtime/turno.hpp"
+#include "runtime/video.hpp"
 
 using helios::InferenceSession;
 using helios::Model;
@@ -68,10 +69,10 @@ int main(int argc, char** argv) {
         return 2;
     }
 
-    // Un HNF de imagen va por su propio camino: no hay modelo de chat que cargar.
-    if (const std::string familia = familia_de_imagen(hnf); !familia.empty()) {
+    // Un HNF de imagen o de vídeo va por su propio camino: no hay modelo de chat que cargar.
+    if (const FamiliaVisual familia = familia_visual(hnf); !familia.imagen.empty() || !familia.video.empty()) {
         std::cout.rdbuf(std::cerr.rdbuf());
-        return modo_imagen(hnf, familia);
+        return familia.video.empty() ? modo_imagen(hnf, familia.imagen) : modo_video(hnf, familia.video);
     }
 
     // El protocolo manda: por stdout SOLO JSONL. El loader y los kernels

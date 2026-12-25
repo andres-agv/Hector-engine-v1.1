@@ -8,6 +8,16 @@
 
 namespace helios {
 
+namespace {
+
+// Lo que ocupa una entrada del vocabulario, con su puntuación (score = 1) y el relleno a 4 bytes.
+size_t vocab_entry_bytes(const uint8_t* entry) {
+    const size_t bytes = 8 + *reinterpret_cast<const uint16_t*>(entry + 4) + (entry[7] == 1 ? sizeof(double) : 0);
+    return (bytes + 3) & ~size_t(3);
+}
+
+}  // namespace
+
 // ============================================================================
 // TEXT DOMAIN PARSING
 // ============================================================================
@@ -55,9 +65,7 @@ bool HTFTokenizer::parse_text_domain(const uint8_t* data, const HTFDomain& domai
     // Each vocab entry: [id:u32][len:u16][flags:u8][score:u8][token_bytes][padding]
     for (uint32_t i = 0; i < vocab_count && offset < end; i++) {
         if (offset + 8 > end) break;
-        uint16_t len = *reinterpret_cast<const uint16_t*>(data + offset + 4);
-        offset += 8 + len;
-        offset = (offset + 3) & ~3;  // Align to 4 bytes
+        offset += vocab_entry_bytes(data + offset);
     }
     
     // Read merges count
@@ -186,9 +194,7 @@ bool HTFTokenizer::parse_text_domain_v13(const uint8_t* data, const HTFDomain& d
     // Skip to after vocab
     for (uint32_t i = 0; i < vocab_count && offset < end; i++) {
         if (offset + 8 > end) break;
-        uint16_t len = *reinterpret_cast<const uint16_t*>(data + offset + 4);
-        offset += 8 + len;
-        offset = (offset + 3) & ~3;
+        offset += vocab_entry_bytes(data + offset);
     }
     
     // Read merges count
@@ -336,9 +342,7 @@ bool HTFTokenizer::parse_code_domain(const uint8_t* data, const HTFDomain& domai
     // 8. Skip to merges
     for (uint32_t i = 0; i < vocab_count && offset < end; i++) {
         if (offset + 8 > end) break;
-        uint16_t len = *reinterpret_cast<const uint16_t*>(data + offset + 4);
-        offset += 8 + len;
-        offset = (offset + 3) & ~3;
+        offset += vocab_entry_bytes(data + offset);
     }
     
     // 9. Merges

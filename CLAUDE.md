@@ -830,6 +830,51 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
   - **Pendiente:** varias referencias, escrito pero sin probar.
 
   Plan en `informes/PLAN_QWEN_IMAGE21_2026-12-06.md` (no se publica).
+- **Vídeo con Wan 2.2 T2V-A14B, en curso** (empezado el 2026-12-24, rama `wan22` en motor y conversor):
+  - Hecho: texto a vídeo en 4 pasos de principio a fin, hasta MP4 (`wan22_generate`). Apache 2.0. Piezas y
+    cifras en el README; HNF en el §27 de `docs/HNFV10.md` del conversor. Checkpoint en
+    `~/Documentos/modelos/Wan2.2-T2V-A14B`, volcados en `~/Documentos/ref_wan22/` del equipo Linux.
+  - El «MoE» es por pasos: dos DiT de 14B, cada uno con los suyos. Nada que ver con la caché de expertos: los
+    bloques van siempre desde la RAM con `HostWeightStreamer`, y tenerlos en VRAM no lo haría más rápido.
+  - Receta de los DiT (2026-12-25, idea del usuario: HQ52 en las capas delicadas): HQ8, HQ52 o HQ44 por matriz y tramo de
+    cinco bloques (`recetas/wan22-t2v-a14b.txt` del conversor), con importancia: 27,2 GB. El usuario prima que los vídeos salgan bien
+    sobre el tamaño. Los bloques 0-14 ponen el 92-97 % del error (`wan22_sensibilidad.py`). Con esos 15 en HQ52 y el resto en
+    HQ44, 24,3 GB y algo peor: es la opción para menos RAM. HQ31 en los últimos, descartado. Tabla en el §27.
+    Las cuentas del motor no pesan: con los mismos pesos, la referencia en FP32 se aparta casi lo mismo.
+  - El UMT5 va en **HQ8**. En HQ44 su salida se apartaba un 16-35 % y cambiaba la escena
+    (costa, mismo ruido que diffusers: latentes al 89 %; con HQ8, 63 %, y con el texto exacto, 64 %).
+  - El DiT en HQ44 se aparta de la trayectoria de la referencia: los latentes finales no sirven de listón;
+    sí la velocidad con la entrada forzada (`WAN_FORZAR=1`) y mirar los cuadros. «Drone shot» mete un
+    dron en el plano también en diffusers: es del modelo.
+  - El H.264 es NVENC cargado al vuelo del driver (`src/video_h264.*`): sin ffmpeg ni dependencias nuevas.
+  - Los 4,1 GB libres se midieron con todo el DiT en HQ44: con esta receta los dos bloques en VRAM ocupan unos 300 MB más.
+  - **Atención con las sumas en FP16** (2026-12-25, `launch_attention_cross_flash_fp16(..., fp16_sums)`, solo la
+    pide Wan; `HELIOS_WAN_ATENCION_FP32=1` vuelve a FP32): las puntuaciones y P·V se acumulan en FP16 dentro de cada bloque de 64
+    claves; entre bloques, en FP32 (con 32.000 claves desbordaría). De paso, las lecturas de K y V del kernel son
+    asíncronas desde Ampere, para todos los modelos que lo usan (head_dim 128), con los mismos bits que antes en FP32 (397 casos
+    comparados entre la 4070 Ti y la 2080 Ti). La atención de 32.760 puestos pasa de 333 a 229 ms en la 4070 Ti y de 723 a 635 en
+    la 2080 Ti; los pasos a 480p, de 84 a 69 s. La velocidad forzada da el mismo error que en FP32 en las cinco
+    referencias, y el PSNR también. La unidad tensorial va al 63 %: queda margen, pero pide rediseñar el kernel.
+    Al tocarlo: que el compilador no fusione las multiplicaciones del softmax (`__fmul_rn`), o cambian los bits.
+  - **LoRA al generar** (2026-12-25, `src/wan22_lora.*`): los factores van en FP16 en RAM anclada con el prefijo de su bloque, así
+    que los sube `HostWeightStreamer`; la op `wan_lora` suma `factor · up·(down·x)` tras cada matriz. Se niega entera si trae algo que
+    no se sabe aplicar (imagen a vídeo, `diff`, tablas de tiempo). Se cuentan en la RAM y en la VRAM antes de empezar y se quedan
+    cargadas mientras se pidan las mismas; cambiar la fuerza no las relee. Comprobado con
+    `YarnwovenStyle-Redmond` (CC0, `lora-lana/` del checkpoint) contra diffusers en FP32 (`wan22_ref.py --lora`,
+    `WAN_LORA=high,low` en `wan22_dump`, volcados en `ref_wan22/lana`): 7,2/6,5/5,6/3,4 % por paso, y 54/50/33/37 % sin aplicarla.
+    `Wan22LoraTest` (sin modelo) cubre los nombres de kohya y diffusers, `alpha` y los rechazos; `Wan22PipelineTest`, que al
+    quitarla el vídeo vuelve byte a byte. Sin probar: ficheros reales de kohya y de diffusers, y dos LoRA reales a la vez.
+  - **En `helios_runtime`** (2026-12-25, `tools/runtime/video.cpp`): `ready.model.kind: "video"`, petición `video` con sus `loras`, MP4
+    pegado a `video_result`, progreso y cancelación por bloque (`Wan22Request::on_block`: un paso dura hasta un minuto).
+    Contrato en `tools/RUNTIME_PROTOCOL.md`; `RuntimeVideoTest` (Python, 320×192) lo prueba de punta a punta. La parte de Hex la lleva otra instancia.
+  - Publicado (2026-12-25) en `hex-community/wan2.2-t2v-a14b`: `wan2.2-t2v-a14b-4steps.v10.hnf`, 27,2 GB. Pide un motor con Wan (rama
+    `wan22`; aún sin release).
+  - **720p en 8 GB** (2026-12-25, RTX 5070 Laptop, Windows 11): la tabla de puntuaciones de la atención del VAE (P² en FP32, 791 MiB) va
+    por tandas de consultas de hasta 160 MiB (`HELIOS_WAN_VAE_TROZO_MB`); sin ellas faltaban 121 MiB. A 832×480 cabe entera y no
+    cambia nada. Partirla cambia el redondeo de TF32: con tandas de 40 MiB, el 99,76 % de los valores RGB iguales y el resto ±1, menos de
+    lo que TF32 se aparta de FP32. 1280×720×81 en 585 s (pasos 500, VAE y H.264 55), pico de 6,7 GB; 832×480×81, 178 s.
+  - En Windows, codificador y DiT se leen del disco en cada vídeo: unos 10 s con la carga directa (antes 21, y 84 cuando se atascaba).
+  - Falta además: imagen a vídeo (otro checkpoint).
 - **El servidor no lleva herramientas**: se quitaron las de búsqueda web
   (2026-12-04), que iban escritas a mano solo para Gemma 4. Declarar y ejecutar
   herramientas es cosa del cliente (Hexos). No volver a meterlas en

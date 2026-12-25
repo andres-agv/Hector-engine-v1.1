@@ -207,6 +207,22 @@ void OpTypeRegistry::register_builtins() {
     info = OpTypeInfo{}; info.name = "flux2_head_prep_f32"; info.category = "flux2";
     info.min_inputs = 2; info.max_inputs = 5;
     register_op(info);
+    // Wan 2.2: el transformer de difusión y el codificador UMT5 (kernels/wan22.cu).
+    for (const auto& [name, low, high] : std::initializer_list<std::tuple<const char*, int, int>>{
+            {"wan_rmsnorm_f32", 2, 2},       // residuo FP32, peso
+            {"wan_qk_norm", 2, 4},           // la salida es q o k; sesgo, peso y, opcionales, cos y sin
+            {"wan_ln_affine", 3, 3},         // residuo FP32, peso, sesgo
+            {"wan_gelu_bias", 1, 1},         // en el sitio; sesgo
+            {"wan_lora", 3, 3},              // x, down, up; la salida se suma a lo que haya
+            {"wan_add", 1, 2},               // la salida es el residuo; y, sesgo opcional
+            {"wan_geglu_scale", 2, 2},       // gate y up FP32; salida FP16 escalada por fila
+            {"wan_text_attention", 5, 5},    // q, k, v, cubos, sesgo relativo
+            {"wan_cross_attention", 3, 3},
+            {"wan_euler", 1, 1}}) {          // la salida son los latentes FP32; velocidad
+        info = OpTypeInfo{}; info.name = name; info.category = "wan22";
+        info.min_inputs = uint8_t(low); info.max_inputs = uint8_t(high);
+        register_op(info);
+    }
     // MoE de Qwen: entrada del enrutador sin escalar, y la suma del experto compartido.
     info = OpTypeInfo{}; info.name = "moe_widen"; info.category = "moe";
     info.min_inputs = 1; info.max_inputs = 1;

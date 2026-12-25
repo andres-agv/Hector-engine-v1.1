@@ -334,13 +334,16 @@ bool HTFTokenizer::parse_vocab(const uint8_t* data, size_t offset, uint32_t coun
     vocab_inv_.clear();
     vocab_.reserve(count);
     vocab_inv_.reserve(count);
+    unigram_scores_.clear();
+    unigram_min_score_ = 0.0;
+    unigram_max_bytes_ = 0;
     
     for (uint32_t i = 0; i < count; i++) {
-        // Format: [id:u32][len:u16][flags:u8][score:u8][token_bytes]
+        // Format: [id:u32][len:u16][flags:u8][score:u8][token_bytes][puntuación f64, si score = 1]
         uint32_t id = *reinterpret_cast<const uint32_t*>(data + offset);
         uint16_t len = *reinterpret_cast<const uint16_t*>(data + offset + 4);
         // uint8_t flags = *(data + offset + 6);
-        // uint8_t score = *(data + offset + 7);
+        const uint8_t score = *(data + offset + 7);
         
         std::string token(reinterpret_cast<const char*>(data + offset + 8), len);
         
@@ -348,6 +351,15 @@ bool HTFTokenizer::parse_vocab(const uint8_t* data, size_t offset, uint32_t coun
         vocab_inv_[id] = token;
         
         offset += 8 + len;
+        if (score == 1) {
+            double value = 0.0;
+            std::memcpy(&value, data + offset, sizeof(value));
+            offset += sizeof(value);
+            if (id >= unigram_scores_.size()) unigram_scores_.resize(size_t(id) + 1, 0.0);
+            unigram_scores_[id] = value;
+            unigram_min_score_ = std::min(unigram_min_score_, value);
+            unigram_max_bytes_ = std::max(unigram_max_bytes_, size_t(len));
+        }
         offset = (offset + 3) & ~3;  // Align to 4 bytes
     }
     

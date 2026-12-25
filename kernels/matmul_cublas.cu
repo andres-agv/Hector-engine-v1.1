@@ -361,14 +361,14 @@ void launch_dequant_hq52(const uint8_t* weights, half* output, int K, int N, cud
 }
 
 void launch_matmul_fp16_cublas_scaled(const half* A, const half* B, half* C, int M, int K, int N, float alpha,
-                                      cudaStream_t stream);
+                                      cudaStream_t stream, bool accumulate);
 
 void launch_matmul_fp16_cublas(
     const half* A, const half* B, half* C,
     int M, int K, int N,
     cudaStream_t stream
 ) {
-    launch_matmul_fp16_cublas_scaled(A, B, C, M, K, N, 1.0f, stream);
+    launch_matmul_fp16_cublas_scaled(A, B, C, M, K, N, 1.0f, stream, false);
 }
 
 // Como launch_matmul_fp16_cublas, con la salida multiplicada por `alpha` en FP32 antes de pasar a FP16
@@ -376,7 +376,7 @@ void launch_matmul_fp16_cublas(
 void launch_matmul_fp16_cublas_scaled(
     const half* A, const half* B, half* C,
     int M, int K, int N, float alpha,
-    cudaStream_t stream
+    cudaStream_t stream, bool accumulate
 ) {
     ensure_cublas();
     cublasSetStream(g_cublas.current().handle, stream);  // ALWAYS set
@@ -396,7 +396,7 @@ void launch_matmul_fp16_cublas_scaled(
     // El coste del fp32 esta en el PREFILL cuantizado (dequant + GEMM), que va
     // por launch_matmul_hq41/hq51_cublas y usa Hgemm a proposito: ver el
     // comentario de ahi y el commit ece66b2.
-    float beta = 0.0f;
+    float beta = accumulate ? 1.0f : 0.0f;
 
     // Sin esto cuBLAS puede partir K (split-K) y juntar los trozos en el tipo de la salida, FP16, antes
     // de aplicar alpha. Con los expertos NVFP4 descomprimidos sin su factor (pesos hasta 6·448 y alpha
