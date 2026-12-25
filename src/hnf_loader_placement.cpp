@@ -9,6 +9,7 @@
 #include <cstring>
 #include <iostream>
 #include <limits>
+#include <memory>
 #include <vector>
 
 namespace helios {
@@ -16,6 +17,19 @@ namespace helios {
 // ============================================================================
 // TENSOR LOADING — USES block_id_from_name() CONSISTENTLY
 // ============================================================================
+
+bool HnfLoader::read_bytes(std::ifstream& f, uint64_t offset, void* destination, size_t bytes) {
+    if (bulk_.is_open()) {
+        if (bulk_.read(offset, destination, bytes)) return true;
+        std::cerr << "HnfLoader: la lectura directa falla; sigo con la de siempre" << std::endl;
+        bulk_.close();
+    }
+    f.clear();
+    if (!f.is_open()) f.open(file_path_, std::ios::binary);
+    f.seekg(static_cast<std::streamoff>(offset), std::ios::beg);
+    f.read(static_cast<char*>(destination), static_cast<std::streamsize>(bytes));
+    return f.good();
+}
 
 bool HnfLoader::load_tensors(std::ifstream& f, Engine& engine) {
     for (const auto& entry : tensors_) {
@@ -217,30 +231,18 @@ bool HnfLoader::load_tensor(std::ifstream& f, const TensorEntry& entry,
         }
     }
 
-    std::vector<uint8_t> host_data;
-    if (!file_mapped) {
-        const uint64_t abs_offset = entry.offset;
-        f.clear();
-        f.seekg(static_cast<std::streamoff>(abs_offset), std::ios::beg);
-        if (!f.good()) {
-            std::cerr << "HnfLoader: Seek failed: " << entry.name
-                      << " (offset=" << abs_offset << ")" << std::endl;
-            return false;
-        }
-        host_data.resize(entry.size);
-        f.read(reinterpret_cast<char*>(host_data.data()), entry.size);
-        if (!f) {
-            std::cerr << "HnfLoader: Read failed: " << entry.name << std::endl;
-            return false;
-        }
-    }
-
+    const auto read_to = [&](void* destination) {
+        if (read_bytes(f, entry.offset, destination, entry.size)) return true;
+        std::cerr << "HnfLoader: Read failed: " << entry.name << " (offset=" << entry.offset << ")" << std::endl;
+        return false;
+    };
     if (to_host && !file_mapped) {
         void* h_ptr = nullptr;
         err = cudaHostAlloc(&h_ptr, entry.size, cudaHostAllocMapped);
-        if (err == cudaSuccess) {
-            memcpy(h_ptr, host_data.data(), entry.size);
-            err = cudaHostGetDevicePointer(&d_ptr, h_ptr, 0);
+        if (err == cudaSuccess) err = cudaHostGetDevicePointer(&d_ptr, h_ptr, 0);
+        if (err == cudaSuccess && !read_to(h_ptr)) {
+            cudaFreeHost(h_ptr);
+            return false;
         }
         if (err != cudaSuccess) {
             if (h_ptr) cudaFreeHost(h_ptr);
@@ -254,6 +256,11 @@ bool HnfLoader::load_tensor(std::ifstream& f, const TensorEntry& entry,
             std::cout << "  [RAM] " << entry.name << " ("
                       << entry.size / (1024 * 1024) << " MB fuera de VRAM)" << std::endl;
         }
+    }
+    std::unique_ptr<uint8_t[]> host_data;   // de paso, camino de la VRAM; sin rellenar de ceros
+    if (!to_host) {
+        host_data.reset(new uint8_t[entry.size]);
+        if (!read_to(host_data.get())) return false;
     }
     // HELIOS_EXPERTOS_GESTIONADOS: los expertos de un MoE en memoria gestionada de CUDA. El
     // driver sube a la tarjeta las páginas de los expertos que se usan y, cuando falta
@@ -273,7 +280,7 @@ bool HnfLoader::load_tensor(std::ifstream& f, const TensorEntry& entry,
         }
         // Nacen en RAM y suben a la tarjeta que las toque. No se les fija ubicación
         // preferida: cudaMemAdvise cambió de firma entre CUDA 12 y 13.
-        std::memcpy(d_ptr, host_data.data(), entry.size);
+        std::memcpy(d_ptr, host_data.get(), entry.size);
         allocation_ptr = d_ptr;
     } else if (!to_host) {
         err = cudaMalloc(&d_ptr, entry.size);
@@ -288,7 +295,7 @@ bool HnfLoader::load_tensor(std::ifstream& f, const TensorEntry& entry,
             return false;
         }
         allocation_ptr = d_ptr;
-        err = cudaMemcpy(d_ptr, host_data.data(), entry.size, cudaMemcpyHostToDevice);
+        err = cudaMemcpy(d_ptr, host_data.get(), entry.size, cudaMemcpyHostToDevice);
         if (err != cudaSuccess) {
             cudaFree(d_ptr);
             std::cerr << "HnfLoader: cudaMemcpy failed" << std::endl;

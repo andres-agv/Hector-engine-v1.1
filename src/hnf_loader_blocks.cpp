@@ -21,7 +21,16 @@ bool HnfLoader::load_block(BlockID id, Engine& engine) {
         std::ifstream* file = nullptr;
         ~Reopened() { if (file) file->close(); }
     } reopened;
-    if (!file_.is_open()) {
+    struct Direct {
+        BulkReader& reader;
+        ~Direct() { reader.close(); }
+    } direct{bulk_};
+    // Leyendo directo, el fichero no puede quedarse abierto con caché: ni ahora ni después, que del
+    // mismo fichero leen también los expertos.
+    if (bulk_.open(file_path_)) {
+        release_file();
+        reopened.file = &file_;   // por si read_bytes tiene que volver a él
+    } else if (!file_.is_open()) {
         file_.clear();
         file_.open(file_path_, std::ios::binary);
         if (!file_.is_open()) return false;

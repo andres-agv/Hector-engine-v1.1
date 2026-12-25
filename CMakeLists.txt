@@ -192,6 +192,7 @@ set(ENGINE_SOURCES
     src/expert_cache_prefill.cpp
     src/expert_cache_disk.cpp
     src/direct_file.cpp
+    src/bulk_reader.cpp
     src/file_rows.cpp
     src/expert_memory.cpp
     src/moe_cpu.cpp
@@ -716,6 +717,12 @@ add_test(NAME mini_json COMMAND test_mini_json)
 add_executable(test_png_write tests/test_png_write.cpp tools/stb_image_impl.cpp)
 target_link_libraries(test_png_write PRIVATE helios-engine)
 add_test(NAME PngWriteTest COMMAND test_png_write)
+
+# La lectura directa de los pesos en Windows: los mismos bytes que con caché.
+add_executable(test_bulk_reader tests/test_bulk_reader.cpp)
+target_link_libraries(test_bulk_reader PRIVATE helios-engine)
+add_test(NAME BulkReaderTest COMMAND test_bulk_reader)
+set_tests_properties(BulkReaderTest PROPERTIES SKIP_RETURN_CODE 77)
 
 # Volcador de referencia del CK (E2): no toca CUDA, solo la politica.
 add_executable(ck_dump heredado/ck_dump.cpp heredado/ck_policy.cpp)

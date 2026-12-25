@@ -178,12 +178,8 @@ bool HnfLoader::load_vision_contiguous(BlockID id, Engine& engine) {
         }
 
         std::vector<uint8_t> host(static_cast<size_t>(entry.size));
-        file_.clear();
-        file_.seekg(static_cast<std::streamoff>(entry.offset));
-        file_.read(reinterpret_cast<char*>(host.data()),
-                   static_cast<std::streamsize>(host.size()));
         void* destination = static_cast<uint8_t*>(allocation) + relative;
-        if (!file_.good() ||
+        if (!read_bytes(file_, entry.offset, host.data(), host.size()) ||
             cudaMemcpy(destination, host.data(), host.size(),
                        cudaMemcpyHostToDevice) != cudaSuccess) {
             last_error_ = "failed to copy contiguous Gemma 4 vision tensor: " +

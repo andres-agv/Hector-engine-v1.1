@@ -627,6 +627,13 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
     mira en `/proc` que no quede otra cosa abierta. La precarga va por tandas de ocho expertos en trozos de 1 MiB y los hilos
     que leen no se atan a un núcleo. En Linux la tabla sigue mapeada: la directa va menos de un 1 % peor (4070 Ti con 6 GiB, 55,3
     frente a 55,8 tok/s); la prueba la fuerza. La precarga pasa de 1,4 a 1,9 GB/s.
+  - **En Windows los pesos se cargan sin la caché del sistema** (`src/bulk_reader.*`, 2026-12-25; `HELIOS_CARGA_DIRECTA=0` lo apaga):
+    ocho trozos de 1 MiB a la vez, para todos los modelos y para los expertos que lee `ExpertCache`. Con caché el SSD daba 1 GB/s y a
+    veces 0,1; sin ella, hasta 6. `load_block` suelta el fichero en todos los modos y lo abre directo solo mientras lee. Si el disco
+    no lo admite, o una lectura falla, sigue la de siempre. En Linux no cambia nada. Carga en la RTX 5070 Laptop, antes y después, con
+    la misma respuesta: Qwen 3.5 9B 5,3 y 2,9 s; MiniCPM5 8,6 y 4,2; Qwen4 hq3-hq8 con reserva 28,2 y 12,2, disco 11,1 y 4,4,
+    mapeo 9,6 y 5,5 (estas dos, una tirada). La primera imagen: FLUX.2 5,0 y 3,2 s;
+    Qwen-Image-2512 14,0 y 9,4. Una de diez tiradas directas de Wan 2.2 leyó a ~0,7 GB/s, sin causa conocida.
   - En la RTX 5070 Laptop (Windows, 44 huecos, ventana 4096, Qwen4 hq3, seis preguntas y dos rondas, tok/s; RAM bloqueada por
     otro proceso, aunque en la fila de 6 GB casi todas las tiradas empezaron con unos 8): con 6 GB libres, mapeo 17,2 y 17,7 y disco 27,2 y
     30,0; con 10 GB, 17,4 y 18,5 y 28,9 y 31,2. El motor lee los expertos a 2,6-2,9 GB/s; con la tabla mapeada, a 0,9 y 18-20

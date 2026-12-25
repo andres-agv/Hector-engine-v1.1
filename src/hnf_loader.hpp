@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include "bulk_reader.hpp"
 #include "engine.hpp"
 #include "host_ram.hpp"
 #include "htf_tokenizer.hpp"
@@ -310,6 +311,7 @@ private:
     // File handle (kept open for block loading)
     std::string file_path_;
     mutable std::ifstream file_;
+    BulkReader bulk_;   // en Windows, los pesos; abierto solo durante load_block, con file_ cerrado
     
     // Metadata
     BlockEntry blocks_[HNF_BLOCK_COUNT];
@@ -364,6 +366,9 @@ private:
     DTypeID dtype_from_string(const std::string& s) const;
     BlockID block_id_from_name(const std::string& name) const;
     
+    // Un tramo del fichero a la RAM: directo si se puede y, si no, por `f`.
+    bool read_bytes(std::ifstream& f, uint64_t offset, void* destination, size_t bytes);
+
     // Load tensors to GPU
     bool load_tensors(std::ifstream& f, Engine& engine);
     // Fusiones opcionales de q/k/v y gate/up. HELIOS_FUSE_QKV conserva la

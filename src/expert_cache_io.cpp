@@ -32,6 +32,7 @@
 namespace helios {
 
 void ExpertCache::close_file() {
+    bulk_.close();
 #ifndef _WIN32
     if (fd_ >= 0) { ::close(fd_); fd_ = -1; }
 #endif
@@ -124,7 +125,8 @@ bool ExpertCache::read_from_file(const std::string& name, size_t offset, void* d
     }
     if (!entry || offset + bytes > entry->size) return false;
 #ifdef _WIN32
-    // Sin pread ni consejos a la caché de disco: lectura corriente del fichero.
+    if (bulk_.open(loader_->file_path()) && bulk_.read(entry->offset + offset, destination, bytes)) return true;
+    // Lectura corriente del fichero.
     std::ifstream file(loader_->file_path(), std::ios::binary);
     if (!file) return false;
     file.seekg(static_cast<std::streamoff>(entry->offset + offset), std::ios::beg);

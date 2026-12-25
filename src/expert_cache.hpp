@@ -285,6 +285,7 @@ private:
     Engine& engine_;
     const HnfLoader* loader_ = nullptr;
     int fd_ = -1;                    // el fichero del modelo, solo mientras se llena la reserva
+    BulkReader bulk_;                // lo mismo en Windows
     std::string arch_prefix_;
     uint32_t E_ = 0, K_ = 0, slots_ = 0, visits_ = 1;
     uint32_t used_ = 0;              // huecos ocupados: slots_, o slots_ - 1 con reserva
