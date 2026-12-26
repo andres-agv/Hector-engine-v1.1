@@ -241,21 +241,26 @@ void Wan22Vae::run_frame(const float* latents, uint32_t frame, uint32_t height, 
 }
 
 // Pasada en seco de un cuadro que no es el primero: el tamaño del arena y las memorias.
-void Wan22Vae::plan(uint32_t height, uint32_t width) {
+void Wan22Vae::plan(uint32_t height, uint32_t width, bool encode) {
     free_.clear();
     memories_.clear();
     top_ = peak_ = widest_input_ = 0;
     dry_ = true;
-    run_frame(nullptr, 1, height, width);
+    if (encode) run_photo_frame(nullptr, false, height, width);
+    else run_frame(nullptr, 1, height, width);
     dry_ = false;
     memory_bytes_ = 0;
     for (const auto& m : memories_) memory_bytes_ += m.second;
 }
 
-uint64_t Wan22Vae::decode_bytes(uint32_t height, uint32_t width) {
-    plan(height, width);
+uint64_t Wan22Vae::planned_bytes(uint32_t height, uint32_t width) const {
     const uint64_t P = uint64_t(height) * width;
     return 4 * (uint64_t(peak_) + P * scale_ * scale_ + P * attention_rows(P)) + 2 * uint64_t(widest_input_) + memory_bytes_ + kWorkspaceBytes;
+}
+
+uint64_t Wan22Vae::decode_bytes(uint32_t height, uint32_t width) {
+    plan(height, width, false);
+    return planned_bytes(height, width);
 }
 
 void Wan22Vae::release(Engine& engine) {
@@ -267,14 +272,12 @@ void Wan22Vae::release(Engine& engine) {
     height_ = width_ = 0;
 }
 
-void Wan22Vae::decode(Engine& engine, const std::vector<float>& latents, uint32_t frames, uint32_t height, uint32_t width,
-                      const OnFrame& on_frame) {
+void Wan22Vae::reserve(Engine& engine, uint32_t height, uint32_t width, bool encode) {
     if (&engine != engine_) throw std::runtime_error("VAE de Wan 2.2: otro motor");
     const size_t P = size_t(height) * width;
-    if (!frames || !P || latents.size() != size_t(z_) * frames * P) throw std::runtime_error("latentes del VAE de otro tamaño");
     auto& tensors = engine.tensors();
-    plan(height, width);
-    if (height_ != height || width_ != width) {
+    plan(height, width, encode);
+    if (height_ != height || width_ != width || encoding_ != encode) {
         release(engine);
         const auto floats = [&](const char* name, size_t count) {
             tensors.allocate_and_register(name, {uint32_t(count)}, dtype::FP32());
@@ -292,8 +295,16 @@ void Wan22Vae::decode(Engine& engine, const std::vector<float>& latents, uint32_
         for (const auto& m : memories_) floats(m.first.c_str(), (m.second + 3) / 4);
         height_ = height;
         width_ = width;
+        encoding_ = encode;
     }
     for (const auto& m : memories_) need(cudaMemsetAsync(tensors.get(m.first)->ptr, 0, m.second, stream_), "vaciar la memoria");
+}
+
+void Wan22Vae::decode(Engine& engine, const std::vector<float>& latents, uint32_t frames, uint32_t height, uint32_t width,
+                      const OnFrame& on_frame) {
+    const size_t P = size_t(height) * width;
+    if (!frames || !P || latents.size() != size_t(z_) * frames * P) throw std::runtime_error("latentes del VAE de otro tamaño");
+    reserve(engine, height, width, false);
     on_frame_ = &on_frame;
     next_ = 0;
     std::vector<float> one(size_t(z_) * P);

@@ -8,6 +8,7 @@
 #include <mutex>
 #include <stdexcept>
 #include <thread>
+#include <tuple>
 #include <vector>
 
 #include "cola.hpp"
@@ -37,6 +38,7 @@ constexpr size_t kMaxLoras = 8;
 
 struct Limites {
     uint32_t ancho = 0, alto = 0, cuadros = 0, fps = 0, multiplo = 16, salto = 4, pasos = 0;
+    bool foto = false;   // I2V: cada vídeo parte de una
 };
 
 struct PeticionMala {
@@ -78,16 +80,34 @@ std::vector<Wan22LoraSpec> loras_de(const mj::Value& doc) {
     return out;
 }
 
-Wan22Request leer_peticion(const mj::Value& doc, const Limites& lim) {
+// La foto de la petición; su id queda en `usada`, para soltarla si el vídeo sale.
+Wan22Photo foto_de(const mj::Value& doc, const Limites& lim, std::string& usada) {
+    const auto* fotos = doc.get("attachment_ids");
+    const size_t hay = fotos && fotos->is_array() ? fotos->array->size() : 0;
+    if (!lim.foto) {
+        if (hay) throw PeticionMala{"references_unsupported", "este modelo solo genera desde texto: no admite fotos"};
+        return {};
+    }
+    if (hay != 1) throw PeticionMala{"photo_required", "este modelo parte de una foto: `attachment_ids` lleva una, y han llegado " + std::to_string(hay)};
+    std::lock_guard<std::mutex> l(g_cola_mtx);
+    usada = (*fotos->array)[0].str();
+    const auto it = g_adjuntos.find(usada);
+    if (it == g_adjuntos.end() || it->second.audio)
+        throw PeticionMala{"unknown_attachment", "adjunto inexistente, ya consumido o que no es una imagen"};
+    return {it->second.width, it->second.height, rgb_sobre_blanco(it->second)};
+}
+
+Wan22Request leer_peticion(const mj::Value& doc, const Limites& lim, std::string& foto_usada) {
     Wan22Request r;
     r.prompt = doc.get("prompt") ? doc.get("prompt")->str() : "";
     if (r.prompt.find_first_not_of(" \t\r\n") == std::string::npos) throw PeticionMala{"invalid_request", "falta `prompt`"};
-    if (const auto* fotos = doc.get("attachment_ids"); fotos && fotos->is_array() && !fotos->array->empty())
-        throw PeticionMala{"references_unsupported", "este modelo solo genera desde texto: no admite fotos"};
+    r.photo = foto_de(doc, lim, foto_usada);
     const char* talla = "invalid_size";
     r.width = uint32_t(entero(doc, "width", 0, 1 << 16, talla));
     r.height = uint32_t(entero(doc, "height", 0, 1 << 16, talla));
     r.frames = uint32_t(entero(doc, "frames", 0, 1 << 16, talla));
+    // Con foto, lo que falte sale de su proporción.
+    if (lim.foto) std::tie(r.width, r.height) = wan22_size_for(r.photo, uint64_t(lim.ancho) * lim.alto, lim.multiplo, r.width, r.height);
     if (!r.width) r.width = lim.ancho;
     if (!r.height) r.height = lim.alto;
     if (!r.frames) r.frames = lim.cuadros;
@@ -122,13 +142,14 @@ void anunciar(const std::string& familia, const Limites& lim) {
          ",\"size_multiple\":" + std::to_string(lim.multiplo) + ",\"min_size\":" + std::to_string(kMinLado) +
          ",\"max_pixels\":" + std::to_string(kMaxPixeles) + ",\"frames_multiple\":" + std::to_string(lim.salto) +
          ",\"max_frames\":" + std::to_string(lim.cuadros) + ",\"default_steps\":" + std::to_string(lim.pasos) +
-         ",\"steps_fixed\":true,\"references\":false,\"loras\":true,\"max_loras\":" + std::to_string(kMaxLoras) + "}}}");
+         ",\"steps_fixed\":true,\"references\":" + (lim.foto ? "true" : "false") + ",\"photo_required\":" + (lim.foto ? "true" : "false") + ",\"loras\":true,\"max_loras\":" + std::to_string(kMaxLoras) + "}}}");
 }
 
 void atender_video(Engine& engine, Wan22Pipeline& pipeline, const Peticion& q, const Limites& lim) {
     Wan22Request r;
+    std::string foto_usada;
     try {
-        r = leer_peticion(q.doc, lim);
+        r = leer_peticion(q.doc, lim, foto_usada);
     } catch (const PeticionMala& mala) {
         error_video(q.id, mala.codigo, mala.mensaje);
         return;
@@ -162,12 +183,12 @@ void atender_video(Engine& engine, Wan22Pipeline& pipeline, const Peticion& q, c
                    std::to_string(v.width) + ",\"height\":" + std::to_string(v.height) + ",\"frames\":" + std::to_string(v.frames) +
                    ",\"fps\":" + std::to_string(v.fps) + ",\"bytes\":" + std::to_string(v.mp4.size()) + ",\"seed\":" +
                    std::to_string(r.seed) + ",\"steps\":" + std::to_string(v.steps) + ",\"loras\":" + std::to_string(r.loras.size()) +
-                   ",\"timings\":{\"encode_ms\":" + numero(v.encode_ms) + ",\"load_ms\":" + numero(v.load_ms) + ",\"denoise_ms\":" +
+                   ",\"timings\":{\"photo_ms\":" + numero(v.photo_ms) + ",\"encode_ms\":" + numero(v.encode_ms) + ",\"load_ms\":" + numero(v.load_ms) + ",\"denoise_ms\":" +
                    numero(v.steps_ms) + ",\"decode_ms\":" + numero(v.decode_ms) + ",\"total_ms\":" + numero(total) +
                    "},\"spilled_mib\":" + std::to_string(v.spilled_bytes >> 20) + "}";
-        std::fprintf(stderr, "[vídeo] id=%.16s %ux%u cuadros=%u semilla=%llu lora=%zu total=%.0f ms (prompt %.0f, carga %.0f, DiT %.0f, "
+        std::fprintf(stderr, "[vídeo] id=%.16s %ux%u cuadros=%u semilla=%llu lora=%zu total=%.0f ms (foto %.0f, prompt %.0f, carga %.0f, DiT %.0f, "
                      "VAE %.0f) desbordado=%llu MiB\n", q.id.c_str(), v.width, v.height, v.frames, (unsigned long long)r.seed,
-                     r.loras.size(), total, v.encode_ms, v.load_ms, v.steps_ms, v.decode_ms, (unsigned long long)(v.spilled_bytes >> 20));
+                     r.loras.size(), total, v.photo_ms, v.encode_ms, v.load_ms, v.steps_ms, v.decode_ms, (unsigned long long)(v.spilled_bytes >> 20));
     } catch (const ImageCancelled&) {
         cancelado = true;
     } catch (const Wan22LoraError& e) {
@@ -183,6 +204,8 @@ void atender_video(Engine& engine, Wan22Pipeline& pipeline, const Peticion& q, c
         std::lock_guard<std::mutex> l(g_cola_mtx);
         pendientes.swap(g_cancel_pend);
         g_turno_activo.clear();
+        // La foto se consume solo si el vídeo salió: si no, se puede reintentar.
+        if (!cancelado && error_code.empty() && !foto_usada.empty()) g_adjuntos.erase(foto_usada);
     }
     for (const auto& c : pendientes) emit_result(c.id, cancelado && c.objetivo == q.id, 0, 0, 0);
     if (cancelado) error_video(q.id, "cancelled", "vídeo cancelado");
@@ -210,6 +233,7 @@ int modo_video(const std::string& hnf, const std::string& familia) {
         lim.cuadros = de("video_default_frames", 81);
         lim.fps = de("video_fps", 16);
         lim.multiplo = de("video_size_multiple", 16);
+        lim.foto = pipeline.from_photo();
         lim.salto = pipeline.frames_multiple();
         lim.pasos = uint32_t(Wan22Dit::sigmas(pipeline.config()).size() - 1);
         if (!lim.multiplo || !lim.salto || !lim.pasos) throw std::runtime_error("el HNF de vídeo no declara bien su tamaño o sus pasos");

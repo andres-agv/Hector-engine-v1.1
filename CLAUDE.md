@@ -830,10 +830,38 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
   - **Pendiente:** varias referencias, escrito pero sin probar.
 
   Plan en `informes/PLAN_QWEN_IMAGE21_2026-12-06.md` (no se publica).
-- **Vídeo con Wan 2.2 T2V-A14B, en curso** (empezado el 2026-12-24, rama `wan22` en motor y conversor):
+- **Vídeo con Wan 2.2 I2V-A14B (foto + texto), en curso** (retomado el 2026-12-26 a petición del usuario; el motor, en `main` desde ese
+  día, y el conversor, en su rama `wan22`). Es lo que quería para Hex: dar una foto y decir qué pasa. Usa todo lo del T2V de abajo; lo propio:
+  - Conversor: acepta `WanImageToVideoPipeline`, funde también las `.diff*` de las LoRA de I2V (1022 de lightx2v), incluye el
+    codificador del VAE y escribe `dit_in_channels` 36 y `dit_out_channels` 16 (el motor sabe por ahí que es I2V). Con
+    `transformer_2/PENDIENTE` espera antes de leer el segundo DiT, para convertir con poco disco. §27 de `docs/HNFV10.md`.
+  - HNF en `~/Documentos/modelos/hnf/wan2.2-i2v-a14b-4steps.v10.hnf` del equipo Linux (27,3 GB, receta del T2V, importancia medida con cuatro
+    fotos en `~/Documentos/ref_wan22_i2v/importancia`). Publicado el 2026-12-26 en `hex-community/wan2.2-i2v-a14b` (SHA-256 `9068ad55…`). Del checkpoint quedan las LoRA y `REVISION`.
+  - Motor: `src/wan22_photo.*`, `src/wan22_vae_encode.cpp`, op `wan_put_columns`; `--foto` en `wan22_generate`; en `helios_runtime`,
+    `attachment_ids` con una foto y `photo_required` en `ready`.
+  - Contra diffusers (`wan22_ref.py --foto`, por partes con `--etapa high|low`; volcados en `~/Documentos/ref_wan22_i2v/ref_*`): codificador
+    del VAE 0,03-0,05 %; DiT en FP16 0,07-0,08 % en los dos primeros bloques; con el HNF, velocidad forzada 3,3/1,5/2,0/1,7 % (ruinas, pequeño),
+    3,6/2,0/2,5/2,5 % (chica) y 6,6/2,9/3,1/3,0 % (caballero).
+  - A 480×832×81 en la 4070 Ti: foto 8,5 s, codificador 7, pasos 69, VAE y H.264 16, y ~30 de leer los DiT la primera vez. Mirados por cuadros:
+    la chica conserva la cara; el caballero ataca, pero su espada pierde los dientes al moverse (en diffusers también).
+  - A 1280×720×81: foto 20 s, pasos 265, VAE y H.264 37; pico de 7,2 GB contando el escritorio. El T2V publicado sigue pasando sus dos
+    pruebas con estos cambios (`Wan22PipelineTest` y `RuntimeVideoTest`, a mano).
+  - En el portátil de 8 GB (Windows, 2026-12-26): 480×832×81 en 4 min 11 s (sin la carga directa) y 1280×720×81 en 10 min 7 s, con picos de 6,3 y 6,7 GB y sin
+    desbordar. A 720p faltaban 82 MiB al final: el codificador del VAE seguía en la VRAM. Ahora solo se carga la mitad que toca.
+  - La LoRA de mentira de `Wan22PipelineTest` es pequeña: con foto se mira el cuadro que más cambia (28,8 dB), no el 8 (50,5). Medido en
+    los DiT, el cambio tras el bloque es proporcional a la fuerza en los dos modelos.
+  - Falta: que la instancia de Hex ponga la foto en su interfaz, y probar una LoRA de I2V de verdad.
+- **Vídeo con Wan 2.2 T2V-A14B (solo texto), aparcado** (empezado el 2026-12-24):
+  - Aparcado el 2026-12-26, decidido con el usuario tras probarlo en el portátil: funciona, pero el resultado no es el que
+    esperaba, por límites del modelo y no del motor. Tampoco se hace la edición. El código está en `main` y en
+    las releases desde la 2026.12.25 (el I2V lo usa); fuera del catálogo de Hex desde el 2026-12-26. No retomarlo hasta que lo pida.
+  - El HNF local del equipo Linux se borró ese día; el mismo fichero (SHA-256 `2b7bfd5b…`) está en
+    `hex-community/wan2.2-t2v-a14b`, privado desde el 2026-12-26. Hace falta bajarlo para `Wan22PipelineTest` y `RuntimeVideoTest`.
   - Hecho: texto a vídeo en 4 pasos de principio a fin, hasta MP4 (`wan22_generate`). Apache 2.0. Piezas y
-    cifras en el README; HNF en el §27 de `docs/HNFV10.md` del conversor. Checkpoint en
-    `~/Documentos/modelos/Wan2.2-T2V-A14B`, volcados en `~/Documentos/ref_wan22/` del equipo Linux.
+    cifras en el README; HNF en el §27 de `docs/HNFV10.md` del conversor. Volcados en
+    `~/Documentos/ref_wan22/` del equipo Linux. El checkpoint se borró el 2026-12-25 por espacio: en
+    `~/Documentos/modelos/Wan2.2-T2V-A14B` quedan las LoRA y `REVISION` (repositorio, commit y tipos de los pesos), para
+    volver a bajarlo si hay que reconvertir o sacar otra referencia.
   - El «MoE» es por pasos: dos DiT de 14B, cada uno con los suyos. Nada que ver con la caché de expertos: los
     bloques van siempre desde la RAM con `HostWeightStreamer`, y tenerlos en VRAM no lo haría más rápido.
   - Receta de los DiT (2026-12-25, idea del usuario: HQ52 en las capas delicadas): HQ8, HQ52 o HQ44 por matriz y tramo de
@@ -874,7 +902,6 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
     cambia nada. Partirla cambia el redondeo de TF32: con tandas de 40 MiB, el 99,76 % de los valores RGB iguales y el resto ±1, menos de
     lo que TF32 se aparta de FP32. 1280×720×81 en 585 s (pasos 500, VAE y H.264 55), pico de 6,7 GB; 832×480×81, 178 s.
   - En Windows, codificador y DiT se leen del disco en cada vídeo: unos 10 s con la carga directa (antes 21, y 84 cuando se atascaba).
-  - Falta además: imagen a vídeo (otro checkpoint).
 - **El servidor no lleva herramientas**: se quitaron las de búsqueda web
   (2026-12-04), que iban escritas a mano solo para Gemma 4. Declarar y ejecutar
   herramientas es cosa del cliente (Hexos). No volver a meterlas en

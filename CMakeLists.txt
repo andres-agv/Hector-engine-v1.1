@@ -176,6 +176,8 @@ set(ENGINE_SOURCES
     src/wan22_lora.cpp
     src/safetensors.cpp
     src/wan22_vae.cpp
+    src/wan22_vae_encode.cpp
+    src/wan22_photo.cpp
     src/wan22_pipeline.cpp
     src/video_h264.cpp
     src/wan22_text_encoder.cpp
@@ -486,7 +488,7 @@ add_executable(qimage2512_generate tools/qimage/qimage2512_generate.cu)
 target_link_libraries(qimage2512_generate PRIVATE helios-engine)
 add_executable(wan22_dump tools/wan22/wan22_dump.cu)
 target_link_libraries(wan22_dump PRIVATE helios-engine)
-add_executable(wan22_generate tools/wan22/wan22_generate.cu)
+add_executable(wan22_generate tools/wan22/wan22_generate.cu tools/stb_image_impl.cpp)
 target_link_libraries(wan22_generate PRIVATE helios-engine)
 
 # Cola MoE de una capa real contra el oraculo FP32. Necesita references/ y no es
@@ -862,6 +864,7 @@ add_executable(test_qimage21_pipeline tests/test_qimage21_pipeline.cpp)
 target_link_libraries(test_qimage21_pipeline PRIVATE helios-engine)
 set(HELIOS_TEST_QIMAGE2512_HNF "" CACHE FILEPATH "HNF de Qwen-Image-2512 con Lightning para QImage2512PipelineTest")
 set(HELIOS_TEST_WAN22_HNF "" CACHE FILEPATH "HNF de Wan 2.2 T2V-A14B con las LoRA de 4 pasos para Wan22PipelineTest y Wan22TokenizerTest")
+set(HELIOS_TEST_WAN22_I2V_HNF "" CACHE FILEPATH "HNF de Wan 2.2 I2V-A14B con las LoRA de 4 pasos para Wan22PhotoPipelineTest y RuntimePhotoVideoTest")
 add_executable(test_qimage2512_pipeline tests/test_qimage2512_pipeline.cpp)
 target_link_libraries(test_qimage2512_pipeline PRIVATE helios-engine)
 add_executable(test_wan22_pipeline tests/test_wan22_pipeline.cpp)
@@ -902,6 +905,7 @@ helios_model_test(Flux2PipelineTest test_flux2_pipeline "${HELIOS_TEST_FLUX2_HNF
 helios_model_test(QImage21PipelineTest test_qimage21_pipeline "${HELIOS_TEST_QIMAGE21_HNF}")
 helios_model_test(QImage2512PipelineTest test_qimage2512_pipeline "${HELIOS_TEST_QIMAGE2512_HNF}")
 helios_model_test(Wan22PipelineTest test_wan22_pipeline "${HELIOS_TEST_WAN22_HNF}")
+helios_model_test(Wan22PhotoPipelineTest test_wan22_pipeline "${HELIOS_TEST_WAN22_I2V_HNF}")
 helios_model_test(Wan22TokenizerTest test_wan22_tokenizer "${HELIOS_TEST_WAN22_HNF}")
 helios_model_test(Inkling2CacheTest test_inkling2_cache "${HELIOS_TEST_INKLING2_HNF}")
 helios_model_test(Inkling2RingTest test_inkling2_ring "${HELIOS_TEST_INKLING2_HNF}")
@@ -918,7 +922,10 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME RuntimeVideoTest COMMAND ${CMAKE_COMMAND} -DEXE=${Python3_EXECUTABLE}
              "-DPRE=${CMAKE_CURRENT_SOURCE_DIR}/tests/test_runtime_video.py;$<TARGET_FILE:helios_runtime>"
              "-DMODEL=${HELIOS_TEST_WAN22_HNF}" -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_with_model.cmake)
-    set_tests_properties(RuntimeVideoTest PROPERTIES SKIP_REGULAR_EXPRESSION "SALTADA:" TIMEOUT 900)
+    add_test(NAME RuntimePhotoVideoTest COMMAND ${CMAKE_COMMAND} -DEXE=${Python3_EXECUTABLE}
+             "-DPRE=${CMAKE_CURRENT_SOURCE_DIR}/tests/test_runtime_video.py;$<TARGET_FILE:helios_runtime>"
+             "-DMODEL=${HELIOS_TEST_WAN22_I2V_HNF}" -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_with_model.cmake)
+    set_tests_properties(RuntimeVideoTest RuntimePhotoVideoTest PROPERTIES SKIP_REGULAR_EXPRESSION "SALTADA:" TIMEOUT 900)
     # Lo del protocolo que no depende del modelo (líneas rotas, adjuntos que no cuadran, sesiones
     # que no existen): con el primer HNF de texto que haya configurado.
     set(HELIOS_PROTOCOL_HNF "")

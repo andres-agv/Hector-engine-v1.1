@@ -1,6 +1,7 @@
 // Los kernels propios de Wan 2.2 contra una cuenta en CPU en FP64, sin modelo (Wan22KernelsTest):
 // la atención cruzada (más o menos claves que consultas), la del UMT5 con su sesgo relativo, la
 // RMSNorm sobre la fila entera con RoPE, la convolución causal 3×3×3 y el paso de Euler.
+#include "wan22_photo.hpp"
 #include "kernels_flux2.hpp"
 #include "kernels_wan22.hpp"
 #include "wan22_text_encoder.hpp"
@@ -188,10 +189,40 @@ void vae_attention(int tokens, int dim, int rows) {
             sliced.host(), std::vector<double>(want.begin(), want.end()), 1e-5);
 }
 
+// La foto de un vídeo I2V: el tamaño que le toca y su encaje.
+void photo() {
+    const auto size = [](uint32_t w, uint32_t h, uint32_t want_w, uint32_t want_h, uint32_t ask_w = 0, uint32_t ask_h = 0) {
+        Wan22Photo p;
+        p.width = w;
+        p.height = h;
+        const auto [got_w, got_h] = wan22_size_for(p, 832 * 480, 16, ask_w, ask_h);
+        if (got_w != want_w || got_h != want_h)
+            throw std::runtime_error("una foto de " + std::to_string(w) + "x" + std::to_string(h) + " da un vídeo de " + std::to_string(got_w) + "x" + std::to_string(got_h));
+    };
+    size(1664, 960, 832, 480);
+    size(480, 832, 480, 832);
+    size(1000, 1000, 624, 624);
+    size(4000, 10, 1088, 352);           // las tiras se recortan a 3:1
+    size(1664, 960, 416, 240, 416);
+    size(1664, 960, 416, 240, 0, 240);
+    size(1664, 960, 320, 320, 320, 320); // los dos pedidos: se respetan
+    // Izquierda roja, centro verde y derecha azul: al recortar a un cuadrado queda el verde.
+    Wan22Photo p;
+    p.width = 300;
+    p.height = 100;
+    p.rgb.resize(300 * 100 * 3);
+    for (size_t i = 0; i < 300 * 100; ++i) p.rgb[i * 3 + (i % 300 < 100 ? 0 : i % 300 < 200 ? 1 : 2)] = 255;
+    const std::vector<float> fitted = wan22_fit_photo(p, 32, 32);
+    std::vector<double> want(3 * 32 * 32, -1.0);
+    std::fill(want.begin() + 32 * 32, want.begin() + 2 * 32 * 32, 1.0);
+    compare("foto encajada", fitted, want, 1e-6);
+}
+
 }  // namespace
 
 int main() {
     try {
+        photo();
         bucket_table();
         cross(200, 70);
         cross(50, 512);

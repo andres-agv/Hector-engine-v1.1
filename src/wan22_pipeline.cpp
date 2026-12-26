@@ -7,11 +7,14 @@
 #include <chrono>
 #include <random>
 #include <stdexcept>
+#include <tuple>
 
 namespace helios {
 namespace {
 
 constexpr uint64_t kMargin = uint64_t(512) << 20;   // cuBLAS y descompresión de pesos
+// Las dos mitades del VAE: nunca hacen falta a la vez.
+const std::vector<std::string> kEncoder = {"vae.encoder.", "vae.quant_conv."}, kDecoder = {"vae.decoder.", "vae.post_quant_conv."};
 
 using Clock = std::chrono::steady_clock;
 double ms_since(Clock::time_point start) { return std::chrono::duration<double, std::milli>(Clock::now() - start).count(); }
@@ -74,12 +77,13 @@ void Wan22Pipeline::release_work(Engine& engine) {
     if (engine.tensors().exists(encoder_.output())) engine.tensors().remove(encoder_.output());
 }
 
-// Carga un bloque con los tensores de `ram_prefixes` en la RAM; con `only`, solo los que empiezan así.
-void Wan22Pipeline::load_in_ram(Engine& engine, BlockID block, const std::vector<std::string>& ram_prefixes, const std::string& only) {
-    if (!only.empty()) loader_.set_tensor_filter([only](const TensorEntry& e) { return e.name.rfind(only, 0) == 0; });
-    loader_.set_host_ram_filter([ram_prefixes](const TensorEntry& e) {
-        return std::any_of(ram_prefixes.begin(), ram_prefixes.end(), [&](const std::string& p) { return e.name.rfind(p, 0) == 0; });
-    });
+// Carga un bloque con los tensores de `ram_prefixes` en la RAM; con `only`, solo los que empiezan por alguno.
+void Wan22Pipeline::load_in_ram(Engine& engine, BlockID block, const std::vector<std::string>& ram_prefixes, const std::vector<std::string>& only) {
+    const auto starts = [](const TensorEntry& e, const std::vector<std::string>& prefixes) {
+        return std::any_of(prefixes.begin(), prefixes.end(), [&](const std::string& p) { return e.name.rfind(p, 0) == 0; });
+    };
+    if (!only.empty()) loader_.set_tensor_filter([=](const TensorEntry& e) { return starts(e, only); });
+    loader_.set_host_ram_filter([=](const TensorEntry& e) { return starts(e, ram_prefixes); });
     const bool ok = loader_.load_block(block, engine);
     loader_.set_tensor_filter(nullptr);
     loader_.set_host_ram_filter(nullptr);
@@ -98,10 +102,10 @@ void Wan22Pipeline::encode(Engine& engine, const std::string& prompt, Wan22Video
     encoder_.prepare(engine, config_, out.prompt_tokens);
     std::unique_ptr<HostWeightStreamer> streamer;
     if (fits(weights)) {
-        load_in_ram(engine, BLOCK_TEXT_MODEL, {}, "");
+        load_in_ram(engine, BLOCK_TEXT_MODEL, {}, {});
     } else {
         if (!ram_fits(weights)) throw std::runtime_error("el codificador de texto no cabe ni en la VRAM ni en la RAM: pide " + std::to_string(mib(weights)) + " MiB");
-        load_in_ram(engine, BLOCK_TEXT_MODEL, {"text.layer"}, "");
+        load_in_ram(engine, BLOCK_TEXT_MODEL, {"text.layer"}, {});
         streamer = std::make_unique<HostWeightStreamer>(engine, Wan22TextEncoder::layer_prefixes(config_));
         encoder_.set_streamer(streamer.get());
         out.encoder_from_ram = true;
@@ -134,7 +138,7 @@ void Wan22Pipeline::load_expert(Engine& engine, uint32_t expert, const ImageProg
         if (ram_fits(all + lora_bytes)) {
             std::vector<std::string> ram;
             for (const std::string& p : experts) ram.push_back(p + "block");
-            load_in_ram(engine, BLOCK_DIFFUSION, ram, "");
+            load_in_ram(engine, BLOCK_DIFFUSION, ram, {});
             loaded_ = "*";
         } else {
             const uint64_t one = weight_bytes(loader_, prefix) + loras_.bytes(expert);
@@ -142,7 +146,7 @@ void Wan22Pipeline::load_expert(Engine& engine, uint32_t expert, const ImageProg
                 throw std::runtime_error(std::string("no hay RAM para el modelo de vídeo") + (loras_.empty() ? "" : " con sus LoRA") + ": pide " + std::to_string(mib(one)) +
                                          " MiB y " + std::to_string(mib(host_ram_margin())) + " de margen, y hay " +
                                          std::to_string(mib(host_ram_available())) + " disponibles");
-            load_in_ram(engine, BLOCK_DIFFUSION, {prefix + "block"}, prefix);
+            load_in_ram(engine, BLOCK_DIFFUSION, {prefix + "block"}, {prefix});
             loaded_ = prefix;
         }
         spill_ = VramSpillWatch();
@@ -154,14 +158,32 @@ void Wan22Pipeline::load_expert(Engine& engine, uint32_t expert, const ImageProg
     dit_.set_streamer(streamer_.get());
 }
 
-std::vector<float> Wan22Pipeline::denoise(Engine& engine, const Wan22Request& request, uint32_t t, uint32_t h, uint32_t w, Wan22Video& out) {
+std::vector<float> Wan22Pipeline::encode_photo(Engine& engine, const Wan22Request& request, uint32_t t, uint32_t h, uint32_t w) {
+    report_progress(request.progress, "photo", 0, t);
+    drop(engine, BLOCK_AUTOENCODER);   // del vídeo anterior queda el decodificador
+    load_in_ram(engine, BLOCK_AUTOENCODER, {}, kEncoder);
+    require(vae_.encode_bytes(h, w), "leer la foto");
+    const std::vector<float> latents = vae_.encode_photo(engine, wan22_fit_photo(request.photo, w * vae_.scale(), h * vae_.scale()), t, h, w,
+                                                         [&](uint32_t done) { report_progress(request.progress, "photo", done, t); });
+    vae_.release(engine);
+    drop(engine, BLOCK_AUTOENCODER);
+    // Delante, la máscara: 1 en el cuadro latente de la foto.
+    const size_t frame = size_t(h) * w, channels = Wan22Dit::condition_channels(config_), mask = channels - latents.size() / (t * frame);
+    std::vector<float> out(channels * t * frame, 0.0f);
+    for (size_t c = 0; c < mask; ++c) std::fill_n(out.begin() + std::ptrdiff_t(c * t * frame), frame, 1.0f);
+    std::copy(latents.begin(), latents.end(), out.begin() + std::ptrdiff_t(mask * t * frame));
+    return out;
+}
+
+std::vector<float> Wan22Pipeline::denoise(Engine& engine, const Wan22Request& request, const std::vector<float>& condition, uint32_t t, uint32_t h, uint32_t w, Wan22Video& out) {
     dit_.set_loras(&loras_);
     dit_.prepare(engine, config_, t, h, w);
-    std::vector<float> noise(size_t(config_.get<int64_t>("dit_in_channels", 0)) * t * h * w);
+    std::vector<float> noise(size_t(Wan22Dit::latent_channels(config_)) * t * h * w);
     std::mt19937_64 rng(request.seed);
     std::normal_distribution<float> normal(0.0f, 1.0f);
     for (float& x : noise) x = normal(rng);
     dit_.set_latents(engine, noise);
+    if (!condition.empty()) dit_.set_condition(engine, condition);
     const std::vector<float> sigmas = Wan22Dit::sigmas(config_);
     out.steps = dit_.steps();
     report_progress(request.progress, "denoise", 0, out.steps);
@@ -195,7 +217,9 @@ std::vector<float> Wan22Pipeline::denoise(Engine& engine, const Wan22Request& re
 
 void Wan22Pipeline::decode(Engine& engine, const Wan22Request& request, const std::vector<float>& latents, uint32_t t, uint32_t h, uint32_t w,
                            Wan22Video& out) {
-    if (!loader_.is_block_loaded(BLOCK_AUTOENCODER)) load_in_ram(engine, BLOCK_AUTOENCODER, {}, "");
+    // El codificador de la foto aquí no hace falta: a 1280×720 sus 102 MiB no caben en 8 GB.
+    if (!loader_.is_block_loaded(BLOCK_AUTOENCODER)) load_in_ram(engine, BLOCK_AUTOENCODER, {}, kDecoder);
+    if (!fits(vae_.decode_bytes(h, w))) drop(engine, BLOCK_DIFFUSION);   // lo que los DiT dejan en la VRAM
     require(vae_.decode_bytes(h, w), "pasar los latentes a imagen");
     H264Encoder video(out.width, out.height, out.fps, request.quality);
     report_progress(request.progress, "decode", 0, out.frames);
@@ -213,8 +237,17 @@ Wan22Video Wan22Pipeline::generate(Engine& engine, const Wan22Request& request) 
     Wan22Video out;
     const auto pick = [&](uint32_t asked, const char* key) { return asked ? asked : uint32_t(config_.get<int64_t>(key, 0)); };
     const uint32_t multiple = std::max<uint32_t>(uint32_t(config_.get<int64_t>("video_size_multiple", 16)), 1), times = vae_.scale_temporal();
-    out.width = pick(request.width, "video_default_width") / multiple * multiple;
-    out.height = pick(request.height, "video_default_height") / multiple * multiple;
+    if (from_photo() && request.photo.empty()) throw std::runtime_error("este modelo parte de una foto: falta");
+    if (!from_photo() && !request.photo.empty()) throw std::runtime_error("este modelo solo genera desde texto: no admite fotos");
+    if (from_photo()) {
+        const uint64_t area = uint64_t(pick(0, "video_default_width")) * pick(0, "video_default_height");
+        std::tie(out.width, out.height) = wan22_size_for(request.photo, area, multiple, request.width, request.height);
+    } else {
+        out.width = pick(request.width, "video_default_width");
+        out.height = pick(request.height, "video_default_height");
+    }
+    out.width = out.width / multiple * multiple;
+    out.height = out.height / multiple * multiple;
     const uint32_t frames = pick(request.frames, "video_default_frames");
     if (!out.width || !out.height || !frames) throw std::runtime_error("vídeo demasiado pequeño");
     const uint32_t t = (frames - 1) / times + 1, h = out.height / vae_.scale(), w = out.width / vae_.scale();
@@ -229,14 +262,26 @@ Wan22Video Wan22Pipeline::generate(Engine& engine, const Wan22Request& request) 
     as_lora_error([&] { loras_.open(engine, config_, request.loras); });
     const uint64_t rows = std::max<uint64_t>(uint64_t(t) * h * w / 4, 512);   // parches de 2×2
     require(Wan22Dit::working_bytes(config_, t, h, w) + 2 * (block + loras_.largest_block_bytes()) + rows * loras_.max_rank() * 2, "el modelo de difusión");
-    require(vae_.decode_bytes(h, w), "pasar los latentes a imagen");
+    const auto weights = [&](const std::vector<std::string>& half) {
+        uint64_t bytes = 0;
+        if (!loader_.is_block_loaded(BLOCK_AUTOENCODER)) for (const std::string& p : half) bytes += weight_bytes(loader_, p);
+        return bytes;
+    };
+    require(vae_.decode_bytes(h, w) + weights(kDecoder), "pasar los latentes a imagen");
+    if (from_photo()) require(vae_.encode_bytes(h, w) + weights(kEncoder), "leer la foto");
     spill_ = VramSpillWatch();
     try {
+        std::vector<float> condition;
+        if (from_photo()) {
+            const auto reading = Clock::now();
+            condition = encode_photo(engine, request, t, h, w);
+            out.photo_ms = ms_since(reading);
+        }
         report_progress(request.progress, "encode", 0, 1);
         const auto start = Clock::now();
         encode(engine, request.prompt, out);
         out.encode_ms = ms_since(start);
-        const std::vector<float> latents = denoise(engine, request, t, h, w, out);
+        const std::vector<float> latents = denoise(engine, request, condition, t, h, w, out);
         const auto decoding = Clock::now();
         decode(engine, request, latents, t, h, w, out);
         out.decode_ms = ms_since(decoding);

@@ -67,14 +67,26 @@ std::vector<float> Wan22Dit::sigmas(const ModelConfig& config) {
     return out;
 }
 
+uint32_t Wan22Dit::latent_channels(const ModelConfig& config) {
+    const uint32_t out = number(config, "dit_out_channels");   // los HNF de T2V de antes no lo traen
+    return out ? out : number(config, "dit_in_channels");
+}
+
+uint32_t Wan22Dit::condition_channels(const ModelConfig& config) {
+    const uint32_t in = number(config, "dit_in_channels"), out = latent_channels(config);
+    if (in < out) throw std::runtime_error("la configuración del DiT de Wan 2.2 está incompleta");
+    return in - out;
+}
+
 uint64_t Wan22Dit::working_bytes(const ModelConfig& config, uint32_t frames, uint32_t height, uint32_t width) {
     const uint64_t hd = number(config, "dit_head_dim"), D = number(config, "dit_heads") * hd, F = number(config, "dit_mlp_hidden");
-    const uint64_t P = number(config, "dit_patch"), C = number(config, "dit_in_channels") * P * P;
+    const uint64_t P = number(config, "dit_patch"), C = latent_channels(config) * P * P;
+    const uint64_t extra = condition_channels(config);
     const uint64_t N = uint64_t(frames) * (height / P) * (width / P), T = number(config, "video_prompt_max_tokens");
     // h FP32; n, q, k, v; la capa oculta de un trozo de la MLP; k y v del texto, su contexto y el
-    // texto rellenado; RoPE; latentes y velocidad.
+    // texto rellenado; RoPE; latentes y velocidad; en I2V, la entrada con todos los canales.
     return N * D * 4 + 4 * N * D * 2 + std::min<uint64_t>(N, kMlpRows) * F * 2 + 3 * T * D * 2 + T * number(config, "dit_context_dim") * 2 +
-           2 * N * hd * 4 + N * C * (4 + 2 + 2);
+           2 * N * hd * 4 + N * C * (4 + 2 + 2) + (extra ? N * (C + extra * P * P) * 2 : 0);
 }
 
 void Wan22Dit::prepare(Engine& engine, const ModelConfig& config, uint32_t frames, uint32_t height, uint32_t width) {
@@ -85,7 +97,8 @@ void Wan22Dit::prepare(Engine& engine, const ModelConfig& config, uint32_t frame
     heads_ = number(config, "dit_heads");
     head_dim_ = number(config, "dit_head_dim");
     mlp_ = number(config, "dit_mlp_hidden");
-    channels_ = number(config, "dit_in_channels");
+    channels_ = latent_channels(config);
+    condition_ = condition_channels(config);
     patch_ = number(config, "dit_patch");
     context_ = number(config, "dit_context_dim");
     text_ = number(config, "video_prompt_max_tokens");
@@ -125,6 +138,7 @@ void Wan22Dit::prepare(Engine& engine, const ModelConfig& config, uint32_t frame
     for (const char* name : {"_wan.ctx", "_wan.ck", "_wan.cv"}) make(name, {text_, D}, dtype::FP16());
     make("_wan.lat32", {N, C}, dtype::FP32());
     make("_wan.lat16", {N, C}, dtype::FP16());
+    if (condition_) make("_wan.in", {N, C + condition_ * patch_ * patch_}, dtype::FP16());
     make("_wan.velocity", {N, C}, dtype::FP16());
     rope_table(engine);
 }
@@ -177,14 +191,14 @@ void Wan22Dit::set_prompt(Engine& engine, const std::string& prompt_embeds, uint
 }
 
 // Entrada de patch_in: columna canal·P² + py·P + px. Salida de proj_out: (py·P + px)·canales + canal.
-template <typename F> void Wan22Dit::each_latent(bool velocity, F&& f) const {
-    const size_t H = size_t(grid_h_) * patch_, W = size_t(grid_w_) * patch_, sub = size_t(patch_) * patch_, cols = channels_ * sub;
-    for (size_t c = 0, i = 0; c < channels_; ++c)
+template <typename F> void Wan22Dit::each_value(size_t channels, size_t first, size_t row_channels, bool velocity, F&& f) const {
+    const size_t H = size_t(grid_h_) * patch_, W = size_t(grid_w_) * patch_, sub = size_t(patch_) * patch_, cols = row_channels * sub;
+    for (size_t c = 0, i = 0; c < channels; ++c)
         for (size_t t = 0; t < frames_; ++t)
             for (size_t y = 0; y < H; ++y)
                 for (size_t x = 0; x < W; ++x, ++i) {
                     const size_t row = (t * grid_h_ + y / patch_) * grid_w_ + x / patch_, p = (y % patch_) * patch_ + x % patch_;
-                    f(i, row * cols + (velocity ? p * channels_ + c : c * sub + p));
+                    f(i, row * cols + (velocity ? p * row_channels + c : (first + c) * sub + p));
                 }
 }
 
@@ -193,9 +207,17 @@ void Wan22Dit::set_latents(Engine& engine, const std::vector<float>& latents) {
     if (!t || latents.size() != t->numel()) throw std::runtime_error("latentes de otro tamaño");
     std::vector<float> packed(latents.size());
     std::vector<half> low(latents.size());
-    each_latent(false, [&](size_t i, size_t at) { packed[at] = latents[i]; low[at] = __float2half(latents[i]); });
+    each_value(channels_, 0, channels_, false, [&](size_t i, size_t at) { packed[at] = latents[i]; low[at] = __float2half(latents[i]); });
     need(cudaMemcpy(t->ptr, packed.data(), packed.size() * 4, cudaMemcpyHostToDevice), "latentes");
     need(cudaMemcpy(engine.tensors().get("_wan.lat16")->ptr, low.data(), low.size() * 2, cudaMemcpyHostToDevice), "latentes");
+}
+
+void Wan22Dit::set_condition(Engine& engine, const std::vector<float>& condition) {
+    const TensorInfo* t = engine.tensors().get("_wan.in");
+    if (!t || condition.size() != size_t(tokens_) * condition_ * patch_ * patch_) throw std::runtime_error("la foto no tiene la forma que espera el DiT");
+    std::vector<half> packed(t->numel(), __float2half(0.0f));   // las primeras columnas las pone cada paso
+    each_value(condition_, channels_, channels_ + condition_, false, [&](size_t i, size_t at) { packed[at] = __float2half(condition[i]); });
+    need(cudaMemcpy(t->ptr, packed.data(), packed.size() * 2, cudaMemcpyHostToDevice), "foto");
 }
 
 std::vector<float> Wan22Dit::latents(Engine& engine) const {
@@ -203,7 +225,7 @@ std::vector<float> Wan22Dit::latents(Engine& engine) const {
     std::vector<float> packed(t->numel()), out(packed.size());
     engine.sync();
     need(cudaMemcpy(packed.data(), t->ptr, packed.size() * 4, cudaMemcpyDeviceToHost), "latentes");
-    each_latent(false, [&](size_t i, size_t at) { out[i] = packed[at]; });
+    each_value(channels_, 0, channels_, false, [&](size_t i, size_t at) { out[i] = packed[at]; });
     return out;
 }
 
@@ -213,7 +235,7 @@ std::vector<float> Wan22Dit::velocity(Engine& engine) const {
     std::vector<float> out(packed.size());
     engine.sync();
     need(cudaMemcpy(packed.data(), t->ptr, packed.size() * 2, cudaMemcpyDeviceToHost), "velocidad");
-    each_latent(true, [&](size_t i, size_t at) { out[i] = __half2float(packed[at]); });
+    each_value(channels_, 0, channels_, true, [&](size_t i, size_t at) { out[i] = __half2float(packed[at]); });
     return out;
 }
 
@@ -280,7 +302,8 @@ std::vector<CommandBuffer> Wan22Dit::step(uint32_t index) const {
     const uint32_t row = index % steps_per_expert_;
     std::vector<CommandBuffer> out;
     CommandBuffer in;
-    in.add_matmul("_wan.n", "_wan.lat16", p + "patch_in.weight");
+    if (condition_) in.add_op(op_id("wan_put_columns"), "_wan.in").in({"_wan.lat16"});
+    in.add_matmul("_wan.n", condition_ ? "_wan.in" : "_wan.lat16", p + "patch_in.weight");
     in.add_bias("_wan.n", "_wan.n", p + "patch_in.bias");
     in.add_op(op_id("flux2_to_f32"), kResidual).in({"_wan.n"});
     out.push_back(std::move(in));

@@ -97,6 +97,16 @@ void register_wan22_kernels(Engine& engine) {
         launch_matmul_fp16_cublas_scaled(as_fp16_const(mid), as_fp16_const(up), as_fp16(y), int(M), int(rank), int(N),
                                          cmd.get<float>("factor", 0.0f), ctx.stream, true);
     });
+    // Imagen a vídeo: los latentes, en las primeras columnas de la entrada; las demás no cambian en todo el vídeo.
+    engine.register_kernel(id("wan_put_columns"), [=](ExecContext& ctx, const Command&) {
+        TensorInfo* x = ctx.in(0); TensorInfo* out = ctx.output;
+        need({x, out}, "WAN_PUT_COLUMNS");
+        if (x->dtype != out->dtype || x->shape.size() != 2 || out->shape.size() != 2 || x->shape[0] != out->shape[0] || x->shape[1] > out->shape[1])
+            throw std::runtime_error("WAN_PUT_COLUMNS: las formas no cuadran");
+        const size_t from = x->size_bytes / x->shape[0], to = out->size_bytes / out->shape[0];
+        if (cudaMemcpy2DAsync(out->ptr, to, x->ptr, from, from, x->shape[0], cudaMemcpyDeviceToDevice, ctx.stream) != cudaSuccess)
+            throw std::runtime_error("WAN_PUT_COLUMNS: falla la copia");
+    });
     engine.register_kernel(id("wan_euler"), [=](ExecContext& ctx, const Command& cmd) {
         TensorInfo* velocity = ctx.in(0); TensorInfo* latents = ctx.output;
         TensorInfo* latents16 = ctx.registry->get(cmd.get<std::string>("latents16", ""));

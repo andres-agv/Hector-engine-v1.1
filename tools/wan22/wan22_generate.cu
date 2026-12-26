@@ -1,10 +1,13 @@
-// Genera un vídeo con Wan 2.2 A14B (texto a vídeo, 4 pasos) en el motor, de principio a fin.
+// Genera un vídeo con Wan 2.2 A14B (4 pasos) en el motor, de principio a fin: desde texto o, con un HNF I2V, desde una foto y texto.
 //
-//     wan22_generate <modelo.hnf> "<prompt>" <salida.mp4> [--width W --height H] [--frames N] [--seed N]
+//     wan22_generate <modelo.hnf> "<prompt>" <salida.mp4> [--foto foto.png] [--width W --height H] [--frames N] [--seed N]
 //                    [--quality N] [--repite N] [--lora <high>[,<low>][,<fuerza>]]...
 //
 // --lora se puede repetir. La pareja de ficheros de la LoRA (high_noise y low_noise), o uno solo si trae
 // los dos modelos; "-" en lugar de uno deja ese modelo sin ella. Fuerza 1 si no se dice.
+//
+// --foto (PNG o JPEG) es el primer cuadro: la piden los modelos I2V y los T2V no la admiten. El tamaño sale de su
+// proporción, con el área de 832×480; con otro, se recorta al centro.
 //
 // Por defecto 832×480, 81 cuadros a 16 por segundo (5 s) y semilla 0. Tamaños múltiplos de 16; cuadros,
 // 4n + 1. --quality es la del H.264 (0-51, menos es mejor; 19).
@@ -12,17 +15,45 @@
 #include "kernels.hpp"
 #include "wan22_pipeline.hpp"
 
+#include <climits>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
 #include <iostream>
+#include <iterator>
 #include <sstream>
 #include <string>
 #include <vector>
 
+// third_party/stb_image.h, compilado en tools/stb_image_impl.cpp.
+extern "C" {
+unsigned char* stbi_load_from_memory(const unsigned char* buffer, int len, int* x, int* y, int* channels_in_file, int desired_channels);
+void stbi_image_free(void* retval_from_stbi_load);
+}
+
 using namespace helios;
 
 namespace {
+
+// Lo transparente, sobre blanco.
+Wan22Photo read_photo(const std::string& path) {
+    std::ifstream in(path, std::ios::binary);
+    const std::string bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    int width = 0, height = 0, channels = 0;
+    unsigned char* pixels = bytes.empty() || bytes.size() > size_t(INT_MAX) ? nullptr
+        : stbi_load_from_memory(reinterpret_cast<const unsigned char*>(bytes.data()), int(bytes.size()), &width, &height, &channels, 4);
+    if (!pixels) throw std::runtime_error("no puedo leer " + path + " (PNG o JPEG)");
+    Wan22Photo photo;
+    photo.width = uint32_t(width);
+    photo.height = uint32_t(height);
+    photo.rgb.resize(size_t(width) * height * 3);
+    for (size_t i = 0; i < photo.rgb.size(); ++i) {
+        const uint32_t a = pixels[i / 3 * 4 + 3];
+        photo.rgb[i] = uint8_t((pixels[i / 3 * 4 + i % 3] * a + 255 * (255 - a) + 127) / 255);
+    }
+    stbi_image_free(pixels);
+    return photo;
+}
 
 Wan22LoraSpec parse_lora(const std::string& text) {
     std::vector<std::string> parts;
@@ -44,7 +75,7 @@ Wan22LoraSpec parse_lora(const std::string& text) {
 
 int main(int argc, char** argv) {
     if (argc < 4) {
-        std::cerr << "uso: " << argv[0] << " <modelo.hnf> \"<prompt>\" <salida.mp4> [--width W --height H] [--frames N] [--seed N]"
+        std::cerr << "uso: " << argv[0] << " <modelo.hnf> \"<prompt>\" <salida.mp4> [--foto foto.png] [--width W --height H] [--frames N] [--seed N]"
                   << " [--quality N] [--repite N] [--lora <high>[,<low>][,<fuerza>]]..." << std::endl;
         return 1;
     }
@@ -62,6 +93,7 @@ int main(int argc, char** argv) {
             else if (key == "--frames") request.frames = uint32_t(value);
             else if (key == "--seed") request.seed = value;
             else if (key == "--quality") request.quality = uint32_t(value);
+            else if (key == "--foto") request.photo = read_photo(argv[i + 1]);
             else if (key == "--lora") request.loras.push_back(parse_lora(argv[i + 1]));
             else if (key == "--repite") repeat = uint32_t(value);
             else throw std::runtime_error("opción desconocida: " + key);
@@ -79,9 +111,9 @@ int main(int argc, char** argv) {
         pipeline.open(engine, argv[1]);
         for (uint32_t r = 0; r < repeat; ++r) {
             const Wan22Video video = pipeline.generate(engine, request);
-            std::printf("%ux%u, %u cuadros a %u por segundo, %u pasos, %u tokens de prompt: codificador %.1f s, cargas del DiT %.1f s,"
+            std::printf("%ux%u, %u cuadros a %u por segundo, %u pasos, %u tokens de prompt: foto %.1f s, codificador %.1f s, cargas del DiT %.1f s,"
                         " pasos %.1f s, VAE y H.264 %.1f s; %.1f MB\n",
-                        video.width, video.height, video.frames, video.fps, video.steps, video.prompt_tokens, video.encode_ms / 1000,
+                        video.width, video.height, video.frames, video.fps, video.steps, video.prompt_tokens, video.photo_ms / 1000, video.encode_ms / 1000,
                         video.load_ms / 1000, video.steps_ms / 1000, video.decode_ms / 1000, video.mp4.size() / 1e6);
             if (video.encoder_from_ram) std::printf("el codificador va por capas desde la RAM (no cabe en la VRAM)\n");
             if (!video.both_in_ram) std::printf("los dos modelos no caben a la vez en la RAM: se leen del disco en cada vídeo\n");

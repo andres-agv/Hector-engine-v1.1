@@ -2,6 +2,9 @@
 
     python3 tests/test_runtime_video.py <helios_runtime> <wan2.2.hnf>
 
+Vale el T2V y el I2V (RuntimePhotoVideoTest): con el segundo cada vídeo lleva su foto, y se prueba que se
+consume al salir el vídeo y no al cancelar.
+
 Comprueba, en un solo proceso y en pequeño (320×192, 17 cuadros):
   1. `ready` con kind "video" y lo que admite;
   2. las peticiones mal hechas se rechazan con su código, sin cargar nada;
@@ -29,8 +32,8 @@ class Runtime:
     def __init__(self, exe, model):
         self.proc = subprocess.Popen([exe, "--model", model], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
 
-    def send(self, **obj):
-        self.proc.stdin.write(json.dumps(obj).encode() + b"\n")
+    def send(self, payload=b"", **obj):
+        self.proc.stdin.write(json.dumps(obj).encode() + b"\n" + payload)
         self.proc.stdin.flush()
 
     def event(self):
@@ -56,6 +59,16 @@ class Runtime:
     def ask(self, request_id, progress=None, **fields):
         self.send(type="video", request_id=request_id, **fields)
         return self.until(request_id, progress)
+
+
+def send_photo(rt, name, width=640, height=384):
+    """Un prado con un cuadrado naranja, como adjunto RGB8."""
+    pixels = bytearray()
+    for y in range(height):
+        for x in range(width):
+            pixels += bytes((250, 150, 40)) if 200 < x < 300 and 60 < y < 160 else bytes((90, 140, 210) if y < 240 else (60, 150, 50))
+    rt.send(bytes(pixels), type="attachment", request_id=name, kind="rgb8", width=width, height=height, stride=width * 3, bytes=len(pixels))
+    check(rt.until(name)["type"] == "result", "la foto no entra")
 
 
 def boxes(data):
@@ -93,17 +106,33 @@ def main():
     ready = rt.event()
     check(ready["type"] == "ready" and ready["model"]["kind"] == "video", f"ready inesperado: {ready}")
     video = ready["model"]["video"]
-    check(video["loras"] is True and video["references"] is False and video["max_frames"] % video["frames_multiple"] == 1, f"ready: {video}")
+    check(video["loras"] is True and video["references"] is video["photo_required"] and video["max_frames"] % video["frames_multiple"] == 1, f"ready: {video}")
     print("PASS ready: modo vídeo")
 
     small = {"prompt": "A red fox walking through a snowy forest at sunrise", "width": 320, "height": 192, "frames": 17, "seed": 1}
+    photo = video["photo_required"]
+    if photo:
+        send_photo(rt, "foto")
+        small["attachment_ids"] = ["foto"]
+
+    def video_of(request_id, progress=None, **fields):
+        ev = rt.ask(request_id, progress, **fields)
+        if photo and ev["type"] == "video_result":
+            check(rt.ask(request_id + "-otra", **fields).get("code") == "unknown_attachment", "la foto no se consumió")
+            send_photo(rt, "foto")
+        return ev
     bad = [("invalid_size", {"width": 321}), ("invalid_size", {"width": 64}), ("invalid_size", {"width": 1280, "height": 1280}),
            ("invalid_size", {"frames": 18}), ("invalid_size", {"frames": 85}), ("invalid_size", {"width": "320"}),
            ("invalid_request", {"prompt": " "}), ("invalid_request", {"seed": -1}), ("invalid_request", {"quality": 52}),
-           ("references_unsupported", {"attachment_ids": ["foto"]}), ("invalid_lora", {"loras": "x"}), ("invalid_lora", {"loras": [{}]}),
+           ("invalid_request", {"quality": -1}), ("invalid_lora", {"loras": "x"}), ("invalid_lora", {"loras": [{}]}),
            ("invalid_lora", {"loras": [{"high": "/no/existe.safetensors", "low": "-"}]}),
            ("invalid_lora", {"loras": [{"high": sys.argv[2], "low": "-"}]}),
            ("invalid_lora", {"loras": [{"high": "-", "low": "-"}]})]
+    if photo:
+        bad += [("photo_required", {"attachment_ids": []}), ("photo_required", {"attachment_ids": ["foto", "foto"]}),
+                ("unknown_attachment", {"attachment_ids": ["otra"]})]
+    else:
+        bad += [("references_unsupported", {"attachment_ids": ["foto"]})]
     for i, (code, fields) in enumerate(bad):
         ev = rt.ask(f"mal{i}", **dict(small, **fields))
         check(ev["type"] == "error" and ev["code"] == code, f"{fields}: esperaba {code} y llegó {ev}")
@@ -114,7 +143,7 @@ def main():
     print(f"PASS {len(bad) + 2} peticiones mal hechas, rechazadas")
 
     progress = []
-    first = rt.ask("v1", progress, **small)
+    first = video_of("v1", progress, **small)
     check(first["type"] == "video_result" and first["kind"] == "mp4", f"vídeo: {first}")
     check([first[k] for k in ("width", "height", "frames", "seed", "steps", "loras")] == [320, 192, 17, 1, 4, 0], f"vídeo: {first}")
     check({b"ftyp", b"moov", b"mdat"} <= set(boxes(first["data"])), "no es un MP4 entero")
@@ -122,7 +151,8 @@ def main():
     for ev in progress:
         if not phases or phases[-1] != ev["phase"]:
             phases.append(ev["phase"])
-    check(phases[0] == "encode" and phases[-1] == "decode" and set(phases) == {"encode", "load", "denoise", "decode"}, f"fases: {phases}")
+    before = ["photo", "encode"] if photo else ["encode"]
+    check(phases[:len(before)] == before and phases[-1] == "decode" and set(phases) == {*before, "load", "denoise", "decode"}, f"fases: {phases}")
     for phase in ("denoise", "decode"):
         done = [ev["fraction"] for ev in progress if ev["phase"] == phase]
         check(done == sorted(done) and done[0] == 0 and done[-1] == 1 and len(done) > 16, f"progreso de {phase}: {done}")
@@ -141,16 +171,16 @@ def main():
     end = rt.until("largo")
     check(ack["type"] == "result" and ack["ok"] and end["type"] == "error" and end["code"] == "cancelled", f"cancelar: {ack} {end}")
     print(f"PASS cancelado a mitad de un paso en {time.time() - asked:.1f} s")
-    again = rt.ask("v2", **small)
+    again = video_of("v2", **small)
     check(again.get("data") == first["data"], "tras cancelar, la misma semilla da otro vídeo")
     print("PASS tras cancelar, el mismo vídeo byte a byte")
 
     with tempfile.TemporaryDirectory() as folder:
         lora = os.path.join(folder, "prueba ñ.safetensors")
         fake_lora(lora)
-        styled = rt.ask("lora", **dict(small, loras=[{"high": lora, "strength": 1}]))
+        styled = video_of("lora", **dict(small, loras=[{"high": lora, "strength": 1}]))
         check(styled["type"] == "video_result" and styled["loras"] == 1 and styled["data"] != first["data"], "la LoRA no cambia el vídeo")
-        check(rt.ask("sin", **small).get("data") == first["data"], "al quitar la LoRA no vuelve el vídeo de antes")
+        check(video_of("sin", **small).get("data") == first["data"], "al quitar la LoRA no vuelve el vídeo de antes")
     print("PASS LoRA puesta y quitada")
 
     rt.send(type="video", request_id="ultimo", **small)

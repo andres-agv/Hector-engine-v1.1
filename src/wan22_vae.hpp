@@ -1,4 +1,4 @@
-// El decodificador del VAE de Wan 2.1, que usa Wan 2.2 A14B: latentes → cuadros RGB.
+// El VAE de Wan 2.1, que usa Wan 2.2 A14B: latentes → cuadros RGB y, para partir de una foto, foto → latentes.
 //
 // Es causal en el tiempo: cada convolución 3×3×3 mira el cuadro actual y los dos anteriores. Un cuadro
 // latente da cuatro de vídeo (dos aumentos temporales ×2), salvo el primero, que da uno.
@@ -8,6 +8,9 @@
 // dos cuadros y el primero llega hasta el final antes de que empiece el segundo. Como todo es causal,
 // el resultado es el mismo, y en la VRAM solo hay un cuadro de activaciones más lo que recuerda cada
 // convolución (dos cuadros de su entrada, ya normalizada, en FP16).
+//
+// El codificador (src/wan22_vae_encode.cpp) va igual, al revés: cada reducción temporal espera a tener dos
+// cuadros, y el primero pasa solo. Solo lo traen los HNF de imagen a vídeo.
 //
 // El bloque autoencoder del HNF tiene que estar cargado.
 #pragma once
@@ -39,6 +42,12 @@ public:
     // VRAM que reserva decode() para latentes de height × width.
     uint64_t decode_bytes(uint32_t height, uint32_t width);
 
+    // La foto ([3, 8·height, 8·width], de −1 a 1) como primer cuadro de un vídeo con el resto a cero (gris) →
+    // latentes normalizados [z, frames, height, width]. `on_frame`, opcional: los cuadros latentes hechos.
+    std::vector<float> encode_photo(Engine& engine, const std::vector<float>& rgb, uint32_t frames, uint32_t height, uint32_t width,
+                                    const std::function<void(uint32_t)>& on_frame = {});
+    uint64_t encode_bytes(uint32_t height, uint32_t width);
+
     uint32_t scale() const { return scale_; }
     uint32_t scale_temporal() const { return scale_temporal_; }
 
@@ -61,7 +70,15 @@ private:
     // Un cuadro desde el bloque de subida `block` hasta la salida (`first`: el primer cuadro latente).
     void up(Act x, size_t block, int h, int w, bool first);
     void run_frame(const float* latents, uint32_t frame, uint32_t height, uint32_t width);
-    void plan(uint32_t height, uint32_t width);
+    // Un cuadro (nulo: a cero) por el codificador, desde el nivel `level`. Deja en encoded_ los latentes del
+    // cuadro latente que complete, si completa alguno.
+    void down(Act x, size_t level, int h, int w, bool first);
+    void run_photo_frame(const float* rgb, bool first, uint32_t height, uint32_t width);
+    // Pasada en seco: el tamaño del arena y las memorias.
+    void plan(uint32_t height, uint32_t width, bool encode);
+    uint64_t planned_bytes(uint32_t height, uint32_t width) const;
+    // Reserva lo planeado si cambia el tamaño o el sentido, y vacía las memorias.
+    void reserve(Engine& engine, uint32_t height, uint32_t width, bool encode);
 
     Engine* engine_ = nullptr;
     cudaStream_t stream_ = nullptr;
@@ -79,6 +96,9 @@ private:
     half* input_ = nullptr;
     void* workspace_ = nullptr;
     uint32_t height_ = 0, width_ = 0, next_ = 0;
+    bool encoding_ = false;
+    std::map<std::string, bool> waiting_;   // las reducciones temporales con un cuadro a la espera de pareja
+    std::vector<float> encoded_;
     const OnFrame* on_frame_ = nullptr;
     std::vector<float> host_;
 };

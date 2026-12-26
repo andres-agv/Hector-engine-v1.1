@@ -162,8 +162,8 @@ safetensors; los convierte [Hector-convert-v10](https://github.com/andres-agv/He
 - **Generación de imagen por `helios_runtime`.** Con un HNF de imagen arranca en modo imagen:
   petición `image`, fotos de referencia como adjuntos (también RGBA8) y la imagen de vuelta en RGB8,
   o en RGBA8 con `alpha: true` ([contrato](tools/RUNTIME_PROTOCOL.md)).
-- **Generación de vídeo: Wan 2.2 T2V-A14B (Apache 2.0), en 4 pasos.** Desde texto, a MP4:
-  `wan22_generate <hnf> "<prompt>" salida.mp4 [--width W --height H] [--frames N] [--seed N] [--quality N]
+- **Generación de vídeo: Wan 2.2 A14B (Apache 2.0), en 4 pasos.** Desde texto (T2V) o desde una foto y texto (I2V), a MP4:
+  `wan22_generate <hnf> "<prompt>" salida.mp4 [--foto foto.png] [--width W --height H] [--frames N] [--seed N] [--quality N]
   [--lora high.safetensors,low.safetensors[,fuerza]]`. Por defecto 832×480 y 81 cuadros a 16 por segundo (5 s). El HNF lo escribe el conversor con las dos
   LoRA de 4 pasos fusionadas y la modulación en tablas. Piezas:
   - codificador UMT5-XXL (`src/wan22_text_encoder.*`), con el residuo en FP32 (llega a 4e5); su
@@ -180,6 +180,10 @@ safetensors; los convierte [Hector-convert-v10](https://github.com/andres-agv/He
     fusionadas. Una de rango 32 ocupa 0,3 GB de RAM por modelo y añade unos 3 s;
   - VAE temporal de Wan 2.1 (`src/wan22_vae.*`), cuadro a cuadro: cada convolución causal guarda sus dos
     cuadros anteriores, así que la memoria no depende de la duración;
+  - en el I2V, la foto (`src/wan22_photo.*`) es el primer cuadro: se encaja en el tamaño del vídeo, que por defecto sale de su
+    proporción, y pasa por el codificador del VAE (`src/wan22_vae_encode.cpp`); los DiT reciben sus latentes en cada paso, junto al
+    ruido. El texto dice qué pasa después: con uno de acción («levanta la espada y ataca») se mueve bastante más que
+    con uno que describe la foto. Es otro HNF: cada modelo hace solo lo suyo;
   - H.264 por el codificador de la tarjeta (`src/video_h264.*`, NVENC del driver) y un MP4 propio, sin
     ffmpeg. Hace falta una tarjeta con NVENC; si no lo hay, lo dice antes de empezar.
 
@@ -191,13 +195,15 @@ safetensors; los convierte [Hector-convert-v10](https://github.com/andres-agv/He
   | Los 4 pasos | 69 s | 273 s (con LoRA) | 158 s (con LoRA) |
   | VAE y H.264 | 16 s | 36 s | 20 s |
 
+  El I2V tarda lo mismo (69 s los pasos a 480×832×81 en la 4070 Ti) más 8,5 s de pasar la foto por el VAE
+  (a 1280×720×81, 265 s y 20 s, con un pico de 7,2 GB en la tarjeta).
   A eso se suman 5-7 s del codificador y, en el primer vídeo, unos 28 s de leer los DiT. En la RAM ocupan 20 GB los
   dos, o 10 si van de uno en uno. A 720p el pico de
   VRAM es de 7,4 GB; a 480p funciona con 4,1 GB libres. Si no cabe, se niega antes de empezar.
 
   `helios_runtime --model <hnf>` arranca con él en modo vídeo: petición `video`, LoRA por petición, progreso y
-  cancelación por bloque del modelo y el MP4 de vuelta ([contrato](tools/RUNTIME_PROTOCOL.md)). El HNF está en
-  `hex-community/wan2.2-t2v-a14b`.
+  cancelación por bloque del modelo y el MP4 de vuelta ([contrato](tools/RUNTIME_PROTOCOL.md)). El HNF del I2V está en
+  `hex-community/wan2.2-i2v-a14b`.
 
   `tools/wan22/wan22_ref.py` es la referencia (diffusers). El DiT en FP16 se aparta de ella un 0,06-0,11 %
   por bloque y el VAE da 66-68 dB. Con el HNF recomendado, en tres textos cada paso se aparta
@@ -205,6 +211,10 @@ safetensors; los convierte [Hector-convert-v10](https://github.com/andres-agv/He
   parecida, con la misma calidad. Con una LoRA de estilo se aparta de diffusers lo mismo que sin ella (3-7 % por paso;
   sin aplicarla, 33-54 %). Probado también en Windows con una RTX 5070 Laptop de 8 GB: 832×480 en 3 minutos y
   1280×720 en 10. Sin probar en dos GPUs.
+
+  El I2V con diffusers y la misma foto: el codificador del VAE se aparta un 0,03-0,05 %; el DiT en FP16, un 0,07-0,08 % por
+  bloque (los dos primeros de cada uno), y con el HNF completo (la misma receta, calibrada con cuatro fotos; 27,3 GB) cada
+  paso se aparta un 1,5-6,6 %. En Windows con una RTX 5070 Laptop de 8 GB: 480×832 en 4 minutos y 1280×720 en 10.
 - **Visión.** Gemma 4 con torre (E2B/E4B y 26B). Por `helios_runtime` un turno
   admite varias imágenes y las ya procesadas se reaprovechan del KV (comprobado
   con el E4B); `helios_server` admite una por turno. La torre
@@ -309,6 +319,7 @@ está, CTest las lista como no ejecutadas en vez de darlas por buenas:
 | `HELIOS_TEST_FLUX2_HNF` | FLUX.2 [klein] (HQ8 o HQ44) | `Flux2PipelineTest` |
 | `HELIOS_TEST_QIMAGE21_HNF` | Qwen-Image-2.1 en HQ44 (en HQ8, la edición a 1024² no cabe en 12 GB) | `QImage21PipelineTest`, `RuntimeImageTest` (este con Python 3) |
 | `HELIOS_TEST_QIMAGE2512_HNF` | Qwen-Image-2512 con Lightning (`hq31_g16`) | `QImage2512PipelineTest` |
+| `HELIOS_TEST_WAN22_I2V_HNF` | Wan 2.2 I2V-A14B con las LoRA de 4 pasos | `Wan22PhotoPipelineTest`, `RuntimePhotoVideoTest` (este con Python 3) |
 | `HELIOS_TEST_WAN22_HNF` | Wan 2.2 T2V-A14B con las LoRA de 4 pasos | `Wan22PipelineTest`, `Wan22TokenizerTest`, `RuntimeVideoTest` (este con Python 3) |
 | `HELIOS_TEST_INKLING2_HNF` | Inkling 2 (vale el sintético de `tools/inkling2/`) | `Inkling2CacheTest`, `Inkling2RingTest`, `RuntimeInkling2Test` |
 | `HELIOS_TEST_QWEN4_QSA_HNF` | Qwen4 sintético con presupuesto QSA de 64 (`tools/qwen4/qwen4_sintetico.py --presupuesto 64`) | `Qwen4QsaTest` |
@@ -583,7 +594,7 @@ rutas mantienen cada operación fusionada.
     `qimage21_generate`) y para Qwen-Image-2512 (`qimage2512_ref.py`, `qimage2512_generate`).
     `tools/npy.hpp` lee y escribe los volcados.
   - `tools/wan22/`: referencia de Wan 2.2 con diffusers y sus volcados (`wan22_ref.py`), `wan22_dump`, que
-    compara el motor con ella (`texto`, `dit` o `vae`; las dos admiten una LoRA), `wan22_sensibilidad.py`, que mide qué matrices son las
+    compara el motor con ella (`texto`, `dit`, `vae` o `foto`; las dos admiten una LoRA), `wan22_sensibilidad.py`, que mide qué matrices son las
     delicadas al cuantizar y escribe la importancia para el conversor, y `wan22_generate`, que genera.
   - `tools/bench/`: bancos de velocidad de los kernels GEMV.
   - `tools/quant_bench/`: banco de fidelidad de la cuantización, con su README.

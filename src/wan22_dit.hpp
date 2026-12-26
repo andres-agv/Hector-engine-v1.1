@@ -1,4 +1,4 @@
-// Los dos transformers de difusión de Wan 2.2 A14B (texto a vídeo, 4 pasos) y su programa.
+// Los dos transformers de difusión de Wan 2.2 A14B (texto o imagen a vídeo, 4 pasos) y su programa.
 //
 // Wan 2.2 lleva dos modelos iguales: `dit_high` hace los primeros pasos (mucho ruido) y `dit_low`
 // los últimos. Nunca hacen falta los dos a la vez. Cada uno, 40 bloques (WanTransformerBlock):
@@ -12,6 +12,10 @@
 // Como en Qwen-Image-2512, la modulación viene en tablas con una fila por paso (los sigmas son
 // fijos): `blockN.mod` [pasos del modelo, 6·ancho] y `norm_out.mod` [pasos, 2·ancho] (escala,
 // desplazamiento). El residuo va en FP32; lo demás cabe en FP16.
+//
+// Imagen a vídeo (I2V): el modelo recibe, además de los latentes con ruido, unos canales que no cambian en
+// todo el vídeo: la máscara (4 canales: 1 en el cuadro latente de la foto) y los latentes de un vídeo con la foto en el
+// primer cuadro y ceros detrás. `dit_in_channels` son todos y `dit_out_channels`, los de los latentes.
 //
 // La MLP va por trozos de filas: su capa oculta entera serían 0,9 GB a 480p.
 #pragma once
@@ -42,6 +46,8 @@ public:
 
     // Latentes [canales, frames, height, width] en FP32 del host.
     void set_latents(Engine& engine, const std::vector<float>& latents);
+    // Solo I2V: los canales que no cambian, [condition_channels, frames, height, width].
+    void set_condition(Engine& engine, const std::vector<float>& condition);
     std::vector<float> latents(Engine& engine) const;
     // La velocidad del último paso, en el mismo orden que los latentes.
     std::vector<float> velocity(Engine& engine) const;
@@ -68,6 +74,9 @@ public:
     static std::vector<std::string> expert_prefixes(const ModelConfig& config);
     static std::vector<std::string> block_prefixes(const ModelConfig& config, uint32_t expert);
     static std::vector<float> sigmas(const ModelConfig& config);
+    // Los canales de los latentes y los que se añaden detrás en I2V (0 en T2V).
+    static uint32_t latent_channels(const ModelConfig& config);
+    static uint32_t condition_channels(const ModelConfig& config);
 
     uint32_t tokens() const { return tokens_; }
     static constexpr const char* kResidual = "_wan.h";
@@ -75,12 +84,13 @@ public:
 private:
     CommandBuffer block(uint32_t expert, uint32_t index, uint32_t row) const;
     void rope_table(Engine& engine) const;
-    // El puesto y la columna de cada latente en la entrada (velocity: en la salida de proj_out).
-    template <typename F> void each_latent(bool velocity, F&& f) const;
+    // El puesto y la columna de cada valor de `channels` planos en la entrada (velocity: en la salida de
+    // proj_out). La fila tiene `row_channels` canales y los planos empiezan en `first`.
+    template <typename F> void each_value(size_t channels, size_t first, size_t row_channels, bool velocity, F&& f) const;
 
     std::vector<std::string> experts_;
     uint32_t steps_per_expert_ = 1;
-    uint32_t layers_ = 0, heads_ = 0, head_dim_ = 0, width_ = 0, mlp_ = 0, channels_ = 0, patch_ = 0, context_ = 0, text_ = 0;
+    uint32_t layers_ = 0, heads_ = 0, head_dim_ = 0, width_ = 0, mlp_ = 0, channels_ = 0, condition_ = 0, patch_ = 0, context_ = 0, text_ = 0;
     uint32_t frames_ = 0, grid_h_ = 0, grid_w_ = 0, tokens_ = 0;
     std::vector<uint32_t> axes_;
     double theta_ = 10000.0;
