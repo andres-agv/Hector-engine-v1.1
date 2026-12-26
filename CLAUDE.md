@@ -800,10 +800,17 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
   - **Pendiente:** varias referencias, escrito pero sin probar.
 
   Plan en `informes/PLAN_QWEN_IMAGE21_2026-12-06.md` (no se publica).
-- **Vídeo con Wan 2.2 T2V-A14B, en curso** (empezado el 2026-12-24, rama `wan22` en motor y conversor):
+- **Vídeo con Wan 2.2 T2V-A14B, aparcado** (empezado el 2026-12-24, rama `wan22` en motor y conversor, sin fusionar):
+  - Aparcado el 2026-12-26, decidido con el usuario tras probarlo en el portátil: funciona, pero el resultado no es el que
+    esperaba, por límites del modelo y no del motor. Tampoco se hace la edición ni el vídeo a partir de una foto. No va en
+    `main`, en las releases ni en el catálogo de Hex. No retomarlo hasta que lo pida.
+  - El HNF local del equipo Linux se borró ese día; el mismo fichero (SHA-256 `2b7bfd5b…`) está en
+    `hex-community/wan2.2-t2v-a14b`. Hace falta bajarlo para `Wan22PipelineTest` y `RuntimeVideoTest`.
   - Hecho: texto a vídeo en 4 pasos de principio a fin, hasta MP4 (`wan22_generate`). Apache 2.0. Piezas y
-    cifras en el README; HNF en el §27 de `docs/HNFV10.md` del conversor. Checkpoint en
-    `~/Documentos/modelos/Wan2.2-T2V-A14B`, volcados en `~/Documentos/ref_wan22/` del equipo Linux.
+    cifras en el README; HNF en el §27 de `docs/HNFV10.md` del conversor. Volcados en
+    `~/Documentos/ref_wan22/` del equipo Linux. El checkpoint se borró el 2026-12-25 por espacio: en
+    `~/Documentos/modelos/Wan2.2-T2V-A14B` quedan las LoRA y `REVISION` (repositorio, commit y tipos de los pesos), para
+    volver a bajarlo si hay que reconvertir o sacar otra referencia.
   - El «MoE» es por pasos: dos DiT de 14B, cada uno con los suyos. Nada que ver con la caché de expertos: los
     bloques van siempre desde la RAM con `HostWeightStreamer`, y tenerlos en VRAM no lo haría más rápido.
   - Receta de los DiT (2026-12-25, idea del usuario: HQ52 en las capas delicadas): HQ8, HQ52 o HQ44 por matriz y tramo de
