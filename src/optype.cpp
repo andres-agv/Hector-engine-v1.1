@@ -218,6 +218,7 @@ void OpTypeRegistry::register_builtins() {
             {"wan_geglu_scale", 2, 2},       // gate y up FP32; salida FP16 escalada por fila
             {"wan_text_attention", 5, 5},    // q, k, v, cubos, sesgo relativo
             {"wan_cross_attention", 3, 3},
+            {"wan_put_columns", 1, 1},       // copia la entrada en las primeras columnas de la salida
             {"wan_euler", 1, 1}}) {          // la salida son los latentes FP32; velocidad
         info = OpTypeInfo{}; info.name = name; info.category = "wan22";
         info.min_inputs = uint8_t(low); info.max_inputs = uint8_t(high);

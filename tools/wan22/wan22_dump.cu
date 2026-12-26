@@ -1,6 +1,6 @@
 // Wan 2.2 en el motor frente a la referencia de tools/wan22/wan22_ref.py.
 //
-//     wan22_dump <modelo.hnf> <carpeta de la referencia> [texto | dit | vae] [motor]
+//     wan22_dump <modelo.hnf> <carpeta de la referencia> [texto | dit | vae | foto] [motor]
 //
 // texto (por defecto): los ids de la referencia (input_ids.npy) por el UMT5 del motor; compara las
 // capas volcadas (text_layerK.npy) y el resultado (prompt_embeds.npy): ‖motor − ref‖ / ‖ref‖. Deja el suyo en <carpeta>/motor/prompt_embeds.npy.
@@ -13,6 +13,9 @@
 // vae: decodifica los latentes de la referencia (latents_final.npy) y compara cada cuadro con los suyos
 // (video.npy): PSNR. Con «motor» detrás, los de motor/latents_final.npy (lo que dejó `dit`). Deja los
 // cuadros en <carpeta>/motor/video.rgb (RGB de 8 bits seguido).
+//
+// foto (I2V): la foto ya encajada de la referencia (photo.npy) por el codificador del VAE; compara cada cuadro latente con
+// los suyos (los 16 últimos canales de condition.npy). En I2V, `dit` usa condition.npy.
 //
 // Con un HNF recortado (hnf10 convert --bloques N) solo se miran los bloques.
 #include "engine.hpp"
@@ -84,6 +87,10 @@ int run_dit(Engine& engine, HnfLoader& loader, const fs::path& ref, bool own_tex
     dit.set_loras(&loras);
     dit.prepare(engine, config, uint32_t(noise.shape.at(1)), uint32_t(noise.shape.at(2)), uint32_t(noise.shape.at(3)));
     dit.set_latents(engine, std::vector<float>(noise.data.begin(), noise.data.end()));
+    if (Wan22Dit::condition_channels(config)) {
+        const Npy condition = read_npy(ref / "condition.npy");
+        dit.set_condition(engine, std::vector<float>(condition.data.begin(), condition.data.end()));
+    }
     const std::vector<float> sigmas = Wan22Dit::sigmas(config);
     std::printf("DiT: %u puestos, %u pasos\n", dit.tokens(), dit.steps());
     const bool forced = std::getenv("WAN_FORZAR") != nullptr;
@@ -175,11 +182,37 @@ int run_vae(Engine& engine, HnfLoader& loader, const fs::path& ref, bool mine) {
     return 0;
 }
 
+int run_photo(Engine& engine, HnfLoader& loader, const fs::path& ref) {
+    if (!loader.load_block(BLOCK_AUTOENCODER, engine)) throw std::runtime_error("no cargo el VAE: " + loader.last_error());
+    const Npy photo = read_npy(ref / "photo.npy"), condition = read_npy(ref / "condition.npy");
+    const uint32_t T = uint32_t(condition.shape.at(1)), h = uint32_t(condition.shape.at(2)), w = uint32_t(condition.shape.at(3));
+    Wan22Vae vae;
+    vae.prepare(engine, loader.config());
+    std::printf("VAE: %.0f MB para codificar\n", vae.encode_bytes(h, w) / 1048576.0);
+    const auto t0 = Clock::now();
+    const std::vector<float> mine = vae.encode_photo(engine, std::vector<float>(photo.data.begin(), photo.data.end()), T, h, w);
+    const double ms = ms_since(t0);
+    const size_t frame = size_t(h) * w, z = mine.size() / (T * frame), skip = condition.data.size() - mine.size();
+    for (uint32_t t = 0; t < T; ++t) {
+        double error = 0, total = 0;
+        for (size_t c = 0; c < z; ++c)
+            for (size_t p = 0; p < frame; ++p) {
+                const size_t i = (c * T + t) * frame + p;
+                const double want = condition.data[skip + i], d = mine[i] - want;
+                error += d * d;
+                total += want * want;
+            }
+        std::printf("  cuadro latente %2u: %.5f\n", t, std::sqrt(error / total));
+    }
+    std::printf("%u cuadros latentes en %.0f ms\n", T, ms);
+    return 0;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
     if (argc < 3) {
-        std::fprintf(stderr, "uso: wan22_dump <modelo.hnf> <carpeta de la referencia> [texto | dit | vae] [motor]\n");
+        std::fprintf(stderr, "uso: wan22_dump <modelo.hnf> <carpeta de la referencia> [texto | dit | vae | foto] [motor]\n");
         return 2;
     }
     try {
@@ -195,6 +228,7 @@ int main(int argc, char** argv) {
         if (mode == "texto") return run_text(engine, loader, argv[2]);
         if (mode == "dit") return run_dit(engine, loader, argv[2], own);
         if (mode == "vae") return run_vae(engine, loader, argv[2], own);
+        if (mode == "foto") return run_photo(engine, loader, argv[2]);
         throw std::runtime_error("modo desconocido: " + mode);
     } catch (const std::exception& e) {
         std::fprintf(stderr, "error: %s\n", e.what());

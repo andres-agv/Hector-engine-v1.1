@@ -7,6 +7,7 @@
 #include <chrono>
 #include <random>
 #include <stdexcept>
+#include <tuple>
 
 namespace helios {
 namespace {
@@ -154,14 +155,31 @@ void Wan22Pipeline::load_expert(Engine& engine, uint32_t expert, const ImageProg
     dit_.set_streamer(streamer_.get());
 }
 
-std::vector<float> Wan22Pipeline::denoise(Engine& engine, const Wan22Request& request, uint32_t t, uint32_t h, uint32_t w, Wan22Video& out) {
+std::vector<float> Wan22Pipeline::encode_photo(Engine& engine, const Wan22Request& request, uint32_t t, uint32_t h, uint32_t w) {
+    report_progress(request.progress, "photo", 0, t);
+    if (!loader_.is_block_loaded(BLOCK_AUTOENCODER)) load_in_ram(engine, BLOCK_AUTOENCODER, {}, "");
+    require(vae_.encode_bytes(h, w), "leer la foto");
+    const std::vector<float> latents = vae_.encode_photo(engine, wan22_fit_photo(request.photo, w * vae_.scale(), h * vae_.scale()), t, h, w,
+                                                         [&](uint32_t done) { report_progress(request.progress, "photo", done, t); });
+    vae_.release(engine);
+    drop(engine, BLOCK_AUTOENCODER);   // hasta el final no vuelve a hacer falta
+    // Delante, la máscara: 1 en el cuadro latente de la foto.
+    const size_t frame = size_t(h) * w, channels = Wan22Dit::condition_channels(config_), mask = channels - latents.size() / (t * frame);
+    std::vector<float> out(channels * t * frame, 0.0f);
+    for (size_t c = 0; c < mask; ++c) std::fill_n(out.begin() + std::ptrdiff_t(c * t * frame), frame, 1.0f);
+    std::copy(latents.begin(), latents.end(), out.begin() + std::ptrdiff_t(mask * t * frame));
+    return out;
+}
+
+std::vector<float> Wan22Pipeline::denoise(Engine& engine, const Wan22Request& request, const std::vector<float>& condition, uint32_t t, uint32_t h, uint32_t w, Wan22Video& out) {
     dit_.set_loras(&loras_);
     dit_.prepare(engine, config_, t, h, w);
-    std::vector<float> noise(size_t(config_.get<int64_t>("dit_in_channels", 0)) * t * h * w);
+    std::vector<float> noise(size_t(Wan22Dit::latent_channels(config_)) * t * h * w);
     std::mt19937_64 rng(request.seed);
     std::normal_distribution<float> normal(0.0f, 1.0f);
     for (float& x : noise) x = normal(rng);
     dit_.set_latents(engine, noise);
+    if (!condition.empty()) dit_.set_condition(engine, condition);
     const std::vector<float> sigmas = Wan22Dit::sigmas(config_);
     out.steps = dit_.steps();
     report_progress(request.progress, "denoise", 0, out.steps);
@@ -213,8 +231,17 @@ Wan22Video Wan22Pipeline::generate(Engine& engine, const Wan22Request& request) 
     Wan22Video out;
     const auto pick = [&](uint32_t asked, const char* key) { return asked ? asked : uint32_t(config_.get<int64_t>(key, 0)); };
     const uint32_t multiple = std::max<uint32_t>(uint32_t(config_.get<int64_t>("video_size_multiple", 16)), 1), times = vae_.scale_temporal();
-    out.width = pick(request.width, "video_default_width") / multiple * multiple;
-    out.height = pick(request.height, "video_default_height") / multiple * multiple;
+    if (from_photo() && request.photo.empty()) throw std::runtime_error("este modelo parte de una foto: falta");
+    if (!from_photo() && !request.photo.empty()) throw std::runtime_error("este modelo solo genera desde texto: no admite fotos");
+    if (from_photo()) {
+        const uint64_t area = uint64_t(pick(0, "video_default_width")) * pick(0, "video_default_height");
+        std::tie(out.width, out.height) = wan22_size_for(request.photo, area, multiple, request.width, request.height);
+    } else {
+        out.width = pick(request.width, "video_default_width");
+        out.height = pick(request.height, "video_default_height");
+    }
+    out.width = out.width / multiple * multiple;
+    out.height = out.height / multiple * multiple;
     const uint32_t frames = pick(request.frames, "video_default_frames");
     if (!out.width || !out.height || !frames) throw std::runtime_error("vídeo demasiado pequeño");
     const uint32_t t = (frames - 1) / times + 1, h = out.height / vae_.scale(), w = out.width / vae_.scale();
@@ -230,13 +257,20 @@ Wan22Video Wan22Pipeline::generate(Engine& engine, const Wan22Request& request) 
     const uint64_t rows = std::max<uint64_t>(uint64_t(t) * h * w / 4, 512);   // parches de 2×2
     require(Wan22Dit::working_bytes(config_, t, h, w) + 2 * (block + loras_.largest_block_bytes()) + rows * loras_.max_rank() * 2, "el modelo de difusión");
     require(vae_.decode_bytes(h, w), "pasar los latentes a imagen");
+    if (from_photo()) require(vae_.encode_bytes(h, w), "leer la foto");
     spill_ = VramSpillWatch();
     try {
+        std::vector<float> condition;
+        if (from_photo()) {
+            const auto reading = Clock::now();
+            condition = encode_photo(engine, request, t, h, w);
+            out.photo_ms = ms_since(reading);
+        }
         report_progress(request.progress, "encode", 0, 1);
         const auto start = Clock::now();
         encode(engine, request.prompt, out);
         out.encode_ms = ms_since(start);
-        const std::vector<float> latents = denoise(engine, request, t, h, w, out);
+        const std::vector<float> latents = denoise(engine, request, condition, t, h, w, out);
         const auto decoding = Clock::now();
         decode(engine, request, latents, t, h, w, out);
         out.decode_ms = ms_since(decoding);

@@ -1,7 +1,8 @@
-// Wan 2.2 A14B de principio a fin con un HNF real (Wan22PipelineTest), en pequeño (320×192, 17 cuadros):
+// Wan 2.2 A14B de principio a fin con un HNF real (Wan22PipelineTest con el T2V, Wan22PhotoPipelineTest con el I2V), en pequeño (320×192, 17 cuadros):
 // el vídeo tiene contenido y se mueve sin saltos; la misma semilla da los mismos bytes, también leyendo
 // los modelos del disco de uno en uno y el codificador por capas; otra semilla da otro vídeo; y tras
-// cancelar a medias se puede seguir. Con una LoRA sintética sale otro vídeo, y al quitarla, el de antes.
+// cancelar a medias se puede seguir. En I2V, además, el primer cuadro es la foto, sin foto se niega y otra da otro vídeo.
+// Con una LoRA sintética sale otro vídeo, y al quitarla, el de antes.
 //
 //     test_wan22_pipeline <wan2.2.hnf>
 #include "engine.hpp"
@@ -29,6 +30,23 @@ double psnr(const std::vector<uint8_t>& a, const std::vector<uint8_t>& b) {
     double mse = 0;
     for (size_t i = 0; i < a.size(); ++i) mse += (double(a[i]) - b[i]) * (double(a[i]) - b[i]);
     return 10.0 * std::log10(255.0 * 255.0 / std::max(mse / double(a.size()), 1e-12));
+}
+
+// Un sol sobre un prado, con el sol en `sun` (de 0 a 1).
+Wan22Photo fake_photo(double sun) {
+    Wan22Photo photo;
+    photo.width = 640;
+    photo.height = 384;
+    photo.rgb.resize(size_t(640) * 384 * 3);
+    for (uint32_t y = 0; y < 384; ++y)
+        for (uint32_t x = 0; x < 640; ++x) {
+            uint8_t* p = photo.rgb.data() + (size_t(y) * 640 + x) * 3;
+            const double dx = x - sun * 640, dy = double(y) - 100;
+            if (dx * dx + dy * dy < 50 * 50) p[0] = 255, p[1] = 220, p[2] = 90;
+            else if (y < 240) p[0] = uint8_t(60 + y / 3), p[1] = uint8_t(110 + y / 3), p[2] = 210;
+            else p[0] = 50, p[1] = uint8_t(170 - (y - 240) / 2), p[2] = 40;
+        }
+    return photo;
 }
 
 void set_env(const char* name, const char* value) {
@@ -79,12 +97,20 @@ int main(int argc, char** argv) {
             frames.push_back(rgb);
         };
         std::vector<uint8_t> first_file;
+        bool from_photo = false;
         std::vector<std::vector<uint8_t>> first, with_lora;
         const std::filesystem::path lora_file = std::filesystem::temp_directory_path() / "helios_wan22_lora_prueba.safetensors";
         const std::string lora = fake_lora(lora_file.string());
         {
             Wan22Pipeline pipeline;
             pipeline.open(engine, argv[1]);
+            if ((from_photo = pipeline.from_photo())) {
+                bool refused = false;
+                try { pipeline.generate(engine, request); } catch (const std::exception&) { refused = true; }
+                require(refused && frames.empty(), "sin foto no se negó");
+                request.prompt = "The sun moves across the sky over a meadow, clouds drift by";
+                request.photo = fake_photo(0.3);
+            }
             const Wan22Video video = pipeline.generate(engine, request);
             require(video.width == 320 && video.height == 192 && video.frames == 17 && frames.size() == 17 && video.steps == 4, "tamaño del vídeo");
             for (size_t f = 0; f < frames.size(); ++f) {
@@ -99,6 +125,14 @@ int main(int argc, char** argv) {
                 require(step > 14 && step < 60, "del cuadro " + std::to_string(f - 1) + " al siguiente hay " + std::to_string(step) + " dB: salta o no se mueve");
             }
             first = frames;
+            if (from_photo) {
+                const std::vector<float> want = wan22_fit_photo(request.photo, 320, 192);
+                std::vector<uint8_t> shown(frames[0].size());
+                for (size_t i = 0; i < shown.size(); ++i) shown[i] = uint8_t(std::lround((want[(i % 3) * 320 * 192 + i / 3] + 1) * 127.5f));
+                const double same = psnr(frames[0], shown);
+                std::printf("el primer cuadro, a %.1f dB de la foto\n", same);
+                require(same > 22, "el primer cuadro no es la foto");
+            }
             first_file = video.mp4;
 
             request.progress = [](const char* phase, uint32_t done, uint32_t) { return !(std::string(phase) == "denoise" && done == 1); };
@@ -112,7 +146,15 @@ int main(int argc, char** argv) {
             pipeline.generate(engine, request);
             const double seeds = psnr(frames[8], first[8]);
             std::printf("otra semilla: %.1f dB con la primera\n", seeds);
-            require(seeds < 25, "otra semilla da casi el mismo vídeo");
+            // Desde una foto, las semillas se parecen más: comparten la escena.
+            require(seeds < (from_photo ? 40 : 25), "otra semilla da casi el mismo vídeo");
+            if (from_photo) {
+                frames.clear();
+                request.photo = fake_photo(0.7);
+                pipeline.generate(engine, request);
+                require(psnr(frames[8], first[8]) < 25, "otra foto da casi el mismo vídeo");
+                request.photo = fake_photo(0.3);
+            }
 
             frames.clear();
             request.seed = 1;

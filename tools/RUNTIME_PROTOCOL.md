@@ -387,7 +387,7 @@ Medido en una RTX 5070 Laptop de 8 GB, 1024²: hex-image 21 s la primera imagen 
 
 ## Modelos de vídeo (2026-12-25)
 
-Si el HNF declara `video_family` (`wan22`: Wan 2.2 T2V-A14B en 4 pasos), `helios_runtime --model <hnf>`
+Si el HNF declara `video_family` (`wan22`: Wan 2.2 A14B en 4 pasos, el T2V, solo desde texto, o el I2V, desde una foto y texto), `helios_runtime --model <hnf>`
 arranca en modo vídeo, que funciona como el de imagen: `ready` sale enseguida, con `model.kind: "video"`, y
 los pesos se leen con el primer vídeo. Un runtime anterior a este cambio no sabe abrir estos HNF.
 
@@ -395,15 +395,20 @@ los pesos se leen con el primer vídeo. Un runtime anterior a este cambio no sab
 {"type":"ready","protocol":2,"model":{"kind":"video","architecture":"wan22","max_seq_len":0, …,
  "video":{"default_width":832,"default_height":480,"default_frames":81,"fps":16,"size_multiple":16,
           "min_size":192,"max_pixels":921600,"frames_multiple":4,"max_frames":81,"default_steps":4,
-          "steps_fixed":true,"references":false,"loras":true,"max_loras":8}}}
+          "steps_fixed":true,"references":false,"photo_required":false,"loras":true,"max_loras":8}}}
 ```
 
 | Petición | Campos | Terminal |
 |---|---|---|
-| `video` | `prompt`, `width`, `height`, `frames`, `seed`, `quality`, `loras` (todos opcionales salvo `prompt`) | `video_result` o `error` |
+| `video` | `prompt`, `attachment_ids`, `width`, `height`, `frames`, `seed`, `quality`, `loras` (todos opcionales salvo `prompt` y, si `photo_required`, `attachment_ids`) | `video_result` o `error` |
 | `attachment`, `attachment_drop`, `cancel`, `status`, `shutdown` | como en texto | como en texto |
 | `turn` | — | `error: not_text_model` |
 
+- `attachment_ids`: con `photo_required` (el I2V), el id de una sola foto (`rgb8` o `rgba8`; lo transparente se ve sobre blanco), que
+  será el primer cuadro; el `prompt` dice lo que pasa después: qué hace quien sale y qué hace la cámara. La foto se consume cuando
+  el vídeo sale; si se cancela o falla, sigue ahí para reintentar. En el T2V `references` y `photo_required` son `false` y no se admite.
+  Con foto, si faltan `width` y `height` el vídeo toma su proporción (entre 1:3 y 3:1) con el área del tamaño por defecto, y si
+  falta uno, sale del otro; si se dan los dos, la foto se recorta al centro.
 - `width`/`height`: múltiplos de `size_multiple`, de `min_size` en adelante y hasta `max_pixels` en total
   (1280×720 o 720×1280). `frames`: un múltiplo de `frames_multiple` más uno, hasta `max_frames`; la duración es
   `frames / fps`. Lo que falte o sea 0, por defecto. Lo que no cuadre no se redondea: `error: invalid_size`.
@@ -423,9 +428,9 @@ los pesos se leen con el primer vídeo. Un runtime anterior a este cambio no sab
   aplicar, `error: invalid_lora` con el motivo, casi siempre antes de empezar (se leen las cabeceras; un
   peso no válido sale al cargarla). Las LoRA de velocidad (4 pasos) ya van en el HNF: no se piden.
   Se quedan en la RAM mientras se pidan las mismas; cambiar la fuerza no las relee.
-- Progreso: `{"type":"progress","request_id":"v1","phase":"encode|load|denoise|decode","step":1,"steps":4,"fraction":0.41}`.
+- Progreso: `{"type":"progress","request_id":"v1","phase":"photo|encode|load|denoise|decode","step":1,"steps":4,"fraction":0.41}`.
   `fraction` es lo hecho de la fase, de 0 a 1. En `denoise`, `step` son los pasos acabados, pero hay un aviso por
-  bloque (40 por paso, uno cada medio segundo a 480p); en `decode`, uno por cuadro. `load` solo sale si hay que leer un modelo del disco, y puede
+  bloque (40 por paso, uno cada medio segundo a 480p); en `decode`, uno por cuadro. `photo` solo sale en el I2V, la primera, con un aviso por cuadro latente. `load` solo sale si hay que leer un modelo del disco, y puede
   salir entre dos avisos de `denoise` (si en la RAM no caben los dos, en cada vídeo).
 - `cancel`: como en imagen, pero en `denoise` para al acabar el bloque en curso, sin esperar al paso. El
   codificador (unos segundos) y la carga de un modelo no se cortan a medias.
@@ -434,13 +439,13 @@ los pesos se leen con el primer vídeo. Un runtime anterior a este cambio no sab
 ```json
 {"type":"video_result","request_id":"v1","kind":"mp4","width":832,"height":480,"frames":81,"fps":16,
  "bytes":2411724,"seed":7,"steps":4,"loras":1,
- "timings":{"encode_ms":6700,"load_ms":28000,"denoise_ms":72000,"decode_ms":16000,"total_ms":123000},
+ "timings":{"photo_ms":0,"encode_ms":6700,"load_ms":28000,"denoise_ms":72000,"decode_ms":16000,"total_ms":123000},
  "spilled_mib":0}
 ```
 
 - Errores: `insufficient_vram` e `insufficient_ram` (el mensaje dice cuánto pide y cuánto hay), `invalid_size`,
   `invalid_lora`, `invalid_request` (falta `prompt`, o `seed` o `quality` no valen), `references_unsupported`
-  (llegaron `attachment_ids`: este modelo no parte de una imagen), `cancelled` y `video_failed`, que es también lo
+  (llegaron `attachment_ids` y el modelo es el T2V), `photo_required` (el I2V sin foto, o con más de una), `unknown_attachment`, `cancelled` y `video_failed`, que es también lo
   que sale en una tarjeta sin NVENC.
 - Es otro proceso, como el de imagen: el cliente cierra el modelo de texto antes. Los modelos de vídeo se quedan
   en la RAM (unos 20 GB) hasta el `shutdown`.
