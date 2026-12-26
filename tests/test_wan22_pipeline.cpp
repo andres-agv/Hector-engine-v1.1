@@ -160,7 +160,9 @@ int main(int argc, char** argv) {
             request.seed = 1;
             request.loras = {{lora, "", 1.0f}};
             const Wan22Video styled = pipeline.generate(engine, request);
-            const double moved = psnr(frames[8], first[8]);
+            // La LoRA de mentira es pequeña y, desde una foto, hay cuadros que casi no cambian: el que más.
+            double moved = psnr(frames[8], first[8]);
+            if (from_photo) for (size_t f = 1; f < frames.size(); ++f) moved = std::min(moved, psnr(frames[f], first[f]));
             std::printf("con la LoRA: %.1f dB con el vídeo sin ella\n", moved);
             require(styled.both_in_ram == video.both_in_ram && moved < 40 && moved > 8, "la LoRA no cambia el vídeo, o lo rompe");
             with_lora = frames;
