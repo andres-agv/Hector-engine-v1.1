@@ -339,7 +339,7 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
   - `HostRamTest` lleva los casos, y que no se dé por buena con una CPU lenta ni sin medida. Sin probar en
     el portátil, la 2080 Ti, Linux ni con expertos NVFP4 (la CPU se mide siempre en hq44). Con la CPU el
     prompt corto tarda el doble (1,0 frente a 0,55 s en el Gemma) y el primer turno lee del disco.
-- **Perfil de expertos y precarga** (2026-12-18, rama `perfil-expertos`, sin fusionar;
+- **Perfil de expertos y precarga** (2026-12-18, en `main` desde el 2026-12-19;
   `src/expert_cache_profile.cpp`):
   - Perfil: `HELIOS_PERFIL_EXPERTOS_GUARDAR=<fichero>` cuenta en decode los usos de cada experto y los
     guarda al cerrar; `HELIOS_PERFIL_EXPERTOS=<fichero>` llena la VRAM al cargar con los más usados de
@@ -354,7 +354,7 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
   - Llenar primero con los de siempre y cambiarlos después sale peor: lo cambiado sale de la caché de
     disco (los expertos se leen con `POSIX_FADV_DONTNEED`).
   - `RuntimeMiniCPM5Test` carga un perfil en completa, reserva y mapeo y exige el mismo texto.
-- **Intercambio sin parar la GPU** (2026-12-19, rama `expertos-sin-parar`, sin fusionar): con reserva o copia
+- **Intercambio sin parar la GPU** (2026-12-19, en `main`): con reserva o copia
   completa e intercambio antes de calcular (`fetch_reserve`, `fetch_complete`):
   - el experto que sale baja a la reserva por un stream propio y se queda legible en su hueco hasta que acaba
     (`settle_downs`); cada capa deja dos huecos libres en vez de uno. `HELIOS_RESERVA_BAJADA=0` vuelve a lo de antes;
@@ -371,7 +371,7 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
   - Pruebas: `Gemma4MoeTest` compara las dos pasadas con la pasada única en cinco repartos, con la subida
     retrasada a propósito (sin la espera al evento falla); `RuntimeReservaTest` exige con el Gemma 26B el mismo
     texto intercambiando antes y después.
-- **Prefill corto con los expertos de RAM en la CPU** (2026-12-19, rama `prefill-corto`, sin fusionar, **apagado por
+- **Prefill corto con los expertos de RAM en la CPU** (2026-12-19, en `main` desde el 2026-12-20, **apagado por
   defecto**; `HELIOS_PREFILL_CPU=1` lo enciende):
   - en un prompt corto casi todos los expertos de cada capa salen elegidos y la GPU leía los que no están en VRAM
     por PCIe dentro del GEMV: ~0,6 de los ~1,1 s que tardaba un mensaje de 40 tokens con el Qwen4 en la 2080 Ti;
@@ -592,7 +592,7 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
   `dit_check.cu` de esa carpeta corre el DiT del motor con la entrada de la referencia. Con el DiT
   en HQ8 se aparta un 0,45 % en el primer paso; con `hq31_g16`, un 9-22 % (cuantización), y a ojo
   las imágenes salen bien. A 1024² en la 4070 Ti, 9,1 s el DiT. Sin probar en 8 GB ni en Windows.
-- **Tres niveles: VRAM, RAM y disco** (2026-12-22, rama `expertos-tres-niveles`, sin fusionar;
+- **Tres niveles: VRAM, RAM y disco** (2026-12-22, en `main`;
   `src/expert_cache_disk.*`, `src/direct_file.*`): si la reserva no cabe en la RAM, el modo `disco` la usa entera como
   segunda caché y deja el resto en el fichero.
   - Es la reserva con menos sitios que expertos: el intercambio con la VRAM sigue siendo `fetch_reserve`, y
