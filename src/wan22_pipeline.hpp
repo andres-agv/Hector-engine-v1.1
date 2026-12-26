@@ -72,7 +72,7 @@ private:
     void decode(Engine& engine, const Wan22Request& request, const std::vector<float>& latents, uint32_t t, uint32_t h, uint32_t w, Wan22Video& out);
     // Deja en la RAM los bloques del modelo `expert` (los dos si caben) y en la VRAM, lo suelto.
     void load_expert(Engine& engine, uint32_t expert, const ImageProgress& progress, Wan22Video& out);
-    void load_in_ram(Engine& engine, BlockID block, const std::vector<std::string>& ram_prefixes, const std::string& only);
+    void load_in_ram(Engine& engine, BlockID block, const std::vector<std::string>& ram_prefixes, const std::vector<std::string>& only);
     void drop(Engine& engine, BlockID block);
     void release_work(Engine& engine);
 
