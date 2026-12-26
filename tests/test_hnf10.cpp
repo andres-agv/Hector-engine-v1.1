@@ -65,6 +65,13 @@ int main(int argc, char** argv) {
     // Una cabecera «en curso» rechaza el fichero aunque la anterior esté completa.
     CHECK(!read(dir / "in_progress.hnf", c, error));
     CHECK(error.find("en curso") != std::string::npos);
+    // La herramienta que lo está editando sí lo abre, y ve qué tensores se declararon.
+    {
+        std::ifstream f(dir / "in_progress.hnf", std::ios::binary);
+        hnf10::Contents edited;
+        CHECK(hnf10::read(f, edited, error, true) && edited.state == 2);
+        CHECK(edited.touched == std::vector<std::string>{"text.layer1.moe.experts.down.weight"});
+    }
 
     // Cabecera B rota: vuelve a la A, secuencia 1.
     CHECK(read(damaged(small, "b-rota", 512 + 100, 4), c, error) && c.sequence == 1);
