@@ -55,6 +55,8 @@ struct Property {
 struct Contents {
     uint64_t sequence = 0, file_size = 0;
     uint32_t state = 0;            // 1 completo, 2 en curso (solo con allow_in_progress)
+    // En curso: los tensores que declaró `hnf10 begin-edit`. Al sellar, si cambió otro, el fichero no se admite.
+    std::vector<std::string> touched;
     std::vector<Component> components;
     std::vector<Tensor> tensors;
     std::vector<Property> properties;

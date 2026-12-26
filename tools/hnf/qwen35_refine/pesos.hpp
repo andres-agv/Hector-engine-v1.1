@@ -4,6 +4,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -41,5 +42,17 @@ struct Matrix {
 // La matriz `text.layer<layer>.<part>.weight` en HQ44 o hq31_g16, o una vacía (rows == 0) si no
 // está o va en otro formato.
 Matrix matrix_named(const hnf10::Contents& index, uint32_t layer, const std::string& part);
+
+// Lo que se va a refinar en las capas [0, layers): los nombres, y cuántas matrices de esos mismos sitios se quedan
+// como están por su formato (dtype → matrices).
+struct Plan {
+    std::vector<std::string> names;
+    std::map<std::string, uint32_t> skipped;
+};
+Plan plan_refine(const hnf10::Contents& index, uint32_t layers, bool attention);
+
+// Lanza un error si no hay nada que refinar o si `edited`, la copia en curso, no declara alguna de esas matrices:
+// `hnf10 seal` rechazaría el fichero al final, tras horas de refinado.
+void check_plan(const Plan& plan, const hnf10::Contents& edited, bool attention);
 
 }  // namespace helios::qwen35_refine

@@ -28,7 +28,8 @@
 //
 // Solo cambian los bytes de los códigos, en las mismas posiciones: el tamaño y el layout
 // del HNF no cambian. La salida no se crea aquí: `hnf10 begin-edit --from entrada --to
-// salida --touch .m` la copia y la deja «en curso»; al terminar, `hnf10 seal salida
+// salida --touch .m` (con --attn 1, `--touch .m,.attn.,.lin.`) la copia y la deja «en curso»; antes de empezar se
+// comprueba que declara todo lo que se va a refinar. Al terminar, `hnf10 seal salida
 // --record salida.refine/record.json`. Las capas se cargan siempre de la entrada.
 //
 // La calibración son ficheros .txt, que se parten en documentos de MAX_DOC tokens con el
@@ -62,10 +63,10 @@ using refine::seconds_since;
 
 namespace {
 
-// La salida tiene que ser una copia en edición de la entrada, con el mismo índice.
-void check_output(const fs::path& output_path, const hnf10::Contents& index) {
+// La salida tiene que ser una copia en edición de la entrada, con el mismo índice. Devuelve sus metadatos.
+hnf10::Contents check_output(const fs::path& output_path, const hnf10::Contents& index) {
     std::string error;
-    if (!fs::exists(output_path)) throw std::runtime_error("crea antes la salida con: hnf10 begin-edit --from entrada --to salida --touch .m");
+    if (!fs::exists(output_path)) throw std::runtime_error("crea antes la salida con: hnf10 begin-edit --from entrada --to salida --touch .m (con --attn 1, --touch .m,.attn.,.lin.)");
     std::ifstream out(output_path, std::ios::binary);
     hnf10::Contents edited;
     if (!hnf10::is_hnf10(out) || !hnf10::read(out, edited, error, true)) throw std::runtime_error("salida: " + error);
@@ -75,6 +76,7 @@ void check_output(const fs::path& output_path, const hnf10::Contents& index) {
         if (edited.tensors[i].name != index.tensors[i].name || edited.tensors[i].offset != index.tensors[i].offset ||
             edited.tensors[i].size != index.tensors[i].size)
             throw std::runtime_error("la salida no tiene el índice de la entrada: " + edited.tensors[i].name);
+    return edited;
 }
 
 // Pone en el motor los bytes que la salida ya tiene para las matrices refinables de la capa
@@ -164,7 +166,6 @@ int main(int argc, char** argv) try {
     }
     if (!usage_only && (model_dir.empty() || calibration_dir.empty())) throw std::runtime_error("faltan --model o --calibration");
     const fs::path work_dir = usage_only ? fs::path() : fs::path(output_path.string() + ".refine");
-    if (!usage_only) fs::create_directories(work_dir);
     const auto start = std::chrono::steady_clock::now();
 
     hnf10::Contents index;
@@ -173,7 +174,8 @@ int main(int argc, char** argv) try {
         std::string error;
         if (!hnf10::read(in, index, error)) throw std::runtime_error(error);
     }
-    if (!usage_only) check_output(output_path, index);
+    hnf10::Contents edited;
+    if (!usage_only) edited = check_output(output_path, index);
 
     std::string layer_types;
     const ArchDescriptor arch = probe_architecture(input_path.string(), layer_types);
@@ -185,6 +187,14 @@ int main(int argc, char** argv) try {
     if (arch.activation != ActivationType::SILU) throw std::runtime_error("la MLP de esta familia es SiLU; el HNF dice otra cosa");
     if (usage_only && !arch.moe_experts) throw std::runtime_error("--usage es para un MoE");
     if (attention && arch.has_hc()) throw std::runtime_error("--attn no lleva hyper-connections (Qwen4)");
+    if (!usage_only) {
+        const Plan plan = plan_refine(index, end_layer, attention);
+        check_plan(plan, edited, attention);
+        std::cerr << plan.names.size() << " matrices por refinar";
+        for (const auto& [dtype, count] : plan.skipped) std::cerr << "; " << count << " en " << dtype << " se quedan como están";
+        std::cerr << std::endl;
+        fs::create_directories(work_dir);
+    }
     const std::unique_ptr<Checkpoint> checkpoint = usage_only ? nullptr : std::make_unique<Checkpoint>(model_dir);
 
     const HTFTokenizer* tokenizer = meta.tokenizer("text");

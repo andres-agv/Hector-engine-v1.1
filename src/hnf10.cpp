@@ -304,6 +304,28 @@ bool read(std::ifstream& file, Contents& out, std::string& error, bool allow_in_
         }
         out.properties.push_back(std::move(x));
     }
+    if (best.state == 2) {
+        // La procedencia solo interesa aquí: su último paso es la edición abierta.
+        if (!sections.count(5)) { error = "HNFv10 en curso sin procedencia"; return false; }
+        In s{sections[5].first, sections[5].second, 0, strings, strings_size};
+        uint32_t state = 0;
+        for (uint32_t n = s.u32(), i = 0; i < n && s.ok; ++i) {
+            out.touched.clear();
+            s.u32(); state = s.u32(); s.s(); s.s(); s.s(); s.h(); s.h(); s.s();   // tipo; herramienta, versión, commit, identidades, calibración
+            for (uint32_t m = s.u32(), k = 0; k < m && s.ok; ++k) out.touched.push_back(s.s());
+            for (uint32_t m = s.u32(), k = 0; k < m && s.ok; ++k) {
+                s.s();
+                switch (s.u8()) {
+                    case 1: s.u8(); break;
+                    case 2: case 3: s.u64(); break;
+                    case 4: s.s(); break;
+                    case 5: s.take(s.u32()); break;
+                    default: s.ok = false;
+                }
+            }
+        }
+        if (!s.ok || s.pos != s.size || state != 2) { error = "procedencia mal formada en un HNFv10 en curso"; return false; }
+    }
     if (!p.ok || p.pos != p.size) { error = "sección de propiedades mal formada"; return false; }
     return true;
 }

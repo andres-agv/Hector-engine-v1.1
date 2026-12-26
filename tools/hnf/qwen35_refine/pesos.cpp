@@ -5,6 +5,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <set>
 #include <stdexcept>
 
 #include "../refine/ficheros.hpp"
@@ -87,6 +88,46 @@ Matrix matrix_named(const hnf10::Contents& index, uint32_t layer, const std::str
         if (m.stride() * m.experts != m.size) throw std::runtime_error(name + ": tamaño inesperado");
     }
     return m;
+}
+
+Plan plan_refine(const hnf10::Contents& index, uint32_t layers, bool attention) {
+    std::vector<std::string> parts{"mlp.gate", "mlp.up", "mlp.down", "moe.experts.gate_up", "moe.experts.down"};
+    if (attention)
+        for (const char* part : {"attn.q_proj", "attn.k_proj", "attn.v_proj", "attn.o_proj", "lin.qkv", "lin.z", "lin.out"}) parts.push_back(part);
+    std::map<std::string, std::string> dtypes;
+    for (const auto& t : index.tensors) dtypes[t.name] = t.dtype;
+    Plan plan;
+    for (uint32_t layer = 0; layer < layers; ++layer) {
+        const std::string prefix = "text.layer" + std::to_string(layer) + ".";
+        // El down de los expertos solo se refina detrás de su gate_up.
+        const bool experts = matrix_named(index, layer, "moe.experts.gate_up").rows > 0;
+        for (const std::string& part : parts) {
+            const auto found = dtypes.find(prefix + part + ".weight");
+            if (found == dtypes.end()) continue;
+            const Matrix m = matrix_named(index, layer, part);
+            if (m.rows && (part != "moe.experts.down" || experts)) plan.names.push_back(m.name);
+            else ++plan.skipped[found->second];
+        }
+    }
+    return plan;
+}
+
+void check_plan(const Plan& plan, const hnf10::Contents& edited, bool attention) {
+    if (plan.names.empty()) {
+        std::string formats;
+        for (const auto& [dtype, count] : plan.skipped) formats += (formats.empty() ? "" : ", ") + std::to_string(count) + " en " + dtype;
+        throw std::runtime_error("no hay nada que refinar: esta herramienta trata HQ44 y hq31_g16, y las matrices van " +
+                                 (formats.empty() ? "en otras capas o con otros nombres" : formats));
+    }
+    const std::set<std::string> touched(edited.touched.begin(), edited.touched.end());
+    size_t missing = 0;
+    std::string first;
+    for (const std::string& name : plan.names)
+        if (!touched.count(name) && !missing++) first = name;
+    if (missing)
+        throw std::runtime_error("la salida no se abrió para " + std::to_string(missing) + " de las " + std::to_string(plan.names.size()) +
+                                 " matrices que se van a refinar (la primera, " + first + ") y `hnf10 seal` la rechazaría: créala otra vez con --touch " +
+                                 (attention ? ".m,.attn.,.lin. (sin .lin. si el modelo no tiene capas lineales)" : ".m"));
 }
 
 }  // namespace helios::qwen35_refine
