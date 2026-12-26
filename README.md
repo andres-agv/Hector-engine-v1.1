@@ -202,8 +202,8 @@ safetensors; los convierte [Hector-convert-v10](https://github.com/andres-agv/He
   VRAM es de 7,4 GB; a 480p funciona con 4,1 GB libres. Si no cabe, se niega antes de empezar.
 
   `helios_runtime --model <hnf>` arranca con él en modo vídeo: petición `video`, LoRA por petición, progreso y
-  cancelación por bloque del modelo y el MP4 de vuelta ([contrato](tools/RUNTIME_PROTOCOL.md)). El HNF está en
-  `hex-community/wan2.2-t2v-a14b`.
+  cancelación por bloque del modelo y el MP4 de vuelta ([contrato](tools/RUNTIME_PROTOCOL.md)). Los HNF están en
+  `hex-community/wan2.2-t2v-a14b` y `hex-community/wan2.2-i2v-a14b`.
 
   `tools/wan22/wan22_ref.py` es la referencia (diffusers). El DiT en FP16 se aparta de ella un 0,06-0,11 %
   por bloque y el VAE da 66-68 dB. Con el HNF recomendado, en tres textos cada paso se aparta

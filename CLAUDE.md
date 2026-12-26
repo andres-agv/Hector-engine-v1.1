@@ -806,7 +806,7 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
     codificador del VAE y escribe `dit_in_channels` 36 y `dit_out_channels` 16 (el motor sabe por ahí que es I2V). Con
     `transformer_2/PENDIENTE` espera antes de leer el segundo DiT, para convertir con poco disco. §27 de `docs/HNFV10.md`.
   - HNF en `~/Documentos/modelos/hnf/wan2.2-i2v-a14b-4steps.v10.hnf` del equipo Linux (27,3 GB, receta del T2V, importancia medida con cuatro
-    fotos en `~/Documentos/ref_wan22_i2v/importancia`). Sin publicar. Del checkpoint quedan las LoRA y `REVISION`.
+    fotos en `~/Documentos/ref_wan22_i2v/importancia`). Publicado el 2026-12-26 en `hex-community/wan2.2-i2v-a14b` (SHA-256 `9068ad55…`). Del checkpoint quedan las LoRA y `REVISION`.
   - Motor: `src/wan22_photo.*`, `src/wan22_vae_encode.cpp`, op `wan_put_columns`; `--foto` en `wan22_generate`; en `helios_runtime`,
     `attachment_ids` con una foto y `photo_required` en `ready`.
   - Contra diffusers (`wan22_ref.py --foto`, por partes con `--etapa high|low`; volcados en `~/Documentos/ref_wan22_i2v/ref_*`): codificador
@@ -816,7 +816,7 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
     la chica conserva la cara; el caballero ataca, pero su espada pierde los dientes al moverse (en diffusers también).
   - A 1280×720×81: foto 20 s, pasos 265, VAE y H.264 37; pico de 7,2 GB contando el escritorio. El T2V publicado sigue pasando sus dos
     pruebas con estos cambios (`Wan22PipelineTest` y `RuntimeVideoTest`, a mano).
-  - Falta: el portátil de 8 GB, publicar el HNF y que la instancia de Hex ponga la foto en su interfaz.
+  - Falta: el portátil de 8 GB y que la instancia de Hex ponga la foto en su interfaz.
 - **Vídeo con Wan 2.2 T2V-A14B (solo texto), aparcado** (empezado el 2026-12-24, rama `wan22` en motor y conversor, sin fusionar):
   - Aparcado el 2026-12-26, decidido con el usuario tras probarlo en el portátil: funciona, pero el resultado no es el que
     esperaba, por límites del modelo y no del motor. Tampoco se hace la edición. No va en
