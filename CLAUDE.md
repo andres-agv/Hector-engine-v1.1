@@ -830,8 +830,8 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
   - **Pendiente:** varias referencias, escrito pero sin probar.
 
   Plan en `informes/PLAN_QWEN_IMAGE21_2026-12-06.md` (no se publica).
-- **Vídeo con Wan 2.2 I2V-A14B (foto + texto), en curso** (retomado el 2026-12-26 a petición del usuario; el motor, en `main` desde ese
-  día, y el conversor, en su rama `wan22`). Es lo que quería para Hex: dar una foto y decir qué pasa. Usa todo lo del T2V de abajo; lo propio:
+- **Vídeo con Wan 2.2 I2V-A14B (foto + texto), en curso** (retomado el 2026-12-26 a petición del usuario; motor y conversor, en `main` desde ese
+  día). Es lo que quería para Hex: dar una foto y decir qué pasa. Usa todo lo del T2V de abajo; lo propio:
   - Conversor: acepta `WanImageToVideoPipeline`, funde también las `.diff*` de las LoRA de I2V (1022 de lightx2v), incluye el
     codificador del VAE y escribe `dit_in_channels` 36 y `dit_out_channels` 16 (el motor sabe por ahí que es I2V). Con
     `transformer_2/PENDIENTE` espera antes de leer el segundo DiT, para convertir con poco disco. §27 de `docs/HNFV10.md`.
