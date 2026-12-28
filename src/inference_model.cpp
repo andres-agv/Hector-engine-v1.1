@@ -3,6 +3,7 @@
 // la ventana automática con la VRAM que queda.
 
 #include "inference_session_internal.hpp"
+#include "auto_window.hpp"
 #include "prompt_only_tokens.hpp"
 #include "qsa_state.hpp"
 #include "qwen35_vision_adapter.hpp"
@@ -46,9 +47,6 @@ constexpr uint32_t kVentanaMinima = 4096;
 constexpr uint32_t kVentanaApurada = 2048;
 constexpr uint64_t kMargenApurado = 64 * kMiB;
 constexpr uint32_t kVentanaSinLimite = 32768; // si el HNF no declara su máximo
-// Ventana de un modelo que no cabe entero (repartido o con caché de expertos): ahí
-// cada token de KV le quita sitio a los pesos, así que no se apura la VRAM.
-constexpr uint32_t kVentanaAjustada = 8192;
 
 float env_f(const char* k, float def) {
     const char* v = getenv(k);
@@ -220,7 +218,7 @@ std::shared_ptr<Model> Model::load(const Config& config, std::string* error) {
         // Ventana automática. Si con la mínima el modelo cabe entero en una tarjeta, la
         // ventana se elige más abajo, con los pesos ya cargados y la VRAM libre medida. Si
         // hay que repartirlo o tirar de caché de expertos, KV y pesos compiten por la misma
-        // VRAM y el plan necesita la ventana ya: se fija una moderada (el tope puede bajarla).
+        // VRAM y el plan necesita la ventana ya: la elige choose_split_window (auto_window.hpp).
         uint32_t plan_seq = config.max_seq_len;
         bool auto_window = config.auto_max_seq_len;
         const bool inkling = is_inkling2(s.loader);
@@ -237,9 +235,15 @@ std::shared_ptr<Model> Model::load(const Config& config, std::string* error) {
                     plan_seq = kVentanaMinima;
                 } else {
                     auto_window = false;
-                    plan_seq = kVentanaAjustada;   // el tope solo puede bajarla
-                    if (config.auto_max_seq_cap) plan_seq = std::min(plan_seq, config.auto_max_seq_cap);
-                    if (limit) plan_seq = std::min(plan_seq, limit);
+                    uint32_t cap = config.auto_max_seq_cap;
+                    if (limit) cap = cap ? std::min(cap, limit) : limit;
+                    plan_seq = choose_split_window(cap, [&](uint32_t window) {
+                        const Gemma4Placement p = gemma4_placement(s.loader, window,
+                                                                   max_prefill_tanda(s.loader, s.is_gemma4));
+                        // La visión que ya no cabía con la mínima no se cuenta contra la ventana.
+                        const bool blind = p.vision_dropped && !roomy.vision_dropped;
+                        return WindowPlan{p.fit != Gemma4Fit::NoFit && !blind, p.expert_cache_slots};
+                    });
                     plan_seq = std::max(plan_seq, kVentanaMinima);
                     std::cerr << "[modelo] ventana automática: el modelo no cabe entero, se fija en "
                               << plan_seq << " tokens" << std::endl;

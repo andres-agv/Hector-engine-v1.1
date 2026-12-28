@@ -855,6 +855,11 @@ target_link_libraries(test_host_ram PRIVATE helios-engine)
 target_include_directories(test_host_ram PRIVATE src)
 add_test(NAME HostRamTest COMMAND test_host_ram)
 
+# Ventana automática de los modelos que no caben enteros en una tarjeta. Sin modelo ni GPU.
+add_executable(test_auto_window tests/test_auto_window.cpp)
+target_include_directories(test_auto_window PRIVATE src)
+add_test(NAME AutoWindowTest COMMAND test_auto_window)
+
 # Las pruebas con pesos reales entran en CTest con el modelo como opción. Si el
 # fichero no está, CTest las lista como no ejecutadas: no pasan en silencio.
 # Cargan el modelo en la GPU, así que van una a una (ctest -j 1) y sin otro

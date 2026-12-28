@@ -7,6 +7,7 @@
 // con menos, casi cada token lee de la RAM la mayoría de sus expertos.
 
 #include "inference_session_internal.hpp"
+#include "auto_window.hpp"
 #include "inkling2_vision_adapter.hpp"
 #include "host_ram.hpp"
 
@@ -36,7 +37,7 @@ bool ring_wanted() {
     const char* value = getenv("HELIOS_INKLING_ANILLO");
     return !(value && std::string(value) == "no");
 }
-constexpr uint32_t kWindowDefault = 8192, kWindowMin = 2048, kWindowStep = 1024;
+constexpr uint32_t kWindowMin = 2048, kWindowStep = 1024;
 
 // Sus marcas de chat (chat_template.jinja del modelo). El HNF no las trae.
 constexpr const char* kUser = "<|message_user|>";
@@ -134,10 +135,15 @@ bool Model::plan_inkling2(Impl& s, const Config& config, uint32_t& window, std::
     };
     const uint32_t limit = c.get<uint32_t>("max_position_embeddings", 0);
     if (config.auto_max_seq_len) {
-        uint32_t top = config.auto_max_seq_cap ? std::min(config.auto_max_seq_cap, kWindowDefault) : kWindowDefault;
-        if (limit) top = std::min(top, limit);
+        uint32_t cap = config.auto_max_seq_cap;
+        if (limit) cap = cap ? std::min(cap, limit) : limit;
+        const uint64_t enough = std::min<uint64_t>(kMinSlots, experts);
+        const uint32_t top = choose_split_window(cap, [&](uint32_t n) {
+            const uint64_t slots = slots_for(n);
+            return WindowPlan{slots >= enough, slots >= experts ? 0 : uint32_t(slots)};
+        });
         window = std::max(top - top % kWindowStep, kWindowMin);
-        while (window > kWindowMin && slots_for(window) < std::min<uint64_t>(kMinSlots, experts)) window -= kWindowStep;
+        while (window > kWindowMin && slots_for(window) < enough) window -= kWindowStep;
     } else {
         window = config.max_seq_len;
     }
