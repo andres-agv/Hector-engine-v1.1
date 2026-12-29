@@ -224,6 +224,10 @@ void OpTypeRegistry::register_builtins() {
         info.min_inputs = uint8_t(low); info.max_inputs = uint8_t(high);
         register_op(info);
     }
+    // La LoRA de la cabeza (kernels/head_lora.cu): normed, down, up; se suma a los logits que haya.
+    info = OpTypeInfo{}; info.name = "head_lora"; info.category = "linear";
+    info.min_inputs = 3; info.max_inputs = 3;
+    register_op(info);
     // MoE de Qwen: entrada del enrutador sin escalar, y la suma del experto compartido.
     info = OpTypeInfo{}; info.name = "moe_widen"; info.category = "moe";
     info.min_inputs = 1; info.max_inputs = 1;

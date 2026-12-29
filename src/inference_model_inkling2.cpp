@@ -171,6 +171,7 @@ bool Model::plan_inkling2(Impl& s, const Config& config, uint32_t& window, std::
 }
 
 bool Model::finish_inkling2(Impl& s, std::string* error) {
+    if (s.loader.lora().size) std::cerr << "[modelo] AVISO: el HNF trae una LoRA que este motor no aplica a Inkling 2" << std::endl;
     // Las marcas del chat y las de control que no van al texto.
     s.chat = Impl::chat_from_hnf_only();
     s.chat.turn_open = kUser;

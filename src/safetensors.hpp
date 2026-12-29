@@ -21,7 +21,8 @@ struct SafetensorsEntry {
     }
 };
 
-// Lanza std::runtime_error, con la ruta y la causa, si no es un safetensors correcto.
-std::vector<SafetensorsEntry> read_safetensors(const std::string& path);
+// Lanza std::runtime_error, con la ruta y la causa, si no es un safetensors correcto. Con `size`, lee el
+// que ocupa ese tramo del fichero (un recurso de un HNF).
+std::vector<SafetensorsEntry> read_safetensors(const std::string& path, uint64_t base = 0, uint64_t size = 0);
 
 }  // namespace helios

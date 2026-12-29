@@ -198,19 +198,17 @@ public:
         build_final_norm(cb, config, arch, seq_len);
         return cb;
     }
+    // La cabeza sobre las filas [first, first + rows) de `normed`, con su LoRA si el modelo la lleva.
+    void add_head(CommandBuffer& cb, const ArchDescriptor& arch, const std::string& out, uint32_t first, uint32_t rows) const;
     CommandBuffer build_logits_rows(const ArchDescriptor& arch, uint32_t first, uint32_t rows, const std::string& out) {
         CommandBuffer cb;
-        cb.add_matmul(out, S("normed"), WG(arch, arch.lm_head_name.empty() ? arch.embedding_name : arch.lm_head_name));
-        cb.commands().back().set("seq_len", rows);
-        cb.commands().back().set("row_offset", first);
+        add_head(cb, arch, out, first, rows);
         return cb;
     }
     CommandBuffer build_head_only(const ModelConfig& config, const ArchDescriptor& arch, uint32_t seq_len) {
         CommandBuffer cb;
         build_final_norm(cb, config, arch, seq_len);
-        cb.add_matmul(S("logits"), S("normed"), WG(arch, arch.lm_head_name.empty() ? arch.embedding_name : arch.lm_head_name));
-        cb.commands().back().set("seq_len", (uint32_t)1);
-        if (seq_len > 1) cb.commands().back().set("row_offset", seq_len - 1);
+        add_head(cb, arch, S("logits"), seq_len - 1, 1);
         return cb;
     }
 

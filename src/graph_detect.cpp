@@ -6,6 +6,7 @@
 // configuración del modelo, y rellena el ArchDescriptor.
 
 #include "graph_builder.hpp"
+#include "head_lora.hpp"
 #include <algorithm>
 #include <stdexcept>
 
@@ -248,6 +249,7 @@ ArchDescriptor GraphBuilder::detect_architecture(
     // Global tensors - lm_head
     if (tensors.exists(prefix + ".lm_head.weight")) {
         arch.lm_head_name = "lm_head.weight";
+        arch.head_lora = tensors.exists(head_lora_up(prefix));
     }
     
     // Auto-detect compute dtype from first weight found

@@ -55,6 +55,9 @@ struct Server {
     uint32_t ctx_cap = 32768;     // tope del contexto automático
     std::string model_name;
     float temperature = -1.0f;   // negativa: la del modelo
+    // Las LoRA de --lora y el modelo de arranque, que es el único al que se aplican.
+    std::vector<std::string> lora_paths;
+    std::string lora_model;
     bool loopback = true;
     std::atomic<uint64_t> served{0};
 };

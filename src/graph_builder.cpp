@@ -167,19 +167,20 @@ CommandBuffer GraphBuilder::build_forward(
     // (1.16 GB en un 8B). Con row_offset el lm_head del prefill es un GEMV y
     // los logits quedan SIEMPRE en la fila 0.
     {
-        const std::string& w = arch.lm_head_name.empty()
-            ? arch.embedding_name : arch.lm_head_name;
-        cb.add_matmul(S("logits"), S("normed"), WG(arch, w));
-        auto& c = cb.commands().back();
-        if (seq_len > 1) {
-            c.set("seq_len", (uint32_t)1);
-            c.set("row_offset", (uint32_t)(seq_len - 1));
-        } else {
-            c.set("seq_len", seq_len);
-        }
+        add_head(cb, arch, S("logits"), seq_len - 1, 1);
     }
     
     return cb;
+}
+
+void GraphBuilder::add_head(CommandBuffer& cb, const ArchDescriptor& arch, const std::string& out, uint32_t first, uint32_t rows) const {
+    cb.add_matmul(out, S("normed"), WG(arch, arch.lm_head_name.empty() ? arch.embedding_name : arch.lm_head_name));
+    cb.commands().back().set("seq_len", rows);
+    if (first > 0) cb.commands().back().set("row_offset", first);
+    if (!arch.head_lora) return;
+    static const OpTypeID op = OpTypeRegistry::instance().get_id("head_lora");
+    cb.add_op(op, out).in({S("normed"), WG(arch, "lm_head.lora_down"), WG(arch, "lm_head.lora_up")})
+        .set("mid", WG(arch, "lm_head.lora_mid")).set("row_offset", first).set("rows", rows);
 }
 
 // ============================================================================

@@ -108,6 +108,7 @@ struct ArchDescriptor {
     std::string final_norm_name;     // "final_norm.weight" o "norm.weight"
     std::string final_norm_bias;     // "final_norm.bias" o "" si no existe
     std::string lm_head_name;        // "" si tie_embeddings, "lm_head.weight" si no
+    bool head_lora = false;          // la cabeza lleva LoRA (head_lora.hpp)
     
     // --- Enriquecido desde ModelConfig ---
     

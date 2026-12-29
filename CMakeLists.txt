@@ -175,6 +175,8 @@ set(ENGINE_SOURCES
     src/wan22_dit.cpp
     src/wan22_lora.cpp
     src/safetensors.cpp
+    src/head_lora.cpp
+    src/peft_lora.cpp
     src/wan22_vae.cpp
     src/wan22_vae_encode.cpp
     src/wan22_photo.cpp
@@ -233,6 +235,7 @@ set(KERNEL_SOURCES
     kernels/normalization.cu
     kernels/linear.cu
     kernels/gemv_fp16.cu
+    kernels/head_lora.cu
     kernels/matmul_hq31.cu
     kernels/hqs_tune.cu
     kernels/matmul_hq41_hq51.cu
@@ -658,6 +661,12 @@ add_test(NAME AttentionFlashDecodeTest COMMAND test_attention_flash_decode)
 add_executable(test_qsa_kernels tests/test_qsa_kernels.cu)
 target_link_libraries(test_qsa_kernels PRIVATE helios-engine)
 add_test(NAME QsaKernelTest COMMAND test_qsa_kernels)
+
+# La LoRA de la cabeza (kernels/head_lora.cu) contra la CPU, sin modelo.
+add_executable(test_head_lora tests/test_head_lora.cu)
+target_link_libraries(test_head_lora PRIVATE helios-engine)
+target_include_directories(test_head_lora PRIVATE kernels)
+add_test(NAME HeadLoraTest COMMAND test_head_lora)
 add_executable(test_flash_decode_default tests/test_flash_decode_default.cpp)
 target_link_libraries(test_flash_decode_default PRIVATE helios-engine)
 add_test(NAME FlashDecodeDefaultTest COMMAND test_flash_decode_default)
@@ -972,6 +981,15 @@ if(Python3_Interpreter_FOUND)
              "-DPRE=${CMAKE_CURRENT_SOURCE_DIR}/tests/test_runtime_minicpm5.py;$<TARGET_FILE:helios_runtime>"
              "-DMODEL=${HELIOS_TEST_MINICPM5_HNF}" -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_with_model.cmake)
     set_tests_properties(RuntimeMiniCPM5Test PROPERTIES SKIP_REGULAR_EXPRESSION "SALTADA:" TIMEOUT 900)
+    # LoRA sueltas de la cabeza (--lora) con el Qwen4 sintético o, si no, el MiniCPM5: se suman, se anuncian y se rechazan.
+    set(HELIOS_LORA_HNF "${HELIOS_TEST_QWEN4_QSA_HNF}")
+    if(NOT HELIOS_LORA_HNF)
+        set(HELIOS_LORA_HNF "${HELIOS_TEST_MINICPM5_HNF}")
+    endif()
+    add_test(NAME RuntimeLoraTest COMMAND ${CMAKE_COMMAND} -DEXE=${Python3_EXECUTABLE}
+             "-DPRE=${CMAKE_CURRENT_SOURCE_DIR}/tests/test_runtime_lora.py;$<TARGET_FILE:helios_runtime>"
+             "-DMODEL=${HELIOS_LORA_HNF}" -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_with_model.cmake)
+    set_tests_properties(RuntimeLoraTest PROPERTIES SKIP_REGULAR_EXPRESSION "SALTADA:" TIMEOUT 900)
     # Expertos en la reserva de RAM con el 26B: mismo texto intercambiando antes de cada capa y después.
     add_test(NAME RuntimeReservaTest COMMAND ${CMAKE_COMMAND} -DEXE=${Python3_EXECUTABLE}
              "-DPRE=${CMAKE_CURRENT_SOURCE_DIR}/tests/test_runtime_reserva.py;$<TARGET_FILE:helios_runtime>"

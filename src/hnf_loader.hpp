@@ -240,6 +240,9 @@ public:
     const std::string& file_path() const { return file_path_; }
     // Plantilla de chat guardada en el HNFv10, si la trae (bytes UTF-8 exactos).
     const std::string& chat_template() const { return chat_template_; }
+    // LoRA de la cabeza guardada en el HNFv10 (head_lora.hpp); tamaño 0 si no trae.
+    struct LoraResource { std::string name; uint64_t offset = 0, size = 0; };
+    const LoraResource& lora() const { return lora_; }
     
     // Default config (text/primary model)
     const ModelConfig& config() const { return config_; }
@@ -326,6 +329,7 @@ private:
     uint64_t expert_ram_bytes_ = 0;
     uint32_t expert_layers_ = 0;
     std::string chat_template_;
+    LoraResource lora_;
     ModelConfig config_;                                    // Default/text config
     std::unordered_map<BlockID, ModelConfig> block_configs_; // Per-block configs
     Gemma4Config gemma4_config_;

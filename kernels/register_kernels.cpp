@@ -432,6 +432,20 @@ void register_linear_kernels(Engine& engine) {
         }
         format->matmul(*format, in_ptr, weight->ptr, as_fp16(output), M, K, N, ctx.stream);
     });
+
+    // La LoRA de la cabeza, sumada a los logits que acaba de dejar la MATMUL (src/head_lora.hpp).
+    engine.register_kernel(OpTypeRegistry::instance().get_id("head_lora"), [](ExecContext& ctx, const Command& cmd) {
+        TensorInfo* x = ctx.in(0); TensorInfo* down = ctx.in(1); TensorInfo* up = ctx.in(2); TensorInfo* logits = ctx.output;
+        TensorInfo* mid = ctx.registry->get(cmd.get<std::string>("mid", ""));
+        if (!x || !down || !up || !logits || !mid) throw std::runtime_error("HEAD_LORA: missing tensors");
+        const size_t rank = down->shape[0], K = down->shape[1], N = up->shape[1];
+        const size_t rows = cmd.get<uint32_t>("rows", 1), first = cmd.get<uint32_t>("row_offset", 0);
+        if (up->shape[0] != rank || x->shape.back() != K || logits->numel() < rows * N || mid->numel() < rows * rank ||
+            mid->dtype != dtype::FP32() || (first + rows) * K > x->numel())
+            throw std::runtime_error("HEAD_LORA: las formas no cuadran");
+        launch_head_lora(as_fp16_const(x) + first * K, as_fp16_const(down), as_fp16_const(up), static_cast<float*>(mid->ptr),
+                         as_fp16(logits), int(rows), int(K), int(N), int(rank), ctx.stream);
+    });
 }
 
 // ============================================================================

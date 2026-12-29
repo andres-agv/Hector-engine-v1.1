@@ -63,6 +63,16 @@ std::string muestreo(const Info& info) {
            valores(info.sampling.thinking) + ",\"no_thinking\":{" + valores(info.sampling.no_thinking) + "}}";
 }
 
+// Las LoRA puestas: la del HNF, que va sola, y las de `--lora`.
+template <class Info>
+std::string loras(const Info& info) {
+    std::string o;
+    for (const auto& l : info.loras)
+        o += std::string(o.empty() ? "" : ",") + "{\"name\":\"" + json_escape(l.name) + "\",\"from_model\":" +
+             (l.from_hnf ? "true" : "false") + ",\"rank\":" + std::to_string(l.rank) + "}";
+    return "[" + o + "]";
+}
+
 std::string state_json(uint32_t before, uint32_t now, uint32_t max_seq);
 // La VRAM al acabar un turno, para que el cliente sepa si otro programa le ha quitado
 // sitio al modelo después de cargarlo: `"vram":{"free_mib":…,"others_mib":…,"spilled_mib":…}`.

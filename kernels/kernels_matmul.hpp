@@ -123,5 +123,10 @@ void launch_matmul_fp16_cublas_scaled(
     bool accumulate = false   // C += en vez de C =
 );
 
+// logits [rows, N] += up · (down · x), con x [rows, K], down [rank, K] y up traspuesta [rank, N]; `mid` son
+// rows · rank floats de trabajo (src/head_lora.hpp).
+void launch_head_lora(const half* x, const half* down, const half* up, float* mid, half* logits, int rows, int K, int N, int rank,
+                      cudaStream_t stream = nullptr);
+
 } // namespace kernels
 } // namespace helios

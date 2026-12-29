@@ -100,6 +100,7 @@ struct Model::Impl {
     bool use_cuda_graphs = true;
     std::unique_ptr<Engine> engine;
     HnfLoader loader;
+    std::vector<HeadLora> loose_loras;  // las de Config::lora_paths, hasta que suben a la GPU
     // Dónde va cada cosa (gemma4_placement). Con reparto, la segunda GPU lleva las capas
     // [split_boundary, N); split_boundary puede ser 0 (todas allí, embedding y cabeza aquí).
     Gemma4Placement placement;

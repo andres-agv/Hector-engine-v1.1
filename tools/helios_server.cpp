@@ -39,6 +39,7 @@ using namespace helios::server;
 int main(int argc, char** argv) {
     helios::platform::init_stdio();
     std::string model, models_dir, host = "127.0.0.1";
+    std::vector<std::string> loras;
     uint32_t ctx = 8192, ctx_max = 32768, port = 8080;
     bool ctx_auto = true;
     float temperature = -1.0f;   // sin --temp, la del modelo
@@ -55,13 +56,18 @@ int main(int argc, char** argv) {
         else if (arg == "--port") port = static_cast<uint32_t>(std::strtoul(next().c_str(), nullptr, 10));
         else if (arg == "--host") host = next();
         else if (arg == "--temp") temperature = static_cast<float>(std::atof(next().c_str()));
+        else if (arg == "--lora") loras.push_back(next());
         else if (arg == "--models-dir") models_dir = next();
         else if (model.empty() && arg.rfind("--", 0) != 0) model = arg;
         else { std::cerr << "argumento desconocido: " << arg << std::endl; return 2; }
     }
     if (ctx == 0 || ctx_max == 0 || port == 0 || port > 65535) {
         std::cerr << "Uso: helios_server [--model modelo.hnf] [--ctx auto|N] [--ctx-max 32768] [--port 8080] "
-                     "[--host 127.0.0.1] [--temp 0.7] [--models-dir carpeta]" << std::endl;
+                     "[--host 127.0.0.1] [--temp 0.7] [--models-dir carpeta] [--lora carpeta]..." << std::endl;
+        return 2;
+    }
+    if (!loras.empty() && model.empty()) {
+        std::cerr << "--lora necesita --model: vale solo para el modelo de arranque" << std::endl;
         return 2;
     }
     // Sin argumentos es un doble clic: se abre el navegador y, si algo falla, la
@@ -74,6 +80,8 @@ int main(int argc, char** argv) {
 
     Server server;
     server.temperature = temperature;
+    server.lora_paths = loras;
+    server.lora_model = model;
     server.loopback = host == "127.0.0.1";
     server.ctx = ctx;
     server.ctx_auto = ctx_auto;

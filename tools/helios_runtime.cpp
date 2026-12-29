@@ -43,6 +43,7 @@ int main(int argc, char** argv) {
     using namespace helios::runtime;
     helios::platform::init_stdio();
     std::string hnf, multimodal;
+    std::vector<std::string> loras_sueltas;
     uint32_t ctx = 4096;
     bool ctx_auto = false;
     uint32_t ctx_max = 0;
@@ -51,6 +52,7 @@ int main(int argc, char** argv) {
         std::string a = argv[i];
         if (a == "--model" && i + 1 < argc) hnf = argv[++i];
         else if (a == "--multimodal" && i + 1 < argc) multimodal = argv[++i];
+        else if (a == "--lora" && i + 1 < argc) loras_sueltas.push_back(argv[++i]);
         else if (a == "--ctx" && i + 1 < argc) {
             const std::string v = argv[++i];
             ctx_auto = v == "auto";
@@ -60,7 +62,7 @@ int main(int argc, char** argv) {
         else if (a == "--temp" && i + 1 < argc) temp = (float)atof(argv[++i]);
         else {
             std::fprintf(stderr, "uso: %s --model <hnf> [--multimodal <hnf>] "
-                         "[--ctx N|auto] [--ctx-max N] [--temp T]\n", argv[0]);
+                         "[--ctx N|auto] [--ctx-max N] [--temp T] [--lora <carpeta PEFT>]...\n", argv[0]);
             return 2;
         }
     }
@@ -72,6 +74,10 @@ int main(int argc, char** argv) {
     // Un HNF de imagen o de vídeo va por su propio camino: no hay modelo de chat que cargar.
     if (const FamiliaVisual familia = familia_visual(hnf); !familia.imagen.empty() || !familia.video.empty()) {
         std::cout.rdbuf(std::cerr.rdbuf());
+        if (!loras_sueltas.empty()) {
+            emit_load_failed("--lora es para modelos de texto; las de vídeo van en cada petición");
+            return 1;
+        }
         return familia.video.empty() ? modo_imagen(hnf, familia.imagen) : modo_video(hnf, familia.video);
     }
 
@@ -84,6 +90,7 @@ int main(int argc, char** argv) {
     Model::Config cfg;
     cfg.hnf_path = hnf;
     cfg.multimodal_hnf_path = multimodal;
+    cfg.lora_paths = loras_sueltas;
     cfg.max_seq_len = ctx;
     cfg.auto_max_seq_len = ctx_auto;
     cfg.auto_max_seq_cap = ctx_max;
@@ -144,6 +151,7 @@ int main(int argc, char** argv) {
          ",\"chat\":" + marcas_chat(info) +
          // Con qué se muestrea lo que el turno no fija.
          ",\"sampling\":" + muestreo(info) +
+         ",\"loras\":" + loras(info) +
          memoria + "}}");
 
     // La sesión por defecto se abre DESPUÉS de `ready`: el protocolo exige que

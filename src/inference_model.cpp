@@ -102,6 +102,10 @@ bool Model::finish_graph_model(Impl& s, uint32_t layers, std::string* error) {
     if (!s.chat.think_open.empty()) s.think_open = s.tokenizer->token_to_id(s.chat.think_open);
     if (!s.chat.think_close.empty()) s.think_close = s.tokenizer->token_to_id(s.chat.think_close);
 
+    // La LoRA de la cabeza, antes de detectar la arquitectura. La cabeza está siempre en la GPU principal.
+    if (!s.is_gemma4) s.info.loras = load_head_loras(s.loader, std::move(s.loose_loras), *s.engine, "text");
+    else if (s.loader.lora().size) std::cerr << "[modelo] AVISO: el HNF trae una LoRA que este motor no aplica a Gemma" << std::endl;
+
     // El grafo y sus buffers de trabajo son del MODELO: los comparten
     // todas las sesiones, y por eso los turnos van en serie.
     // Repartido, cada motor solo ve sus capas. Gemma no necesita detectar nada; el
@@ -222,6 +226,13 @@ std::shared_ptr<Model> Model::load(const Config& config, std::string* error) {
         uint32_t plan_seq = config.max_seq_len;
         bool auto_window = config.auto_max_seq_len;
         const bool inkling = is_inkling2(s.loader);
+        if (!config.lora_paths.empty()) {
+            if (inkling || s.loader.has_gemma4_config()) {
+                *error = "este modelo no admite LoRA: el motor aún no las aplica a Gemma ni a Inkling 2";
+                return nullptr;
+            }
+            s.loose_loras = read_peft_loras(config.lora_paths, s.loader);
+        }
         if (inkling) {
             // Inkling 2 lleva su propio plan: los expertos que no caben van a la caché.
             if (!plan_inkling2(s, config, plan_seq, error)) return nullptr;
