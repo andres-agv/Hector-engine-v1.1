@@ -121,12 +121,15 @@ inline uint64_t host_ram_total() {
 // CPU medidos al cargar (expert_cpu_rule.hpp). Con pocos fallos o el enlace rápido la CPU pierde.
 
 enum class ExpertMemory { Completa, Reserva, Fichero, Mapeo, Disco };
-enum class ExpertCpuRequest { No, Auto, Siempre };
+enum class ExpertCpuRequest { No, SiFalta, Auto, Siempre };
 
-// HELIOS_EXPERTOS_CPU: auto sigue la regla, 1 la pone siempre que se pueda y 0 (o nada) no la usa.
+// HELIOS_EXPERTOS_CPU: auto sigue la regla, 1 la pone siempre que se pueda y 0 no la usa. Sin nada, solo
+// si los expertos acaban en el mapeo, el modo lento, y la cuenta dice que compensa. Con la ventana de 32k
+// le pasa al Qwen4 hq3-hq8 en una RTX 5070 Laptop con 32 GB (2026-12-29): la reserva supera lo que Windows
+// deja anclar, y va a 24 tok/s sin la CPU y a 37 con ella. La calidad es la misma (KL medida el 2026-12-20).
 inline ExpertCpuRequest expert_cpu_request() {
     const char* value = std::getenv("HELIOS_EXPERTOS_CPU");
-    if (!value) return ExpertCpuRequest::No;
+    if (!value || !*value) return ExpertCpuRequest::SiFalta;
     const std::string text(value);
     return text == "auto" ? ExpertCpuRequest::Auto : text == "1" ? ExpertCpuRequest::Siempre : ExpertCpuRequest::No;
 }
@@ -272,7 +275,10 @@ inline ExpertMemoryChoice choose_expert_memory(const ExpertMemoryNeeds& needs, u
     if (needs.can_reserve && fits(reserve)) return take(ExpertMemory::Reserva, reserve);
     if (needs.disk_min && fits(disk) && (needs.can_map || !cpu_fits)) return take(ExpertMemory::Disco, disk);
     if (needs.can_map && fits(needs.base)) return take(ExpertMemory::Fichero, needs.base);
-    if (needs.can_ring && fits(ring)) return take(ExpertMemory::Mapeo, ring);
+    if (needs.can_ring && fits(ring)) {
+        out.cpu = cpu == ExpertCpuRequest::SiFalta && needs.can_cpu && cpu_fits && needs.cpu_pays;
+        return take(ExpertMemory::Mapeo, ring);
+    }
     const uint64_t smallest = needs.can_ring ? ring : needs.can_reserve ? reserve : complete;
     if (smallest <= usable && !pinnable(smallest)) {
         out.error = "el sistema no deja anclar tanto: los expertos que no caben en VRAM necesitan " +

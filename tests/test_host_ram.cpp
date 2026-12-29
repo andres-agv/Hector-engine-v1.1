@@ -95,6 +95,15 @@ int main(int argc, char** argv) {
             require(cpu(qwen4, 16600, ExpertCpuRequest::Siempre).cpu, "Qwen4: con 1 debía ir a la CPU aunque no quepa");
             require(!cpu(qwen4, 21900, ExpertCpuRequest::No).cpu, "sin pedirla no debía ir a la CPU");
             require(!cpu(qwen4, 16600, ExpertCpuRequest::Auto, int(ExpertMemory::Mapeo)).cpu, "mapeo forzado sin RAM: sin CPU");
+            // Sin pedirla: solo cuando se iba a acabar en el mapeo.
+            const auto unasked = [&](const ExpertMemoryNeeds& n, uint64_t mib, uint64_t pin) {
+                return choose_expert_memory(n, mib * MB, 32366 * MB, 2048 * MB, -1, pin * MB, ExpertCpuRequest::SiFalta);
+            };
+            c = unasked(qwen4, 24000, 15084);
+            require(c.ok && c.mode == ExpertMemory::Mapeo && c.cpu, "sin pedirla y sin sitio para la reserva: CPU");
+            c = unasked(qwen4, 24000, 0);
+            require(c.ok && c.mode != ExpertMemory::Mapeo && !c.cpu, "sin pedirla y con sitio para la reserva: sin CPU");
+            require(!unasked(qwen4, 16600, 15084).cpu, "sin pedirla y sin RAM para leerlos: sin CPU");
             c = cpu(qwen4, 21900, ExpertCpuRequest::Siempre, int(ExpertMemory::Completa));
             require(!c.cpu, "con otro modo forzado no hay CPU");
             qwen4.can_cpu = false;

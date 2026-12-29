@@ -294,13 +294,18 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
   (P4) y si crece la memoria compartida.
 - **Ventana automática de 40k en los que no caben enteros** (2026-12-28, en `main`, aún sin release; `src/auto_window.hpp`): los
   repartidos y los que van con caché de expertos se quedaban en 8.192, y en Hex una tarea con herramientas los llenaba. Ahora
-  buscan 40.960; bajan si por la ventana se pierde más de un cuarto de los huecos que habría con 8.192, y suben hasta 65.536
+  buscan 40.960; bajan hasta 32.768 si por la ventana se pierde más de un cuarto de los huecos que habría con 8.192, y de ahí
+    solo si se pierde más de la mitad (menos de 30k se llena con una búsqueda en la web); suben hasta 65.536
   si no falta ningún experto. Inkling 2 usa la misma regla.
   - Medido con el Qwen4 35B hq4-hq8 (de 8k a 40k, seis preguntas cortas): 4070 Ti + 2080 Ti, 215 a 205 huecos, misma
     velocidad (~90 tok/s); 4070 Ti sola, 101 a 91, un 3-4 % menos; 8 GB simulados con la CPU, 54 a 44, sin diferencia
     apreciable. Con `--ctx auto` y 29.557 tokens de prompt responde bien en los tres (76, 67 y 38 tok/s); leerlos cuesta 30,
     39 y 125 s.
-  - `AutoWindowTest` prueba la regla sin modelo. Sin probar: Windows, el Gemma 26B, el MiniCPM5, el Qwen 3.6 e Inkling 2
+  - En Windows lo anclado tiene tope, y con 32k la reserva del Qwen4 hq3-hq8 no entra en una RTX 5070 Laptop con 32 GB: pasa
+    al mapeo, a 24 tok/s en vez de 37. Por eso, sin `HELIOS_EXPERTOS_CPU`, el que acaba en el mapeo usa la CPU si la cuenta
+    dice que compensa (`ExpertCpuRequest::SiFalta`; 0 la quita). Medido allí (2026-12-29): hq3-hq8, 37 con 8k y 37 con 32k;
+    hq4, 21 y 36; MiniCPM5, 91 con 8k y 74-79 con 40k, sin CPU.
+  - `AutoWindowTest` prueba la regla sin modelo. Sin probar: el Gemma 26B, el Qwen 3.6 e Inkling 2
     reales. Con la ventana mayor se ancla hasta 0,8 GB más de RAM en la reserva.
 - **Qwen 3.5 9B para 6 GB** (2026-12-09): `qwen3.5-9b-hq31-vision.v10.hnf` en `hex-community/qwen3.5-9b-vision`,
   convertido con `--escalones todo=hq44,mlp=hq31_g16` e importancia (el conversor admite `hq31_g16` con

@@ -25,9 +25,9 @@ int main() {
     expect("dos GPUs", choose_split_window(0, losing(215, 3)), 40960);
     expect("12 GB", choose_split_window(0, losing(101, 3)), 40960);
     expect("8 GB", choose_split_window(0, losing(54, 3)), 40960);
-    // Contexto caro: baja hasta conservar tres cuartos.
-    expect("contexto caro", choose_split_window(0, losing(40, 5)), 24576);
-    expect("contexto carísimo", choose_split_window(0, losing(20, 10)), 8192);
+    // Contexto caro: hasta 32k basta con conservar la mitad, y por debajo solo si no.
+    expect("contexto caro", choose_split_window(0, losing(40, 5)), 32768);
+    expect("contexto carísimo", choose_split_window(0, losing(20, 10)), 16384);
     // Topes del servidor y del modelo, también los que no son múltiplos del paso.
     expect("tope 32k", choose_split_window(32768, losing(215, 3)), 32768);
     expect("tope 20000", choose_split_window(20000, losing(215, 3)), 20000);

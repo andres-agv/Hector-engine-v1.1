@@ -381,8 +381,9 @@ vacía la conversación. Todavía no descarga modelos.
 VRAM libre con los pesos ya dentro y elige el mayor que cabe, hasta `--ctx-max`
 (32768 en el servidor) y el máximo del modelo. Un modelo que no cabe entero
 (repartido o con caché de expertos, como el 26B en 8 GB) busca 40960: ahí el KV
-quita sitio a los expertos, así que baja de esa cifra si por ella se queda sin más
-de un cuarto de los que tendría en VRAM con 8192, y sube hasta 65536 si no falta
+quita sitio a los expertos, así que baja hasta 32768 si por ella se queda sin más
+de un cuarto de los que tendría en VRAM con 8192 (y de ahí solo si pierde más de
+la mitad), y sube hasta 65536 si no falta
 ninguno (`src/auto_window.hpp`). En Windows la VRAM
 libre descuenta también la que usan los demás programas según WDDM, que CUDA no
 siempre ve: si no, la tarjeta se llena y Windows pasa a la RAM lo que no cabe, sin

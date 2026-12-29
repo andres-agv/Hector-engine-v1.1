@@ -296,7 +296,13 @@ std::shared_ptr<Model> Model::load(const Config& config, std::string* error) {
             (void)cudaGetLastError();
             const uint64_t pin_limit = host_pin_limit(shared_budget);
             if (slots && needs.full) {
-                if (expert_cpu_request() == ExpertCpuRequest::Auto && needs.can_cpu && needs.can_ring) {
+                // Sin pedirla, la CPU solo entra si se iba a acabar en el mapeo: si no, no hay nada que medir.
+                const ExpertCpuRequest cpu_request = expert_cpu_request();
+                const bool may_use_cpu = cpu_request == ExpertCpuRequest::Auto ||
+                    (cpu_request == ExpertCpuRequest::SiFalta &&
+                     choose_expert_memory(needs, available, host_ram_total(), margin, expert_memory_request(),
+                                          pin_limit, cpu_request).cpu);
+                if (may_use_cpu && needs.can_cpu && needs.can_ring) {
                     ExpertCpuCase c;
                     c.expert_bytes = needs.expert_bytes, c.layers = needs.expert_layers;
                     c.experts = experts, c.slots = slots, c.top_k = top_k;
@@ -309,7 +315,7 @@ std::shared_ptr<Model> Model::load(const Config& config, std::string* error) {
                               << (e.pays ? ": se usa la CPU si caben en la RAM" : ": no compensa") << std::endl;
                 }
                 const ExpertMemoryChoice choice = choose_expert_memory(
-                    needs, available, host_ram_total(), margin, expert_memory_request(), pin_limit, expert_cpu_request());
+                    needs, available, host_ram_total(), margin, expert_memory_request(), pin_limit, cpu_request);
                 if (!choice.ok) {
                     *error = choice.error;
                     return nullptr;
