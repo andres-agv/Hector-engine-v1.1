@@ -2,9 +2,8 @@
 // (inkling2_model.hpp) y el estado de cada sesión, session_state_inkling2.cpp.
 //
 // El plan es sencillo: una GPU, los pesos densos en VRAM y los expertos en RAM con una caché de
-// huecos en VRAM (expert_cache.hpp), tantos como quepan tras la caché K/V de la ventana. Con
-// ventana automática se prefiere una ventana más corta a quedarse con menos de kMinSlots huecos:
-// con menos, casi cada token lee de la RAM la mayoría de sus expertos.
+// huecos en VRAM (expert_cache.hpp), tantos como quepan tras la caché K/V de la ventana. La
+// ventana automática la elige la regla común (auto_window.hpp) con todo plan que cargue.
 
 #include "model_family.hpp"
 #include "auto_window.hpp"
@@ -29,7 +28,6 @@ constexpr uint64_t kStepReserve = 1280 * kMiB;
 // de trabajo (sobre todo las puntuaciones de la atención, cabezas × parches² en FP16) se pide al pasar
 // cada imagen; con el tope de 2.304 parches, unos 300 MiB.
 constexpr uint64_t kVisionReserve = 384 * kMiB;
-constexpr uint32_t kMinSlots = 32;
 
 // HELIOS_INKLING_ANILLO=no guarda todas las posiciones también en las capas locales, como antes del
 // 2026-12-13: para comparar el anillo con el modelo real (mismas tandas, mismos logits).
@@ -148,7 +146,9 @@ bool Inkling2Family::plan(ModelState& s, const Model::Config& config, LoadWindow
         load_window.automatic = false;   // se decide aquí
         uint32_t cap = config.auto_max_seq_cap;
         if (limit) cap = cap ? std::min(cap, limit) : limit;
-        const uint64_t enough = std::min<uint64_t>(kMinSlots, experts);
+        // Basta con que cargue. Hasta el 2026-12-30 se pedían 32 huecos: en 8 GB hay 29 con 8.192 tokens
+        // y la ventana caía a kWindowMin, aunque 32.768 solo cuestan un 13 % de velocidad.
+        const uint64_t enough = top_k + 1;
         const uint32_t top = choose_split_window(cap, [&](uint32_t n) {
             const uint64_t slots = slots_for(n);
             return WindowPlan{slots >= enough, slots >= experts ? 0 : uint32_t(slots)};

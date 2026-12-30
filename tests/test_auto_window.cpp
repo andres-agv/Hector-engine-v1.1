@@ -28,6 +28,10 @@ int main() {
     // Contexto caro: hasta 32k basta con conservar la mitad, y por debajo solo si no.
     expect("contexto caro", choose_split_window(0, losing(40, 5)), 32768);
     expect("contexto carísimo", choose_split_window(0, losing(20, 10)), 16384);
+    // Inkling 2 Mini en una RTX 5070 Laptop de 8 GB: 29 huecos con 8k, 22 con 32k y 20 con 40k.
+    expect("Inkling en 8 GB", choose_split_window(0, [](uint32_t w) {
+        return WindowPlan{true, w <= 8192 ? 29u : w <= 16384 ? 27u : w <= 24576 ? 24u : w <= 32768 ? 22u : 20u};
+    }), 32768);
     // Topes del servidor y del modelo, también los que no son múltiplos del paso.
     expect("tope 32k", choose_split_window(32768, losing(215, 3)), 32768);
     expect("tope 20000", choose_split_window(20000, losing(215, 3)), 20000);

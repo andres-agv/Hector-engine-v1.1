@@ -292,7 +292,7 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
   3060 Ti (mismo ancho de banda) con el motor 2026.12.09 eligió 27.648 y fue a 60,6 tok/s, así que
   el tamaño de la ventana por sí solo no lo explica: falta mirar en la 2060 SUPER el estado de la GPU
   (P4) y si crece la memoria compartida.
-- **La carga, por familias** (2026-12-30, rama `carga-por-familias`; sin cambios de comportamiento): `Model::load`
+- **La carga, por familias** (2026-12-30; sin cambios de comportamiento): `Model::load`
   (`src/inference_model.cpp`) es una lista de pasos y lo propio de cada modelo va en su `ModelFamily` (`src/model_family.hpp`):
   plan de memoria, qué se monta tras los pesos, visión, tamaño del estado y qué `SessionState` usa. Gemma 4 y los demás del
   GraphBuilder, en `inference_model_graph.cpp`; Inkling 2, en `inference_model_inkling2.cpp`; los pasos comunes, en
@@ -308,10 +308,6 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
     2026-12-14 (`2c6fa93`) no llegaba al plan. Está en `kPlanTanda` (`inference_model_graph.cpp`). Hoy lo tapa la reserva de
     1.400 MiB: con el E4B y la ventana fija, lo que se gasta pasa del plan en 878 MiB con texto (8k y 32k, medido) y unos
     1.140 con foto (estimado). Con una `HELIOS_VRAM_RESERVA_MB` menor sí puede faltar sitio.
-  - **Pendiente, también en la 2026.12.29:** en 8 GB el Inkling 2 Mini con `--ctx auto` se queda en 2.048 tokens.
-    `kMinSlots` pide 32 huecos y con 8.192 hay 29 (31 con 2.048), así que `choose_split_window` da la base por no válida y la
-    ventana baja hasta `kWindowMin`. Fijándola a mano, mismo texto: 2.048, 16,4 y 15,4 tok/s; 8.192, 16,2 y 15,3; 32.768 (22
-    huecos), 14,2 y 13,5; 40.960 (20), 13,5 y 12,7.
 - **Ventana automática de 40k en los que no caben enteros** (2026-12-28, en la release 2026.12.29; `src/auto_window.hpp`): los
   repartidos y los que van con caché de expertos se quedaban en 8.192, y en Hex una tarea con herramientas los llenaba. Ahora
   buscan 40.960; bajan hasta 32.768 si por la ventana se pierde más de un cuarto de los huecos que habría con 8.192, y de ahí
@@ -325,8 +321,11 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
     al mapeo, a 24 tok/s en vez de 37. Por eso, sin `HELIOS_EXPERTOS_CPU`, el que acaba en el mapeo usa la CPU si la cuenta
     dice que compensa (`ExpertCpuRequest::SiFalta`; 0 la quita). Medido allí (2026-12-29): hq3-hq8, 37 con 8k y 37 con 32k;
     hq4, 21 y 36; MiniCPM5, 91 con 8k y 74-79 con 40k, sin CPU.
-  - `AutoWindowTest` prueba la regla sin modelo. Sin probar: el Gemma 26B, el Qwen 3.6 e Inkling 2
-    reales. Con la ventana mayor se ancla hasta 0,8 GB más de RAM en la reserva.
+  - `AutoWindowTest` prueba la regla sin modelo. En 8 GB, el Gemma 26B real coge 32.768. Sin probar: el Qwen 3.6. Con la ventana mayor se ancla hasta 0,8 GB más de RAM en la reserva.
+  - **Inkling 2 en 8 GB** (2026-12-30, después de la 2026.12.29, que se queda en 2.048 tokens): su plan daba por no válida
+    toda ventana con menos de 32 huecos, y con 8.192 hay 29. Ahora basta con que cargue y decide la regla común: 32.768, con 22.
+    En la RTX 5070 Laptop genera a 12,3-14,6 tok/s (con 8.192, 13,9-16,7) y lee igual de rápido; 18.102 tokens de prompt, 90 s,
+    y encuentra la clave del principio. Con foto también va.
 - **Qwen 3.5 9B para 6 GB** (2026-12-09): `qwen3.5-9b-hq31-vision.v10.hnf` en `hex-community/qwen3.5-9b-vision`,
   convertido con `--escalones todo=hq44,mlp=hq31_g16` e importancia (el conversor admite `hq31_g16` con
   importancia y el grupo `mlp_down` desde la rama `qwen-hq31`). 5,64 GB con visión, 4,9 GB de VRAM con 8k.
