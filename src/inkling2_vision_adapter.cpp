@@ -7,7 +7,7 @@
 
 namespace helios {
 
-Inkling2VisionAdapter::Inkling2VisionAdapter(Model::Impl& model, const Inkling2VisionConfig& config)
+Inkling2VisionAdapter::Inkling2VisionAdapter(ModelState& model, const Inkling2VisionConfig& config)
     : M_(model), runner_(model.loader, config) {
     const uint32_t max_tokens = config.max_patches / (config.merge * config.merge);
     if (config.out_hidden != model.model_config.hidden_size()) {

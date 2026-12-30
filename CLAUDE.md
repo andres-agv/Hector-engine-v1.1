@@ -292,7 +292,20 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
   3060 Ti (mismo ancho de banda) con el motor 2026.12.09 eligió 27.648 y fue a 60,6 tok/s, así que
   el tamaño de la ventana por sí solo no lo explica: falta mirar en la 2060 SUPER el estado de la GPU
   (P4) y si crece la memoria compartida.
-- **Ventana automática de 40k en los que no caben enteros** (2026-12-28, en `main`, aún sin release; `src/auto_window.hpp`): los
+- **La carga, por familias** (2026-12-30, rama `carga-por-familias`; sin cambios de comportamiento): `Model::load`
+  (`src/inference_model.cpp`) es una lista de pasos y lo propio de cada modelo va en su `ModelFamily` (`src/model_family.hpp`):
+  plan de memoria, qué se monta tras los pesos, visión, tamaño del estado y qué `SessionState` usa. Gemma 4 y los demás del
+  GraphBuilder, en `inference_model_graph.cpp`; Inkling 2, en `inference_model_inkling2.cpp`; los pasos comunes, en
+  `inference_model_memory.cpp` (RAM y ventana) e `inference_model_info.cpp` (muestreo y lo que se anuncia). Un modelo nuevo
+  añade su familia y su línea en `make_model_family`, no ramas en la carga.
+  - Comparado con la 2026.12.29 en una RTX 5070 Laptop: mismo `ready`, mismos avisos y mismo texto en el Qwen 3.5 9B (ventana
+    automática, fija, partido con `HELIOS_REPARTO_FORZADO` y con foto), MiniCPM5 y los dos Qwen4, y los mismos errores de
+    carga. Sin probar con modelo: Gemma 4 e Inkling 2, y dos GPUs de verdad.
+  - **Fallo anterior, conservado a propósito:** el plan de un Gemma se hace siempre con la tanda de texto (1024), aunque la
+    torre del E2B/E4B empuje 6144 de una vez: `is_gemma4` aún valía `false` al planificar, así que el arreglo del
+    2026-12-14 (`2c6fa93`) no llegaba al plan. Está en `kPlanTanda` (`inference_model_graph.cpp`). Con la VRAM justa puede dar por bueno
+    un KV que luego no cabe.
+- **Ventana automática de 40k en los que no caben enteros** (2026-12-28, en la release 2026.12.29; `src/auto_window.hpp`): los
   repartidos y los que van con caché de expertos se quedaban en 8.192, y en Hex una tarea con herramientas los llenaba. Ahora
   buscan 40.960; bajan hasta 32.768 si por la ventana se pierde más de un cuarto de los huecos que habría con 8.192, y de ahí
     solo si se pierde más de la mitad (menos de 30k se llena con una búsqueda en la web); suben hasta 65.536

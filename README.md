@@ -558,7 +558,8 @@ rutas mantienen cada operación fusionada.
 
 - `src/`: el motor. `inference_session.*` es la ruta única de generación,
   repartida en `inference_*.cpp` por responsabilidad (el mapa está en
-  `inference_session_internal.hpp`);
+  `inference_session_internal.hpp`); lo que cambia de una familia de modelos a otra, en
+  `model_family.hpp` al cargar y en `session_state.hpp` al generar;
   `graph_builder.*` y `gemma4_kv_cache.hpp`, grafos y caché por arquitectura
   (`graph_*.cpp`, mapa en `graph_builder.hpp`; lo propio del Qwen4 en `graph_qwen4.cpp`);
   `hnf_loader*.cpp` y sus formatos (`hnf_format.hpp`, `hnf_gemma4_config.hpp`,

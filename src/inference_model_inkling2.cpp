@@ -1,4 +1,4 @@
-// La carga de Inkling 2 en Model::load. No va por el GraphBuilder: su paso lo da Inkling2Model
+// La familia Inkling 2 en la carga (model_family.hpp). No va por el GraphBuilder: su paso lo da Inkling2Model
 // (inkling2_model.hpp) y el estado de cada sesión, session_state_inkling2.cpp.
 //
 // El plan es sencillo: una GPU, los pesos densos en VRAM y los expertos en RAM con una caché de
@@ -6,7 +6,7 @@
 // ventana automática se prefiere una ventana más corta a quedarse con menos de kMinSlots huecos:
 // con menos, casi cada token lee de la RAM la mayoría de sus expertos.
 
-#include "inference_session_internal.hpp"
+#include "model_family.hpp"
 #include "auto_window.hpp"
 #include "inkling2_vision_adapter.hpp"
 #include "host_ram.hpp"
@@ -50,11 +50,20 @@ constexpr const char* kImage = "<|content_image|>";
 constexpr const char* kEnd = "<|end_message|>";
 constexpr const char* kEndSampling = "<|content_model_end_sampling|>";
 
+class Inkling2Family final : public ModelFamily {
+public:
+    bool plan(ModelState& s, const Model::Config& config, LoadWindow& window, std::string* error) const override;
+    bool finish(ModelState& s, std::string* error) const override;
+    uint64_t session_bytes(const ModelState& s, uint32_t tokens) const override { return s.inkling->kv_bytes(tokens); }
+    std::unique_ptr<SessionState> make_session_state(const SessionModel& model) const override {
+        return make_inkling2_session_state(model);
+    }
+    std::string architecture(const ModelCapabilities&) const override { return "inkling2"; }
+};
+
 }  // namespace
 
-bool is_inkling2(const HnfLoader& loader) {
-    return loader.config().get<std::string>("text_family", "") == "inkling2";
-}
+std::unique_ptr<ModelFamily> make_inkling2_family() { return std::make_unique<Inkling2Family>(); }
 
 std::vector<int32_t> encode_inkling2_chat(const HTFTokenizer& tokenizer, const std::vector<ChatMessage>& messages,
                                           bool first_turn, const std::string& effort, std::string* error,
@@ -96,7 +105,8 @@ std::vector<int32_t> encode_inkling2_chat(const HTFTokenizer& tokenizer, const s
     return tokenizer.encode(text, false, false);
 }
 
-bool Model::plan_inkling2(Impl& s, const Config& config, uint32_t& window, std::string* error) {
+bool Inkling2Family::plan(ModelState& s, const Model::Config& config, LoadWindow& load_window, std::string* error) const {
+    uint32_t& window = load_window.tokens;
     const ModelConfig& c = s.loader.config();
     const uint64_t experts = uint64_t(c.get<int64_t>("moe_experts", 0));
     const uint64_t top_k = uint64_t(c.get<int64_t>("moe_top_k", 0));
@@ -134,7 +144,8 @@ bool Model::plan_inkling2(Impl& s, const Config& config, uint32_t& window, std::
         return free_bytes > used ? std::min(experts, (free_bytes - used) / per_slot) : 0;
     };
     const uint32_t limit = c.get<uint32_t>("max_position_embeddings", 0);
-    if (config.auto_max_seq_len) {
+    if (load_window.automatic) {
+        load_window.automatic = false;   // se decide aquí
         uint32_t cap = config.auto_max_seq_cap;
         if (limit) cap = cap ? std::min(cap, limit) : limit;
         const uint64_t enough = std::min<uint64_t>(kMinSlots, experts);
@@ -170,9 +181,9 @@ bool Model::plan_inkling2(Impl& s, const Config& config, uint32_t& window, std::
     return true;
 }
 
-bool Model::finish_inkling2(Impl& s, std::string* error) {
+bool Inkling2Family::finish(ModelState& s, std::string* error) const {
     // Las marcas del chat y las de control que no van al texto.
-    s.chat = Impl::chat_from_hnf_only();
+    s.chat = ModelState::chat_from_hnf_only();
     s.chat.turn_open = kUser;
     s.chat.turn_close = kEndSampling;
     s.chat.assistant_role = kModel;

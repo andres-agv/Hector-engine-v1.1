@@ -22,7 +22,7 @@ namespace helios {
 
 class Inkling2VisionAdapter final : public MultimodalAdapter {
 public:
-    Inkling2VisionAdapter(Model::Impl& model, const Inkling2VisionConfig& config);
+    Inkling2VisionAdapter(ModelState& model, const Inkling2VisionConfig& config);
     ~Inkling2VisionAdapter() override;
 
     const char* id() const override { return "helios.inkling2.vision.v1"; }
@@ -41,7 +41,7 @@ public:
     static constexpr const char* kVectors = "_ink.image";
 
 private:
-    Model::Impl& M_;
+    ModelState& M_;
     Inkling2VisionRunner runner_;
 };
 

@@ -8,7 +8,7 @@
 
 namespace helios {
 
-Qwen35VisionAdapter::Qwen35VisionAdapter(Model::Impl& model, const Qwen35VisionConfig& config, uint32_t chunk)
+Qwen35VisionAdapter::Qwen35VisionAdapter(ModelState& model, const Qwen35VisionConfig& config, uint32_t chunk)
     : M_(model), runner_(model.loader, config), chunk_(chunk) {
     if (cudaMalloc(&vectors_, size_t(config.max_tokens()) * config.out_hidden * sizeof(half)) != cudaSuccess) {
         vectors_ = nullptr;

@@ -2,6 +2,7 @@
 // resto, por responsabilidad, está en inference_session_internal.hpp.
 
 #include "inference_session_internal.hpp"
+#include "model_family.hpp"
 
 #include <cstdlib>
 #include <stdexcept>
@@ -122,8 +123,7 @@ bool InferenceSession::attach(std::shared_ptr<Model> model, std::string* error,
         // El estado de la familia del modelo: KV con anillos (Gemma 4) o KV normal y capas
         // lineales (los demás). Es lo único que la sesión elige según el modelo.
         const SessionModel view = s.session_model();
-        s.state = M.inkling ? make_inkling2_session_state(view)
-                : s.is_gemma4 ? make_gemma4_session_state(view) : make_plain_session_state(view);
+        s.state = M.family->make_session_state(view);
         SessionState::Init init;
         init.prefix = s.kv_prefix;
         init.max_seq_len = s.kv_config.max_seq_len;

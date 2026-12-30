@@ -40,9 +40,6 @@ namespace helios {
 // Héctor NO sabe para qué se usa cada sesión. Aquí no hay reflexión, ni
 // consolidación, ni chat: hay sesiones genéricas sobre unos pesos. Para qué
 // sirve cada una lo decide quien llama.
-class Qwen35VisionAdapter;
-class Inkling2VisionAdapter;
-
 class Model {
 public:
     struct Config {
@@ -134,16 +131,17 @@ public:
 private:
     Model();
     friend class InferenceSession;
-    friend class Qwen35VisionAdapter;   // mete la imagen por las capas del texto
-    friend class Inkling2VisionAdapter; // y la de Inkling 2, por su paso
+    friend struct ModelAccess;
     struct Impl;
-    // Pasos de load: lo de los modelos del GraphBuilder (inference_model.cpp) y lo de Inkling 2,
-    // que lleva su propio paso (inference_model_inkling2.cpp).
-    static bool finish_graph_model(Impl& s, uint32_t layers, std::string* error);
-    static bool plan_inkling2(Impl& s, const Config& config, uint32_t& window, std::string* error);
-    static bool finish_inkling2(Impl& s, std::string* error);
     std::unique_ptr<Impl> impl_;
 };
+
+// El estado del modelo, para quien lo monta desde dentro del motor: su familia (model_family.hpp)
+// y las visiones que entran por las capas del texto. Se define en inference_session_internal.hpp.
+struct ModelAccess {
+    using State = Model::Impl;
+};
+using ModelState = ModelAccess::State;
 
 // ============================================================================
 // SESIÓN

@@ -213,7 +213,10 @@ set(ENGINE_SOURCES
     src/expert_cpu_rule.cpp
     src/inference_session.cpp
     src/inference_model.cpp
+    src/inference_model_graph.cpp
     src/inference_model_inkling2.cpp
+    src/inference_model_memory.cpp
+    src/inference_model_info.cpp
     src/inkling2_vision_adapter.cpp
     src/inference_session_kv.cpp
     src/session_state_graph.cpp

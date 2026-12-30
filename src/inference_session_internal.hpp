@@ -4,7 +4,8 @@
 // el estado del modelo (Model::Impl) y el de cada sesión (InferenceSession::Impl).
 // Solo lo incluyen esos ficheros; no es interfaz del motor. Quién lleva qué:
 //   inference_session.cpp          API pública de la sesión, anillos y attach
-//   inference_model.cpp            Model::load: plan de VRAM y RAM, pesos, ventana
+//   inference_model.cpp            Model::load, paso a paso
+//   inference_model_*.cpp          sus pasos y lo de cada familia (model_family.hpp)
 //   inference_session_kv.cpp       rebobinar, vaciar, copias y posiciones del texto
 //   inference_session_prompt.cpp   codificar mensajes, anclas y prefijo reaprovechado
 //   inference_session_forward.cpp  un token o una tanda: entrada, paso y muestreo
@@ -41,6 +42,8 @@
 
 namespace helios {
 
+class ModelFamily;
+
 // Tanda del prefill de TEXTO. Cada tanda descuantiza todos los pesos una vez,
 // así que tandas mayores amortizan ese coste fijo. Con la atención por GEMMs ya
 // no se vuelve cuadrática dentro de la tanda. Medido a 15k tokens: 1024 frente
@@ -76,9 +79,8 @@ inline uint32_t max_prefill_tanda(const HnfLoader& loader, bool is_gemma4) {
                ? kScratchTokens : kPrefillChunk;
 }
 
-// Inkling 2 (inference_model_inkling2.cpp).
-bool is_inkling2(const HnfLoader& loader);
-// Su formato de chat: `<|message_user|><|content_text|>…<|end_message|>`, con el esfuerzo de
+// Inkling 2 (inference_model_inkling2.cpp). Su formato de chat:
+// `<|message_user|><|content_text|>…<|end_message|>`, con el esfuerzo de
 // razonamiento en un `system` antes del primer mensaje que no lo es (solo en el primer turno). Con
 // `images`, antes del último mensaje de la persona va un mensaje de imagen por cada una
 // (`<|message_user|><|content_image|>` + `image_marker` + `<|end_message|>`), como en su plantilla.
@@ -95,11 +97,15 @@ struct OwnedStream {
 // Estado COMPARTIDO: los pesos y todo lo que se deriva de ellos.
 // ============================================================================
 struct Model::Impl {
+    Impl();
+    ~Impl();
     OwnedStream compute_stream;
     EngineConfig engine_config;
     bool use_cuda_graphs = true;
     std::unique_ptr<Engine> engine;
     HnfLoader loader;
+    // Lo propio de este modelo en la carga (model_family.hpp).
+    std::unique_ptr<ModelFamily> family;
     // Dónde va cada cosa (gemma4_placement). Con reparto, la segunda GPU lleva las capas
     // [split_boundary, N); split_boundary puede ser 0 (todas allí, embedding y cabeza aquí).
     Gemma4Placement placement;

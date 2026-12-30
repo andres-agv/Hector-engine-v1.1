@@ -8,7 +8,7 @@
 // único distinto es que su entrada es el vector en vez de un embedding, y su posición, que
 // es en tres ejes. El texto de antes y de después del marcador lo procesa la sesión.
 //
-// Uso interno de la sesión: inference_model.cpp lo crea al cargar el modelo.
+// Uso interno de la sesión: inference_model_graph.cpp lo crea al cargar el modelo.
 
 #include "inference_session.hpp"
 #include "multimodal_adapter.hpp"
@@ -20,7 +20,7 @@ namespace helios {
 
 class Qwen35VisionAdapter final : public MultimodalAdapter {
 public:
-    Qwen35VisionAdapter(Model::Impl& model, const Qwen35VisionConfig& config, uint32_t chunk);
+    Qwen35VisionAdapter(ModelState& model, const Qwen35VisionConfig& config, uint32_t chunk);
     ~Qwen35VisionAdapter() override;
 
     const char* id() const override { return "helios.qwen35.vision.v1"; }
@@ -36,7 +36,7 @@ public:
                  MultimodalPrefillResult& result, std::string* error) override;
 
 private:
-    Model::Impl& M_;
+    ModelState& M_;
     Qwen35VisionRunner runner_;
     uint32_t chunk_;
     half* vectors_ = nullptr;
