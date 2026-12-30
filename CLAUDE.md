@@ -18,7 +18,7 @@ Motor de inferencia local C++/CUDA para modelos HNF. Responde siempre en españo
 - Mantén README, CMake y pruebas al día con cada cambio: el usuario quiere el
   repositorio ordenado y sin cosas a medias.
 - Di qué has comprobado y qué no. No des por hecho que algo funciona sin ejecutarlo.
-- Ningún fichero propio de `src/`, `kernels/`, `tools/` o `tests/` pasa de 700
+- Ningún fichero propio de `src/`, `kernels/`, `tools/`, `tests/` o `cmake/` pasa de 700
   líneas: lo comprueba `FileSizeTest` (`cmake/check_file_sizes.cmake`; fuera
   quedan `third_party/`, `heredado/`, `src/unicode_tables.hpp` y `src/unicode_categories.hpp`, que se generan;
   la segunda con `tools/tokenizer/unicode_categories.py`).
@@ -68,7 +68,8 @@ ctest --test-dir build --output-on-failure -j 1
 - Las pruebas con pesos reales cargan un modelo en la GPU: para antes cualquier
   `helios_server` que esté corriendo (con 8 GB no caben dos).
 - Una prueba que no está en CTest se queda atrás sin que nadie lo note: las que
-  necesitan modelo se registran con `helios_model_test` en CMake.
+  necesitan modelo se registran con `helios_model_test` en `cmake/tests_model.cmake`; las demás, con
+  `helios_test` en `cmake/tests.cmake`.
 - La página `tools/helios_server.html` va incrustada en el ejecutable: tras
   cambiarla hay que recompilar `helios_server`, y antes pararlo.
 - **Configura y compila desde la misma consola** (2026-12-04). Este Visual Studio
@@ -139,6 +140,11 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
   `gemma4/`, `qwen35/`, `qwen4/`, `flux2/`, `inkling2/`, `minicpm5/` (volcados y referencias en Python), `bench/`,
   `quant_bench/` y `ejecutor/` (banco de encadenar herramientas con un plugin MCP). En la raíz de `tools/` solo
   queda lo que sirve modelos.
+- `CMakeLists.txt` y `cmake/`: en la raíz, las versiones, las arquitecturas CUDA, las listas de fuentes del motor y
+  la biblioteca. Un `.cpp` o `.cu` nuevo del motor se añade ahí. En `cmake/`: `compiler.cmake` (opciones de cada
+  compilador), `dependencies.cmake`, `helpers.cmake` (`helios_program`, `helios_test`, `helios_model_test`),
+  `programs.cmake` (lo que se reparte y lo heredado), `tools.cmake`, `tests.cmake` y `tests_model.cmake`. Se incluyen con
+  `include`, así que las rutas siguen siendo relativas a la raíz del repositorio.
 - `tests/`: todas las pruebas. `tests/sesiones_test.cpp` (aislamiento entre
   sesiones) está en CTest como `SessionIsolationTest`, con el Gemma 4 pequeño.
 - `informes/`: planes, notas de diseño, mediciones internas y comparativas. **No se publica**: es un

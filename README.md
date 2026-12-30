@@ -567,6 +567,8 @@ rutas mantienen cada operación fusionada.
   `htf_pretokenizer.*`, tokenizer; `expert_cache*`, caché de expertos de un MoE;
   `model_capabilities.*` y `multimodal_adapter.*`, capacidades y visión.
 - `kernels/`: operaciones CUDA, atención y multiplicaciones cuantizadas.
+- `CMakeLists.txt` y `cmake/`: la compilación. En la raíz, el motor y sus fuentes; en `cmake/`, las opciones de cada
+  compilador, las dependencias, los programas, las herramientas y las pruebas.
 - `tools/`: en la raíz, lo que se usa para servir modelos: `helios_server.*`,
   `helios_runtime.cpp`, su contrato `RUNTIME_PROTOCOL.md` y el HTTP y JSON
   mínimos que comparten; las piezas de los dos, en `server/` y `runtime/`. El instrumental va en subcarpetas:
