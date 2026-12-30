@@ -175,7 +175,8 @@ helios::EngineConfig engine_config(int device, bool flash) {
     helios::EngineConfig config;
     config.device = device;
     config.stream = new_stream(device);
-    config.use_flash_decode = flash;
+    config.attention = helios::AttentionOptions::reference();
+    config.attention.flash_decode = flash;
     return config;
 }
 

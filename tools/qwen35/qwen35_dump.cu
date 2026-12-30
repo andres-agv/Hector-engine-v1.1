@@ -121,8 +121,6 @@ int main(int argc, char** argv) {
         engine_config.stream = stream;
         HnfLoader loader;
         if (!loader.open(argv[1])) throw std::runtime_error("no abro el HNF: " + loader.last_error());
-        // El QSA del Qwen4 solo lo lee el flash decode (graph_blocks.cpp): con indexador, el decode va por él.
-        if (loader.config().get<int64_t>("indexer_budget", 0) > 0) engine_config.use_flash_decode = true;
         Engine engine(engine_config);
         kernels::register_all_kernels(engine);
 

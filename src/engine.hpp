@@ -16,6 +16,7 @@
 #include "tensor.hpp"
 #include "memory.hpp"
 #include "command.hpp"
+#include "attention_options.hpp"
 
 #include <array>
 #include <functional>
@@ -67,12 +68,7 @@ struct EngineConfig {
     bool sync_after_each_op = false;   // Debug: sync after each kernel
     bool check_errors = true;          // Check CUDA errors
     bool enable_profiling = false;     // Measure kernel times
-    bool use_split_attention = false; // Opt-in Gemma decode with stable scratch
-    bool use_coalesced_prefill = false; // Opt-in cached prefill; reference available for A/B
-    bool use_flash_decode = false;       // Opt-in sequence-split decode for every geometry
-    uint32_t flash_decode_min_seq = 0;   // shorter decode turns keep the reference kernels
-    bool use_gemm_prefill = false;       // cached prefill attention through cuBLAS GEMMs
-    bool use_flash_prefill = false;      // fused prefill attention (HD128, and HD256/512 with windows), before the GEMM path
+    AttentionOptions attention;        // Attention kernels (attention_options.hpp)
     
     // Default stream (nullptr = default CUDA stream)
     cudaStream_t stream = nullptr;

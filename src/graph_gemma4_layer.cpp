@@ -240,14 +240,14 @@ CommandBuffer Gemma4GraphBuilder::build_layer_cached(
         const bool geometry = H == 16 &&
             ((HD == 256 && KVH == 8 && window == 1024) ||
              (HD == 512 && KVH == 1 && window == 0));
-        if (engine.config().use_flash_decode &&
-            cache.cache_position + 1 >= engine.config().flash_decode_min_seq &&
+        if (engine.config().attention.flash_decode &&
+            cache.cache_position + 1 >= engine.config().attention.flash_decode_min_seq &&
             engine.tensors().exists(S("g4.flash_partials"))) {
             attention.in(S("g4.flash_partials")).set("flash_splits", kFlashDecodeSplits);
             // Only the global 12B geometry shares one KV head across 16 Q heads.
             if (H == 16 && HD == 512 && KVH == 1 && window == 0)
                 attention.set("flash_grouped", uint32_t{1});
-        } else if (engine.config().use_split_attention && geometry &&
+        } else if (engine.config().attention.split_decode && geometry &&
             cache.cache_position + 1 >= 2048 &&
             engine.tensors().exists(S("g4.attn_partials"))) {
             attention.in(S("g4.attn_partials"));

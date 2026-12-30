@@ -56,7 +56,7 @@ ctest --test-dir build --output-on-failure -j 1
   merges (Google quitó 219 tokens rotos el 2026-11-03; antes, 514.906) y la prueba acepta los dos. Con él
   pasan las pruebas de Gemma y del runtime (texto e imagen, ~90 tok/s en la 4070 Ti): con `main` en
   `21b8cc8` y `HELIOS_TEST_GEMMA4_HNF` apuntando a él, 67 pruebas, 59 pasan y 8 se saltan.
-- `FlashDecodeDefaultTest` vigila que el decode use flash desde el primer token
+- `FlashDecodeDefaultTest` vigila que todo motor nazca con la atención rápida y que el decode use flash desde el primer token
   (`flash_decode_min_seq` ≤ 64). El kernel se elige al empezar cada turno: con el
   umbral antiguo (1024) las conversaciones cortas se quedaban con la referencia y
   el E4B bajaba de 84 a 73 tok/s conforme crecía el contexto (2026-12-07).
@@ -292,6 +292,17 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
   3060 Ti (mismo ancho de banda) con el motor 2026.12.09 eligió 27.648 y fue a 60,6 tok/s, así que
   el tamaño de la ventana por sí solo no lo explica: falta mirar en la 2060 SUPER el estado de la GPU
   (P4) y si crece la memoria compartida.
+- **Un solo grupo de opciones de atención** (2026-12-30; `AttentionOptions`, `src/attention_options.hpp`): lo llevan
+  `EngineConfig::attention` y `Model::Config::attention`, con los mismos valores, todo encendido. Antes el modelo las traía
+  encendidas y el motor apagadas, y lo que no pasaba por `Model::load` iba por los kernels de referencia sin querer: el
+  codificador de Qwen-Image, `qwen35_refine`, los volcados y `quant_bench`. `gemma4_moe_generate` y `hnf_refine` se habían
+  quedado con el umbral viejo de 1024. Quien quiera la referencia (pruebas) la pide: `AttentionOptions::reference()`.
+  - En una RTX 5070 Laptop, el codificador de Qwen-Image-2512 con 489 tokens de prompt pasa de 345 a 220 ms; con 23, igual
+    (170 ms). Las imágenes cambian en detalles, con la misma escena y calidad (24,0 y 16,7 dB entre antes y después). FLUX.2,
+    idéntica bit a bit. Texto igual que en la 2026.12.29 en seis modelos.
+  - Los volcados y refinados hechos antes no se reproducen bit a bit. Sin probar: una Turing, donde el codificador iría por los
+    GEMM de cuBLAS y su memoria de trabajo; Qwen-Image-2.1; y los refinadores con un modelo.
+  - `RuntimeExpertosDiscoTest` pide 12 huecos, para el sintético: con el MiniCPM5 real falla al cargar. A mano, con 64, pasa.
 - **La carga, por familias** (2026-12-30; sin cambios de comportamiento): `Model::load`
   (`src/inference_model.cpp`) es una lista de pasos y lo propio de cada modelo va en su `ModelFamily` (`src/model_family.hpp`):
   plan de memoria, qué se monta tras los pesos, visión, tamaño del estado y qué `SessionState` usa. Gemma 4 y los demás del
@@ -701,8 +712,7 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
   da 0,04-0,17 % por bloque y ~0,5 % en los latentes finales a 512². La atención es la flash de
   HD128 con un modo sin máscara (bloque bidireccional que cubre toda la secuencia), que también
   corre en Turing: allí el mma m16n8k16 se hace con dos m16n8k8 (`device_has_mma_turing`); el DiT
-  la pide con `flash` en el comando aunque el motor tenga `use_flash_prefill` apagado (lo está por
-  defecto). VAE (`src/flux2_vae.*`, `kernels/flux2_vae.cu`): activaciones FP32 en un arena (cada
+  la pide con `flash` en el comando aunque el motor tenga `attention.flash_prefill` apagado. VAE (`src/flux2_vae.*`, `kernels/flux2_vae.cu`): activaciones FP32 en un arena (cada
   salida al extremo contrario de su entrada; una pasada en seco calcula el pico), GroupNorm dentro
   del im2col como afín por canal, columna FP16 con los pesos FP16 del HNF en las convoluciones con
   norma y TF32 en las demás, y el atajo 1×1 que reduce canales escrito encima de su entrada. Pico a

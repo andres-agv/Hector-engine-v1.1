@@ -59,14 +59,14 @@ void GraphBuilder::allocate_scratch(
     alloc("v", {B, L, KVH * HD});
     alloc("attn_out",  {B, L, H * HD});
     alloc("attn_proj", {B, L, D});
-    if (engine.config().use_flash_decode && B == 1) {
+    if (engine.config().attention.flash_decode && B == 1) {
         const auto count = static_cast<uint32_t>(kernels::attention_flash_decode_workspace_bytes(
             H, HD, kFlashDecodeSplits) / sizeof(float));
         engine.tensors().allocate_and_register(S("flash_partials"), {count}, dtype::FP32());
         scratch_names_.push_back(S("flash_partials"));
     }
-    flash_decode_ = engine.config().use_flash_decode && B == 1;
-    flash_decode_min_seq_ = engine.config().flash_decode_min_seq;
+    flash_decode_ = engine.config().attention.flash_decode && B == 1;
+    flash_decode_min_seq_ = engine.config().attention.flash_decode_min_seq;
     
     // Fused QKV buffer (for architectures with fused qkv_proj)
     if (arch.has_fused_qkv) {

@@ -59,12 +59,6 @@ EngineConfig engine_config(int device) {
     EngineConfig config;
     config.device = device;
     check(cudaStreamCreate(&config.stream), "crear stream");
-    config.use_split_attention = true;
-    config.use_coalesced_prefill = true;
-    config.use_flash_decode = true;
-    config.flash_decode_min_seq = 1024;
-    config.use_gemm_prefill = true;
-    config.use_flash_prefill = true;
     return config;
 }
 

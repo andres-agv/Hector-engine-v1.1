@@ -26,8 +26,6 @@ int main(int argc, char** argv) {
     EngineConfig cfg; cfg.scratch_pool.auto_fraction=0.0f; cfg.scratch_pool.min_size_bytes=0;
     HnfLoader L;
     if(!L.open(argv[1])){printf("no carga\n");return 1;}
-    // El QSA del Qwen4 solo lo lee el flash decode (graph_blocks.cpp).
-    if(L.config().get<int64_t>("indexer_budget",0)>0) cfg.use_flash_decode=true;
     Engine engine(cfg);
     kernels::register_all_kernels(engine);
     if(!L.load_block(BLOCK_TEXT_MODEL,engine)){printf("no carga\n");return 1;}

@@ -377,7 +377,7 @@ void register_attention_kernels(Engine& engine) {
             if (bidir_end > bidir_begin) {
                 // "flash": the caller asks for the fused kernel whatever the engine says (the
                 // FLUX.2 DiT, whose whole sequence is one block).
-                if ((engine.config().use_flash_prefill || cmd.get<uint32_t>("flash", 0)) &&
+                if ((engine.config().attention.flash_prefill || cmd.get<uint32_t>("flash", 0)) &&
                     launch_attention_prefill_flash_fp16(
                         as_fp16_const(q), as_fp16_const(k_cache), as_fp16_const(v_cache), as_fp16(output),
                         (int)seq_new, (int)past_len, (int)num_heads, (int)num_kv_heads, (int)head_dim,
@@ -396,7 +396,7 @@ void register_attention_kernels(Engine& engine) {
                 return;
             }
 
-            if (engine.config().use_flash_prefill &&
+            if (engine.config().attention.flash_prefill &&
                 launch_attention_prefill_flash_fp16(
                     as_fp16_const(q), as_fp16_const(k_cache), as_fp16_const(v_cache), as_fp16(output),
                     (int)seq_new, (int)past_len, (int)num_heads, (int)num_kv_heads, (int)head_dim,
@@ -404,7 +404,7 @@ void register_attention_kernels(Engine& engine) {
                 return;
             }
             // Tiny chunks are cheaper on the reference kernel than launching GEMMs.
-            if (engine.config().use_gemm_prefill && seq_new >= 32 &&
+            if (engine.config().attention.gemm_prefill && seq_new >= 32 &&
                 launch_attention_prefill_gemm_fp16(
                     as_fp16_const(q), as_fp16_const(k_cache), as_fp16_const(v_cache), as_fp16(output),
                     (int)seq_new, (int)past_len, (int)num_heads, (int)num_kv_heads, (int)head_dim,
@@ -413,7 +413,7 @@ void register_attention_kernels(Engine& engine) {
             }
             // Limit automatic dispatch to the measured Gemma 12B and E4B
             // geometries. Other shapes retain the original implementation.
-            const bool coalesced = engine.config().use_coalesced_prefill &&
+            const bool coalesced = engine.config().attention.coalesced_prefill &&
                 ((num_heads == 16 &&
                 ((num_kv_heads == 8 && head_dim == 256 && window_size == 1024) ||
                  (num_kv_heads == 1 && head_dim == 512 && window_size == 0))) ||

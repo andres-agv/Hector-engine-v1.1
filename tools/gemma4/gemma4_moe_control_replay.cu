@@ -86,7 +86,6 @@ int main(int argc, char** argv) {
     try {
         EngineConfig engine_config;
         check(cudaStreamCreate(&engine_config.stream), "stream");
-        engine_config.use_flash_decode = true;
         Engine engine(engine_config);
         kernels::register_all_kernels(engine);
         HnfLoader loader;

@@ -244,7 +244,8 @@ void test_split_decode_selection() {
     config.set("num_key_value_heads", int64_t(8));
     for (bool enabled : {false, true}) {
         helios::EngineConfig ec;
-        ec.use_split_attention = enabled;
+        ec.attention = helios::AttentionOptions::reference();
+        ec.attention.split_decode = enabled;
         helios::Engine engine(ec);
         void* dummy = nullptr;
         cuda_require(cudaMalloc(&dummy, 2), "split selection dummy");
@@ -424,6 +425,7 @@ void test_real_prefill_decode_consistency(const std::string& path) {
     cuda_require(cudaStreamCreate(&stream.value), "create real test stream");
     helios::EngineConfig engine_config;
     engine_config.stream = stream.value;
+    engine_config.attention = helios::AttentionOptions::reference();
     engine_config.scratch_pool.auto_fraction = 0.0f;
     engine_config.scratch_pool.min_size_bytes = 0;
     helios::Engine engine(engine_config);

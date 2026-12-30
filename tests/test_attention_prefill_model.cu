@@ -19,7 +19,7 @@ int main(int argc,char** argv){
  if(argc!=2)return 2;
  try{
   struct Stream{cudaStream_t s;Stream(){ck(cudaStreamCreate(&s));}~Stream(){cudaStreamDestroy(s);}} stream;
-  helios::EngineConfig ec;ec.stream=stream.s;
+  helios::EngineConfig ec;ec.stream=stream.s;ec.attention=helios::AttentionOptions::reference();
   helios::Engine engine(ec);helios::kernels::register_all_kernels(engine);
   helios::HnfLoader loader;
   if(!loader.open(argv[1]) || !loader.load_block(helios::BLOCK_TEXT_MODEL,engine))throw std::runtime_error("model load");

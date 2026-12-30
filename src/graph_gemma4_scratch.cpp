@@ -75,13 +75,13 @@ void Gemma4GraphBuilder::allocate_scratch(
     alloc(S("g4.k_backing"), {B, L, KVH * max_hd});
     alloc(S("g4.v_backing"), {B, L, KVH * max_hd});
     alloc(S("g4.attn_out_backing"), {B, L, H * max_hd});
-    if (engine.config().use_split_attention && B == 1 && H == 16) {
+    if (engine.config().attention.split_decode && B == 1 && H == 16) {
         const auto count = static_cast<uint32_t>(
             kernels::attention_cached_split_workspace_bytes(B, H) / sizeof(float));
         engine.tensors().allocate_and_register(S("g4.attn_partials"), {count}, dtype::FP32());
         b_.scratch_names_.push_back(S("g4.attn_partials"));
     }
-    if (engine.config().use_flash_decode && B == 1) {
+    if (engine.config().attention.flash_decode && B == 1) {
         const auto count = static_cast<uint32_t>(kernels::attention_flash_decode_workspace_bytes(
             H, max_hd, kFlashDecodeSplits) / sizeof(float));
         engine.tensors().allocate_and_register(S("g4.flash_partials"), {count}, dtype::FP32());

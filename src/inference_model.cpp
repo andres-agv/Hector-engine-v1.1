@@ -19,12 +19,7 @@ bool open_model(ModelState& s, const Model::Config& config, std::string* error) 
         throw std::runtime_error(std::string("CUDA stream: ") + cudaGetErrorString(stream_status));
     }
     s.engine_config.stream = s.compute_stream.handle;
-    s.engine_config.use_split_attention = config.use_split_attention;
-    s.engine_config.use_coalesced_prefill = config.use_coalesced_prefill;
-    s.engine_config.use_flash_decode = config.use_flash_decode;
-    s.engine_config.flash_decode_min_seq = config.flash_decode_min_seq;
-    s.engine_config.use_gemm_prefill = config.use_gemm_prefill;
-    s.engine_config.use_flash_prefill = config.use_flash_prefill;
+    s.engine_config.attention = config.attention;
     s.use_cuda_graphs = config.use_cuda_graphs;
     if (!s.loader.open(config.hnf_path)) {
         *error = "no pude abrir el HNF";

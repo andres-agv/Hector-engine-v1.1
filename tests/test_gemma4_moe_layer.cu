@@ -19,6 +19,7 @@ void test_layer(const std::string& references, const std::string& out, const std
     const std::string oracle = references + "/layer-00-oracle-fp32";
     // El stream por defecto no se puede capturar en un CUDA Graph.
     helios::EngineConfig engine_config;
+    engine_config.attention = helios::AttentionOptions::reference();
     cuda_require(cudaStreamCreate(&engine_config.stream), "stream");
     helios::Engine engine(engine_config);
     helios::kernels::register_all_kernels(engine);

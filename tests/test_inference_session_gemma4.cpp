@@ -67,8 +67,8 @@ static std::map<std::string, std::string> suite(const std::string& path, bool gr
     cfg.hnf_path = path;
     cfg.max_seq_len = long_ring ? 12288 : 4096;
     cfg.use_cuda_graphs = graphs;
-    cfg.use_split_attention = split;
-    cfg.use_coalesced_prefill = prefill;
+    cfg.attention.split_decode = split;
+    cfg.attention.coalesced_prefill = prefill;
     std::string error;
     auto model = helios::Model::load(cfg, &error);
     require(bool(model), "load: " + error);

@@ -13,6 +13,8 @@
 // es deliberado — es más barato que arriesgar el oráculo contra el que se
 // mide todo lo demás.
 
+#include "attention_options.hpp"
+
 #include <atomic>
 #include <cstdint>
 #include <functional>
@@ -53,15 +55,7 @@ public:
         uint32_t auto_max_seq_cap = 0;
         float temperature = -1.0f;  // la de todos los turnos que no pidan otra; negativa: la del modelo
         bool use_cuda_graphs = true; // replay frente a ejecución normal para A/B
-        bool use_split_attention = true; // solo geometrías/longitudes validadas; false para A/B
-        bool use_coalesced_prefill = true; // geometrías Gemma validadas; false para A/B
-        bool use_flash_decode = true;      // decode partido en la secuencia; false para A/B
-        // Flash desde el primer token: el umbral se aplica al empezar el turno y
-        // con 1024 los turnos cortos se quedaban con la referencia, que se frena
-        // con el contexto (informe de 2026-12-07). Se deja para A/B.
-        uint32_t flash_decode_min_seq = 0;
-        bool use_gemm_prefill = true;      // atención de prefill con GEMMs de cuBLAS; false para A/B
-        bool use_flash_prefill = true;     // atención de prefill fusionada (HD128, y HD256/512 de Gemma); false para A/B
+        AttentionOptions attention;      // kernels de atención, los mismos para todo motor
     };
 
     // De dónde sale la ventana cuando la elige Model::load, en bytes.
