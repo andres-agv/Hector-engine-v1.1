@@ -99,6 +99,7 @@ bool HnfLoader::open_hnf10(std::ifstream& f) {
     if (!hnf10::read(f, contents, last_error_)) return false;
     file_size_ = contents.file_size;
     for (uint32_t i = 0; i < HNF_BLOCK_COUNT; ++i) { blocks_[i] = BlockEntry{i, i, 0, 0, 0}; block_vram_[i] = 0; block_working_[i] = 0; block_weight_[i] = 0; }
+    lora_ = LoraResource{};
     const hnf10::Component* text = nullptr;
     std::map<uint32_t, std::string> block_of;   // id de componente -> nombre de bloque de sus tensores
     std::map<uint32_t, BlockID> settings_of;    // id de componente -> bloque cuya configuración ajustan sus propiedades
@@ -120,6 +121,10 @@ bool HnfLoader::open_hnf10(std::ifstream& f) {
                 if (!f.good()) { last_error_ = "no leo la plantilla de chat del HNFv10"; return false; }
                 continue;
             }
+            case hnf10::LORA:
+                if (lora_.size != 0) { last_error_ = "HNFv10: dos LoRA en el fichero: " + c.name; return false; }
+                lora_ = LoraResource{c.name, c.offset, c.size};
+                continue;
             default:
                 if (c.required) { last_error_ = "HNFv10: el motor aún no carga componentes de tipo " + std::to_string(c.kind) + " (" + c.name + ")"; return false; }
                 continue;

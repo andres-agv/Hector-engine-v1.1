@@ -74,6 +74,7 @@ bool load_model(Server& server, const std::string& path, std::string* error) {
     auto session = std::make_unique<InferenceSession>();
     InferenceSession::Config config;
     config.hnf_path = path;
+    if (path == server.lora_model) config.lora_paths = server.lora_paths;
     config.max_seq_len = server.ctx;
     config.auto_max_seq_len = server.ctx_auto;
     config.auto_max_seq_cap = server.ctx_auto ? server.ctx_cap : 0;

@@ -29,13 +29,15 @@ uint64_t dtype_bytes(const std::string& dtype) {
 
 }  // namespace
 
-std::vector<SafetensorsEntry> read_safetensors(const std::string& path) {
+std::vector<SafetensorsEntry> read_safetensors(const std::string& path, uint64_t base, uint64_t size) {
     const auto bad = [&](const std::string& why) { return std::runtime_error(path + ": " + why); };
     std::ifstream file(std::filesystem::u8path(path), std::ios::binary | std::ios::ate);
     if (!file) throw bad("no se puede abrir");
-    const uint64_t total = uint64_t(file.tellg());
+    const uint64_t length = uint64_t(file.tellg());
+    if (size && (base > length || size > length - base)) throw bad("el tramo se sale del fichero");
+    const uint64_t total = size ? size : length;
     unsigned char raw[8];
-    file.seekg(0);
+    file.seekg(std::streamoff(base));
     if (total < 8 || !file.read(reinterpret_cast<char*>(raw), 8)) throw bad("no es un safetensors");
     uint64_t header = 0;
     for (int i = 7; i >= 0; --i) header = header << 8 | raw[i];
@@ -67,7 +69,7 @@ std::vector<SafetensorsEntry> read_safetensors(const std::string& path) {
         if (!whole((*offsets->array)[0], &begin) || !whole((*offsets->array)[1], &end) || begin > end || end > room)
             throw bad(name + " se sale del fichero (¿a medio descargar?)");
         if (end - begin != bytes) throw bad("el tamaño de " + name + " no cuadra con su forma");
-        e.offset = data + begin;
+        e.offset = base + data + begin;
         e.size = bytes;
         out.push_back(std::move(e));
     }

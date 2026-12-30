@@ -28,6 +28,22 @@ bool open_model(ModelState& s, const Model::Config& config, std::string* error) 
     return true;
 }
 
+// Las LoRA sueltas, leídas antes de cargar los pesos para negarse pronto si no valen.
+bool prepare_loras(ModelState& s, const Model::Config& config, std::string* error) {
+    if (s.family->accepts_head_lora()) {
+        s.loose_loras = read_peft_loras(config.lora_paths, s.loader);
+        return true;
+    }
+    if (!config.lora_paths.empty()) {
+        *error = "este modelo no admite LoRA: el motor aún no las aplica a Gemma ni a Inkling 2";
+        return false;
+    }
+    if (s.loader.lora().size) {
+        std::cerr << "[modelo] AVISO: el HNF trae una LoRA que este motor no aplica a este modelo" << std::endl;
+    }
+    return true;
+}
+
 // El motor de la GPU principal y, si el plan la usa, el de la segunda.
 void create_engines(ModelState& s) {
     // La segunda GPU hace falta con capas repartidas o con la torre allí sola.
@@ -130,6 +146,7 @@ std::shared_ptr<Model> Model::load(const Config& config, std::string* error) {
     try {
         if (!open_model(s, config, error)) return nullptr;
         s.family = make_model_family(s.loader);
+        if (!prepare_loras(s, config, error)) return nullptr;
         LoadWindow window{config.max_seq_len, config.auto_max_seq_len};
         if (!s.family->plan(s, config, window, error)) return nullptr;
         s.split_boundary = s.placement.boundary;

@@ -160,6 +160,15 @@ if(Python3_Interpreter_FOUND)
              "-DPRE=${CMAKE_CURRENT_SOURCE_DIR}/tests/test_runtime_minicpm5.py;$<TARGET_FILE:helios_runtime>"
              "-DMODEL=${HELIOS_TEST_MINICPM5_HNF}" -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_with_model.cmake)
     set_tests_properties(RuntimeMiniCPM5Test PROPERTIES SKIP_REGULAR_EXPRESSION "SALTADA:" TIMEOUT 900)
+    # LoRA sueltas de la cabeza (--lora) con el Qwen4 sintético o, si no, el MiniCPM5: se suman, se anuncian y se rechazan.
+    set(HELIOS_LORA_HNF "${HELIOS_TEST_QWEN4_QSA_HNF}")
+    if(NOT HELIOS_LORA_HNF)
+        set(HELIOS_LORA_HNF "${HELIOS_TEST_MINICPM5_HNF}")
+    endif()
+    add_test(NAME RuntimeLoraTest COMMAND ${CMAKE_COMMAND} -DEXE=${Python3_EXECUTABLE}
+             "-DPRE=${CMAKE_CURRENT_SOURCE_DIR}/tests/test_runtime_lora.py;$<TARGET_FILE:helios_runtime>"
+             "-DMODEL=${HELIOS_LORA_HNF}" -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_with_model.cmake)
+    set_tests_properties(RuntimeLoraTest PROPERTIES SKIP_REGULAR_EXPRESSION "SALTADA:" TIMEOUT 900)
     # Expertos en la reserva de RAM con el 26B: mismo texto intercambiando antes de cada capa y después.
     add_test(NAME RuntimeReservaTest COMMAND ${CMAKE_COMMAND} -DEXE=${Python3_EXECUTABLE}
              "-DPRE=${CMAKE_CURRENT_SOURCE_DIR}/tests/test_runtime_reserva.py;$<TARGET_FILE:helios_runtime>"

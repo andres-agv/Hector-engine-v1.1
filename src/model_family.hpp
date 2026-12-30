@@ -43,6 +43,9 @@ public:
                 uint32_t(loader.config().get<int64_t>("moe_top_k", 0))};
     }
 
+    // Si aplica las LoRA de la cabeza (head_lora.hpp); las sube su `finish`.
+    virtual bool accepts_head_lora() const { return false; }
+
     // Con los pesos del texto y el tokenizer cargados: marcas del chat, caché de expertos y
     // memoria de trabajo del paso.
     virtual bool finish(ModelState& s, std::string* error) const = 0;

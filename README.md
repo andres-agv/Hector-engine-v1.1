@@ -89,6 +89,12 @@ safetensors; los convierte [Hector-convert-v10](https://github.com/andres-agv/He
   Los mezcladores (pesos FP16) van en decode por un GEMV propio (`kernels/gemv_fp16.cu`) en vez de
   cuBLAS: en la 2080 Ti, de 6,5 a 4 ms por token en ellos y de 32,5 a 35,5 tok/s el decode, con la
   misma fidelidad. `HELIOS_GEMV_FP16_CUBLAS=1` vuelve a cuBLAS.
+  Un HNF puede llevar dentro una LoRA de la cabeza (`hnf10 add-lora` del conversor), que el motor suma a los logits
+  (`src/head_lora.hpp`, `kernels/head_lora.cu`). Sirve para que el Qwen4 no meta palabras en chino en otros idiomas: con
+  `LPFchan/Qwen4-35B-A3B-Multilingual-Fix-LoRA` (18 MB), 0 de 48 respuestas en español con otro alfabeto frente a 4 de
+  48 sin ella, a la misma velocidad. `HELIOS_LORA=no` la apaga. Otra sin guardar en el HNF, en una carpeta de adaptador PEFT, se
+  suma con `--lora <carpeta>` (`src/peft_lora.cpp`; se puede repetir). Solo va en el camino general, no en Gemma ni Inkling 2, y
+  solo se admiten LoRA que toquen la cabeza y nada más.
 - **Generación de imagen.** FLUX.2 [klein] 4B (Apache 2.0) genera ya en el motor,
   de principio a fin, texto a imagen y edición a partir de fotos:
   `flux2_generate <hnf> "<prompt>" salida.png [--size N] [--ref foto.png|jpg]...`. El
@@ -322,7 +328,7 @@ está, CTest las lista como no ejecutadas en vez de darlas por buenas:
 | `HELIOS_TEST_WAN22_I2V_HNF` | Wan 2.2 I2V-A14B con las LoRA de 4 pasos | `Wan22PhotoPipelineTest`, `RuntimePhotoVideoTest` (este con Python 3) |
 | `HELIOS_TEST_WAN22_HNF` | Wan 2.2 T2V-A14B con las LoRA de 4 pasos | `Wan22PipelineTest`, `Wan22TokenizerTest`, `RuntimeVideoTest` (este con Python 3) |
 | `HELIOS_TEST_INKLING2_HNF` | Inkling 2 (vale el sintético de `tools/inkling2/`) | `Inkling2CacheTest`, `Inkling2RingTest`, `RuntimeInkling2Test` |
-| `HELIOS_TEST_QWEN4_QSA_HNF` | Qwen4 sintético con presupuesto QSA de 64 (`tools/qwen4/qwen4_sintetico.py --presupuesto 64`) | `Qwen4QsaTest` |
+| `HELIOS_TEST_QWEN4_QSA_HNF` | Qwen4 sintético con presupuesto QSA de 64 (`tools/qwen4/qwen4_sintetico.py --presupuesto 64`) | `Qwen4QsaTest`, `RuntimeLoraTest` (este con Python 3) |
 | `HELIOS_TEST_MINICPM5_HNF` | MiniCPM5 MoE (vale el sintético de `tools/minicpm5/`) | `RuntimeMiniCPM5Test`, `MiniCPM5TokenizerTest` |
 | `HELIOS_26B_VISION_HNF`, `HELIOS_26B_VISION_ORACLE` | 26B con visión y su oráculo FP32 | `Gemma4VisionRunner26BTest` |
 
@@ -349,8 +355,8 @@ porque son demostraciones o necesitan datos de referencia que no viven aquí.
 
 ```bash
 build/helios_model_probe --json /ruta/modelo.hnf
-build/helios_runtime --model /ruta/modelo.hnf --ctx 16384|auto [--ctx-max N] --temp 0
-build/helios_server [--model /ruta/modelo.hnf] [--models-dir carpeta] [--ctx auto|N] [--ctx-max 32768] --port 8080
+build/helios_runtime --model /ruta/modelo.hnf --ctx 16384|auto [--ctx-max N] --temp 0 [--lora carpeta]
+build/helios_server [--model /ruta/modelo.hnf] [--models-dir carpeta] [--ctx auto|N] [--ctx-max 32768] --port 8080 [--lora carpeta]
 ```
 
 El resto de `tools/` es instrumental de inspección, volcado, calibración y

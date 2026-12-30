@@ -127,6 +127,8 @@ set(ENGINE_SOURCES
     src/wan22_dit.cpp
     src/wan22_lora.cpp
     src/safetensors.cpp
+    src/head_lora.cpp
+    src/peft_lora.cpp
     src/wan22_vae.cpp
     src/wan22_vae_encode.cpp
     src/wan22_photo.cpp
@@ -188,6 +190,7 @@ set(KERNEL_SOURCES
     kernels/normalization.cu
     kernels/linear.cu
     kernels/gemv_fp16.cu
+    kernels/head_lora.cu
     kernels/matmul_hq31.cu
     kernels/hqs_tune.cu
     kernels/matmul_hq41_hq51.cu

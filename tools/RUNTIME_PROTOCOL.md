@@ -163,6 +163,18 @@ temperatura 0,7, `top_k` 50 y `top_p` 0,9 (64 y 0,95 en Gemma 4), sin penalizaci
 `from_model` a `false`, todo. `--temp`, `HELIOS_TOPK`, `HELIOS_TOPP` y `HELIOS_REP` mandan
 sobre el HNF. Un runtime anterior al 2026-12-23 no anuncia `sampling` ni lee el del HNF.
 
+`loras` son las LoRA de la cabeza que están puestas (2026-12-29), o `[]`:
+
+```json
+"loras": [{"name": "Multilingual Fix", "from_model": true, "rank": 37}, {"name": "mi-lora", "from_model": false, "rank": 8}]
+```
+
+La que viaja en el HNF (`from_model`) se carga sola. Las demás son las de `--lora <carpeta>`, una carpeta de
+adaptador PEFT, que se puede repetir: se suman a la del HNF y valen para todo el proceso. Si una no es de este modelo, toca
+algo más que la cabeza o usa algo que el motor no aplica, sale `load_failed` con el motivo antes de cargar
+los pesos. Gemma 4 e Inkling 2 no admiten ninguna: con `--lora` no cargan, y la que traiga su HNF no se aplica.
+Los modos imagen y vídeo rechazan `--lora` (en vídeo van en cada petición) y no anuncian `loras`.
+
 `generation.greedy_after_tokens` es una lista de tokens: en cuanto la generación emite
 uno, el resto del turno se muestrea a temperatura 0. Sirve para conversar con temperatura
 y que una llamada a herramienta salga exacta. Un token que el modelo no tiene es un error

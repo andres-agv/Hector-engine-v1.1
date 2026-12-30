@@ -1081,6 +1081,33 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
 
   Plan en `informes/PLAN_INKLING2_MINI_2026-12-09.md` (no se publica).
 
+- **LoRA de la cabeza dentro del HNF** (2026-12-29; en el conversor, rama `lora-hnf`):
+  - Nace del fallo del Qwen4, que a veces mete una palabra en chino al hablar en español. La LoRA
+    `LPFchan/Qwen4-35B-A3B-Multilingual-Fix-LoRA` (Apache 2.0, rango 37, 18 MB) solo toca `lm_head`. El usuario la quería en el HNF.
+  - `hnf10 add-lora <hnf> <carpeta PEFT>` la añade al final del propio fichero en segundos; `remove-lora` la quita (§28 de su `docs/HNFV10.md`). Va
+    como recurso opcional sin tensores: el motor 2026.12.26 abre el fichero y la pasa por alto (comprobado con el sintético);
+    con tensores de un tipo desconocido, se negaría.
+  - Motor: las familias que la aplican lo dicen con `accepts_head_lora` (`model_family.hpp`). `load_head_loras` la sube a la GPU de la
+    cabeza antes de detectar la arquitectura y `GraphBuilder::add_head` pone
+    la op `head_lora` tras la matmul. `HELIOS_LORA=no` la apaga, con los mismos logits bit a bit que sin ella. Gemma e
+    Inkling 2 no la aplican y lo avisan. Con el sintético, igual que fundida en los pesos: 0,04 % en los logits y el mismo
+    token en 300 de 300 puestos. `HeadLoraTest` compara el kernel con la CPU, sin modelo.
+  - LoRA fuera del HNF: `--lora <carpeta PEFT>` en `helios_runtime` y `helios_server` (`src/peft_lora.cpp`), que se puede repetir.
+    La del HNF va siempre y las sueltas se suman: los rangos van seguidos en los mismos dos tensores. `ready.loras` dice cuáles
+    hay. Se niega antes de cargar los pesos si no es de ese modelo o toca algo más que la cabeza. `RuntimeLoraTest` lo prueba con
+    el Qwen4 sintético: una LoRA y su contraria dejan el texto de siempre. A mano, dentro del HNF y suelta dan el mismo texto, y
+    dentro más suelta, el de la suelta puesta dos veces. En `helios_server` solo se ha comprobado que la carga.
+  - Medido con el Qwen4 35B hq4-hq8 en 4070 Ti + 2080 Ti, 48 respuestas en español sin razonar (31k tokens): con caracteres
+    de otro alfabeto, 4 sin la LoRA y 0 con ella; 93,2 y 92,9 tok/s. Con texto en español forzado, la probabilidad media de un
+    token en chino, japonés o coreano baja de 2,7-2,8e-3 a 0,6-0,9e-4 en los dos corpus. El más probable no cambia en el
+    97-99 % de los puestos en español, código, inglés y chino, y la perplejidad queda igual (±1 %; en chino, un 2,5 % peor).
+    A temperatura 0, dos de cinco respuestas de control salen idénticas y tres cambian la redacción.
+  - El tamaño y el SHA-256 del fichero cambian: Hex da por instalado un modelo por su tamaño exacto, así que al publicarlo
+    hay que actualizar su catálogo.
+  - En una RTX 5070 Laptop de 8 GB con Windows y el Qwen4 hq3-hq8 (2026-12-30), 48 respuestas en español sin razonar (15k
+    tokens): con otro alfabeto, 3 sin la LoRA y 0 con ella; mediana de 42,7 y 42,8 tok/s y la misma ventana, 32.768. Van bien las
+    llamadas a herramientas, razonar y un prompt de 13.633 tokens. Con `HELIOS_LORA=no`, el mismo texto que el motor 2026.12.29,
+    que abre el fichero y la pasa por alto. Sin probar: con foto, y si dentro del razonamiento aparece otro alfabeto.
 - **MiniCPM5 MoE, en curso** (empezado el 2026-12-10, rama `minicpm5` en motor y conversor):
   `openbmb/MiniCPM5-15B-A2.5B`, Apache 2.0, solo texto (no hay visión sobre esta base; si hace falta,
   Hex la cubre con otro modelo que describa la imagen). Checkpoint en `Nuevo vol/MiniCPM5-15B-A2.5B`.

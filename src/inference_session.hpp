@@ -22,6 +22,7 @@
 #include <string>
 #include <vector>
 
+#include "head_lora.hpp"
 #include "chat_template.hpp"
 #include "model_sampling.hpp"
 
@@ -48,6 +49,8 @@ public:
         std::string hnf_path;
         // Optional modality-only HNF (Gemma 4 12B unified image/audio embedders).
         std::string multimodal_hnf_path;
+        // LoRA sueltas de la cabeza (carpetas PEFT), que se suman a la que traiga el HNF (head_lora.hpp).
+        std::vector<std::string> lora_paths;
         uint32_t max_seq_len = 4096;
         // Ventana elegida al cargar según la VRAM libre (ver Model::load), con
         // max_seq_len ignorado. auto_max_seq_cap la limita; 0 = el techo del modelo.
@@ -107,6 +110,7 @@ public:
         // Con qué se muestrea lo que un turno no fija: lo que el fabricante publica (en
         // el HNF) y, lo que no dice, lo del motor.
         ModelSampling sampling;
+        std::vector<LoraInfo> loras;  // las que están puestas, la del HNF primero
     };
 
     // Carga los pesos. Devuelve nullptr y llena `error` si no puede.

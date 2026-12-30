@@ -107,7 +107,7 @@ helios_test(AttentionGlobalGroupedTest test_global_grouped tests/test_global_gro
 helios_test(QsaKernelTest test_qsa_kernels tests/test_qsa_kernels.cu)
 
 # ============================================================================
-# Expertos y capas propias de Qwen
+# Expertos, capas propias de Qwen y LoRA
 # ============================================================================
 
 helios_test(MoeFp4Test test_moe_fp4 tests/test_moe_fp4.cu)
@@ -116,6 +116,10 @@ helios_test(MoeCpuTest test_moe_cpu tests/test_moe_cpu.cu)
 # Gated DeltaNet (Qwen3.5) contra un cálculo en CPU, de golpe y por partes
 helios_test(DeltaNetTest test_delta_net tests/test_delta_net.cu)
 helios_test(HyperConnTest test_hyper_conn tests/test_hyper_conn.cu)
+
+# La LoRA de la cabeza (kernels/head_lora.cu) contra la CPU, sin modelo.
+helios_test(HeadLoraTest test_head_lora tests/test_head_lora.cu)
+target_include_directories(test_head_lora PRIVATE kernels)
 
 # ============================================================================
 # Gemma 4

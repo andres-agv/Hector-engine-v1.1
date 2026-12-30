@@ -176,6 +176,8 @@ private:
 
 class PlainFamily final : public GraphFamily {
 public:
+    bool accepts_head_lora() const override { return true; }
+
     // Qwen3.5: su torre no pasa por los adaptadores de Gemma; se reconoce por las
     // propiedades que deja el conversor y no ocupa VRAM hasta que llega una imagen.
     bool load_vision(ModelState& s, const ModelCapabilities&, std::string*) const override {
@@ -208,6 +210,8 @@ protected:
     int32_t fallback_eos() const override { return 151645; }
     // Repartido, cada motor solo ve sus capas: se detecta sobre los dos juntos.
     ArchDescriptor detect_arch(ModelState& s) const override {
+        // Antes de detectar, que mira si la cabeza lleva LoRA. La cabeza está siempre en la GPU principal.
+        s.info.loras = load_head_loras(s.loader, std::move(s.loose_loras), *s.engine, "text");
         return s.gb.detect_architecture(*s.engine, "text", s.model_config,
                                         s.split_active() ? s.secondary_engine.get() : nullptr);
     }
