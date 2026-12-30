@@ -300,7 +300,8 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
   añade su familia y su línea en `make_model_family`, no ramas en la carga.
   - Comparado con la 2026.12.29 en una RTX 5070 Laptop: mismo `ready`, mismos avisos y mismo texto en el Qwen 3.5 9B (ventana
     automática, fija, partido con `HELIOS_REPARTO_FORZADO` y con foto), MiniCPM5 y los dos Qwen4, y los mismos errores de
-    carga. Sin probar con modelo: Gemma 4 e Inkling 2, y dos GPUs de verdad.
+    carga. Y en Linux con el Qwen4 hq4-hq8: 4070 Ti + 2080 Ti repartido, y cada una sola. Sin probar con modelo: Gemma 4 e
+    Inkling 2.
   - **Fallo anterior, conservado a propósito:** el plan de un Gemma se hace siempre con la tanda de texto (1024), aunque la
     torre del E2B/E4B empuje 6144 de una vez: `is_gemma4` aún valía `false` al planificar, así que el arreglo del
     2026-12-14 (`2c6fa93`) no llegaba al plan. Está en `kPlanTanda` (`inference_model_graph.cpp`). Con la VRAM justa puede dar por bueno
