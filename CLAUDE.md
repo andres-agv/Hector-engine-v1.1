@@ -300,12 +300,18 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
   añade su familia y su línea en `make_model_family`, no ramas en la carga.
   - Comparado con la 2026.12.29 en una RTX 5070 Laptop: mismo `ready`, mismos avisos y mismo texto en el Qwen 3.5 9B (ventana
     automática, fija, partido con `HELIOS_REPARTO_FORZADO` y con foto), MiniCPM5 y los dos Qwen4, y los mismos errores de
-    carga. Y en Linux con el Qwen4 hq4-hq8: 4070 Ti + 2080 Ti repartido, y cada una sola. Sin probar con modelo: Gemma 4 e
-    Inkling 2.
+    carga. Y en Linux con el Qwen4 hq4-hq8: 4070 Ti + 2080 Ti repartido, y cada una sola. En
+    el portátil, también con Gemma E4B, Gemma 26B e Inkling 2 Mini, con foto, y sus pruebas de ctest. Sin probar: Gemma 12B y
+    un Gemma repartido entre dos GPUs (`HELIOS_REPARTO_FORZADO` no vale para Gemma).
   - **Fallo anterior, conservado a propósito:** el plan de un Gemma se hace siempre con la tanda de texto (1024), aunque la
     torre del E2B/E4B empuje 6144 de una vez: `is_gemma4` aún valía `false` al planificar, así que el arreglo del
-    2026-12-14 (`2c6fa93`) no llegaba al plan. Está en `kPlanTanda` (`inference_model_graph.cpp`). Con la VRAM justa puede dar por bueno
-    un KV que luego no cabe.
+    2026-12-14 (`2c6fa93`) no llegaba al plan. Está en `kPlanTanda` (`inference_model_graph.cpp`). Hoy lo tapa la reserva de
+    1.400 MiB: con el E4B y la ventana fija, lo que se gasta pasa del plan en 878 MiB con texto (8k y 32k, medido) y unos
+    1.140 con foto (estimado). Con una `HELIOS_VRAM_RESERVA_MB` menor sí puede faltar sitio.
+  - **Pendiente, también en la 2026.12.29:** en 8 GB el Inkling 2 Mini con `--ctx auto` se queda en 2.048 tokens.
+    `kMinSlots` pide 32 huecos y con 8.192 hay 29 (31 con 2.048), así que `choose_split_window` da la base por no válida y la
+    ventana baja hasta `kWindowMin`. Fijándola a mano, mismo texto: 2.048, 16,4 y 15,4 tok/s; 8.192, 16,2 y 15,3; 32.768 (22
+    huecos), 14,2 y 13,5; 40.960 (20), 13,5 y 12,7.
 - **Ventana automática de 40k en los que no caben enteros** (2026-12-28, en la release 2026.12.29; `src/auto_window.hpp`): los
   repartidos y los que van con caché de expertos se quedaban en 8.192, y en Hex una tarea con herramientas los llenaba. Ahora
   buscan 40.960; bajan hasta 32.768 si por la ventana se pierde más de un cuarto de los huecos que habría con 8.192, y de ahí
