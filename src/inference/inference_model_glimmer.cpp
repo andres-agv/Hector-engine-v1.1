@@ -1,10 +1,11 @@
 // La familia Muse Glimmer en la carga (model_family.hpp). Es densa: o cabe entera en una GPU o se reparte por capas
 // entre dos, sin caché de expertos. Su paso lo da GlimmerModel (glimmer_model.hpp) y el estado de cada sesión,
-// session_state_glimmer.cpp. De momento, solo el texto.
+// session_state_glimmer.cpp. La visión, en glimmer_vision_adapter.hpp.
 
 #include "model_family.hpp"
 #include "auto_window.hpp"
 #include "glimmer_draft.hpp"
+#include "glimmer_vision_adapter.hpp"
 
 #include <algorithm>
 #include <cstdlib>
@@ -141,6 +142,11 @@ public:
             s.engine->activate();
             s.split = std::make_unique<Gemma4SplitForward>(*s.engine, *s.secondary_engine, GlimmerModel::kHidden);
         }
+        if (GlimmerVisionConfig vision; vision.read(s.loader.config())) {
+            s.multimodal = std::make_unique<GlimmerVisionAdapter>(s, vision);
+            s.chat.image = s.tokenizer->id_to_token(vision.image_token);
+            std::cerr << "[modelo] Glimmer: visión con hasta " << vision.max_tokens << " tokens por imagen, pesos leídos del fichero" << std::endl;
+        }
         return true;
     }
 
@@ -165,9 +171,14 @@ std::string escaped(std::string text) {
 std::unique_ptr<ModelFamily> make_glimmer_family() { return std::make_unique<GlimmerFamily>(); }
 
 std::vector<int32_t> encode_glimmer_chat(const HTFTokenizer& tokenizer, const std::vector<ChatMessage>& messages, bool first_turn,
-                                         bool no_thinking, std::string* error) {
+                                         bool no_thinking, const std::string& images, std::string* error) {
     std::string text;
-    size_t next = 0;
+    size_t next = 0, last_user = messages.size();
+    for (size_t i = messages.size(); i-- > 0 && last_user == messages.size();) if (messages[i].role == "user") last_user = i;
+    if (!images.empty() && last_user == messages.size()) {
+        *error = "la imagen va en un mensaje de la persona y el turno no trae ninguno";
+        return {};
+    }
     if (first_turn) {
         // El `system` de su plantilla, sin la fecha ni herramientas: quien las quiera manda el prompt con la plantilla.
         text = "<|begin_of_text|><|start|>system<|message|>You are an open source large language model trained by Meta Superintelligence "
@@ -192,7 +203,7 @@ std::vector<int32_t> encode_glimmer_chat(const HTFTokenizer& tokenizer, const st
             *error = "Glimmer: el formato propio no conoce el rol '" + m.role + "'";
             return {};
         }
-        text += "<|start|>" + m.role + (m.role == "assistant" ? " to=user<|message|>" : "<|message|>") + escaped(m.content) + "<|eot|>";
+        text += "<|start|>" + m.role + (m.role == "assistant" ? " to=user<|message|>" : "<|message|>") + (next == last_user ? images : "") + escaped(m.content) + "<|eot|>";
     }
     text += std::string("<|start|>assistant") + (no_thinking ? " to=user<|message|>" : "");
     return tokenizer.encode(text, false, false);

@@ -92,9 +92,10 @@ std::vector<int32_t> encode_inkling2_chat(const HTFTokenizer& tokenizer, const s
                                           size_t images = 0, const std::string& image_marker = {});
 
 // Muse Glimmer (inference_model_glimmer.cpp): el formato de su plantilla, sin herramientas. En el primer turno lleva
-// delante el `system` de la plantilla, con el del cliente dentro si lo hay.
+// delante el `system` de la plantilla, con el del cliente dentro si lo hay. `images`: los marcadores que empiezan el último
+// mensaje de la persona, uno por imagen.
 std::vector<int32_t> encode_glimmer_chat(const HTFTokenizer& tokenizer, const std::vector<ChatMessage>& messages, bool first_turn,
-                                         bool no_thinking, std::string* error);
+                                         bool no_thinking, const std::string& images, std::string* error);
 
 struct OwnedStream {
     cudaStream_t handle = nullptr;

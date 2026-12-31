@@ -33,5 +33,20 @@ void launch_draft_topk(const half* logits, int32_t* ids, float* values, int rows
 void launch_draft_select(const int32_t* anchor, const int32_t* ids, const float* values, const half* state, const half* before,
                          const half* after, int32_t* out, int rows, int k, int rank, cudaStream_t stream);
 
+// La torre de visión (kernels/models/glimmer_vision.cu). Descomprime una matriz a FP16: q4a_b32 o, si no, q8_b32.
+void launch_glimmer_vision_dequant(const uint8_t* weights, bool four_bits, half* out, int rows, int columns, cudaStream_t stream);
+// x = gelu(x + sesgo), exacta y en el sitio; el sesgo puede ser nulo.
+void launch_glimmer_vision_bias_gelu(half* x, const half* bias, int rows, int width, cudaStream_t stream);
+// residuo += y · scale + sesgo.
+void launch_glimmer_vision_residual(float* residual, const half* y, const half* bias, int rows, int width, float scale, cudaStream_t stream);
+void launch_glimmer_vision_norm(const float* x, const half* weight, const half* bias, half* out, int rows, int width, float eps,
+                                cudaStream_t stream);
+// Suma el sesgo y reparte en cabezas rellenas hasta 128, girando con (columna, fila) si hay `positions`; y al revés.
+void launch_glimmer_vision_heads(const half* x, const half* bias, const int32_t* positions, half* out, int rows, int heads, int dim,
+                                 float theta, cudaStream_t stream);
+void launch_glimmer_vision_unpad(const half* x, half* out, int rows, int heads, int dim, cudaStream_t stream);
+// Filas de x en el orden de `order`, de `taps` en `taps` con las columnas intercaladas: [rows, width · taps].
+void launch_glimmer_vision_gather(const half* x, const int32_t* order, half* out, int rows, int width, int taps, cudaStream_t stream);
+
 }  // namespace kernels
 }  // namespace helios

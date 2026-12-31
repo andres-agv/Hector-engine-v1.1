@@ -27,7 +27,7 @@ namespace helios {
 
 inline const std::vector<std::string>& prompt_only_token_keys() {
     static const std::vector<std::string> keys = {
-        "image_token_id", "boi_token_id", "eoi_token_id",
+        "image_token_id", "image_start_token_id", "image_end_token_id", "boi_token_id", "eoi_token_id",
         "audio_token_id", "boa_token_id", "eoa_token_id",
         "video_token_id", "vision_start_token_id", "vision_end_token_id",
     };

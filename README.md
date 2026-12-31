@@ -54,7 +54,7 @@ safetensors; los convierte [Hector-convert-v10](https://github.com/andres-agv/He
   guardan en RAM la ventana local que el anillo pisará (160 MiB cada una, las cuatro últimas).
   `Inkling2RingTest` compara los logits con y sin anillo; `HELIOS_INKLING_ANILLO=no` lo quita, para
   comparar con el modelo real.
-- **Muse Glimmer 1.5 30B, en curso** (de Meta, el checkpoint INT4 oficial; de momento, solo el texto). Denso, de 52
+- **Muse Glimmer 1.5 30B, en curso** (de Meta, el checkpoint INT4 oficial; texto e imágenes). Denso, de 52
   capas: de cada cuatro, tres miran una ventana de 2.048 tokens con RoPE y una mira todo el contexto sin posiciones. Los
   pesos van con los 4 bits publicados, sin recuantizar (`fq4_g256`, `kernels/matmul/matmul_fq4.cu`), y la entrada de
   cada matriz se pasa a INT8 por token, como en su entrenamiento. Desde 160 filas se descomprimen a FP16 y va cuBLAS.
@@ -63,13 +63,17 @@ safetensors; los convierte [Hector-convert-v10](https://github.com/andres-agv/He
   29,7 con 15.000 tokens delante, y ese prompt se lee en 11,3 s. Con 2.600 tokens de texto forzado elige el mismo token
   que transformers en FP32 en el 93 % de los puestos (KL 0,024); la propia referencia con las matrices redondeadas a FP16
   se aparta de sí misma lo mismo (94 %, KL 0,024, en 300 tokens). Sus respuestas son mensajes con destinatario
-  (`src/inference/message_channels.hpp`) y llama a herramientas con `atem_xml` (`tools/RUNTIME_PROTOCOL.md`). Faltan las
-  imágenes y la K/V de 4 bits.
+  (`src/inference/message_channels.hpp`) y llama a herramientas con `atem_xml` (`tools/RUNTIME_PROTOCOL.md`). Falta la
+  K/V de 4 bits.
   Genera con el borrador que publica Meta (`src/glimmer/glimmer_draft.*`): propone 15 tokens de golpe, el modelo los comprueba
   en un solo paso y se aprovechan los que habría elegido él. En esas dos tarjetas, el código pasa de 32 a unos 100 tok/s, una
   explicación de 32 a 48 y un cuento de 32 a 42, con la misma fidelidad (KL frente a FP32 en código: 0,052 con él y 0,054 sin él). A
   temperatura 0 el texto puede no ser el mismo, porque calcular 16 puestos a la vez redondea distinto. Ocupa 1,8 GB en la
   tarjeta principal; si no cabe se queda fuera, y `HELIOS_BORRADOR=no` lo apaga.
+  Ve imágenes (`src/glimmer/glimmer_vision.*`): 50 capas de atención por ventanas y global, hasta 4.096 tokens por imagen, uno
+  por cada 28×28 píxeles. Los pesos se leen del fichero capa a capa y ocupa como mucho unos 650 MB, solo mientras mira. En la 4070 Ti,
+  0,5 s una foto de 640×420 y 1,3 s una captura de 1900×1000; con el prompt leído, 1,4 y 3,6 s. Los vectores se apartan un
+  1,2-1,5 % de los de transformers en FP32 y, en el texto que sigue a la foto, elige el mismo token en el 97 % de los puestos (KL 0,022).
 - **MiniCPM5 MoE, en curso** (`openbmb/MiniCPM5-15B-A2.5B`, Apache 2.0, solo texto). 15B con 2,5B
   activos: 28 capas de atención con puerta (la de Qwen3.5, sin normas de q y k), la primera con una MLP
   densa y las demás con 160 expertos, 16 por token más uno compartido. Va por el GraphBuilder; el
@@ -638,7 +642,8 @@ rutas mantienen cada operación fusionada.
     `inkling2_tokens.py` escribe casos para comparar el tokenizer.
   - `tools/glimmer/`: el Muse Glimmer sintético, su referencia con transformers capa a capa en la CPU (`--fp16` y `--kv4`
     miden lo que cambian el redondeo y la K/V de 4 bits) y `glimmer_dump`, que compara el motor con ella. Para el borrador,
-    lo mismo con `glimmer_draft_ref.py`, que parte de esos volcados, y `glimmer_draft_dump`.
+    lo mismo con `glimmer_draft_ref.py`, que parte de esos volcados, y `glimmer_draft_dump`. Para la visión,
+    `glimmer_vision_ref.py` y `glimmer_vision_dump`; `glimmer_ref.py --imagen` sigue con el texto y `glimmer_dump` lo compara.
   - `tools/tokenizer/`: `unicode_categories.py` genera las tablas Unicode del troceo de tipo o200k.
   - `tools/flux2/`: referencia de FLUX.2 [klein] con diffusers y sus volcados,
     `flux2_dump`, que compara el motor con ella, y `flux2_generate`, que genera.

@@ -2,6 +2,7 @@
 """Referencia de Muse Glimmer 1.5 con las clases de transformers, en la CPU y en FP32, para glimmer_dump.
 
     glimmer_ref.py <carpeta del checkpoint INT4> <carpeta de volcados> --texto FICHERO [--tokens N] [--kv4] [--fp16]
+                   [--imagen FOTO]
 
 El modelo entero no cabe en la RAM en FP32 (120 GB), así que corre capa a capa: cada una se lee del checkpoint, se
 descuantiza exacta y se suelta. Las entradas de las matrices se pasan a INT8 por token, como en el entrenamiento
@@ -10,7 +11,8 @@ Con --fp16, lo que entra y sale de cada matriz se redondea a FP16, como en el mo
 normal dice cuánto se mueve el modelo solo por eso (un redondeo mínimo cambia algún código INT8).
 
 Texto forzado, de una sola pasada. Vuelca en .npy: `input_ids`, `embebido`, `capa{N}` (la salida de cada capa) y
-`logits` de todos los puestos.
+`logits` de todos los puestos. Con --imagen, el texto lleva un `<|patch|>` donde va la foto, y se vuelca también lo de
+glimmer_vision_ref.py.
 """
 import argparse
 import json
@@ -85,6 +87,7 @@ def main():
     ap.add_argument('--tokens', type=int, default=512)
     ap.add_argument('--kv4', action='store_true')
     ap.add_argument('--fp16', action='store_true')
+    ap.add_argument('--imagen', type=Path)
     args = ap.parse_args()
     args.volcados.mkdir(parents=True, exist_ok=True)
 
@@ -94,7 +97,12 @@ def main():
     config._attn_implementation = 'eager'
     pesos = Checkpoint(args.modelo)
     tokenizer = AutoTokenizer.from_pretrained(args.modelo)
-    ids = tokenizer.encode(args.texto.read_text(), add_special_tokens=False)
+    texto, imagen = args.texto.read_text(), None
+    if args.imagen:
+        from glimmer_vision_ref import con_marcadores, vectores
+        imagen = vectores(args.modelo, pesos, args.volcados, args.imagen)
+        texto = con_marcadores(texto, len(imagen))
+    ids = tokenizer.encode(texto, add_special_tokens=False)
     if ids[0] != config.bos_token_id:
         ids = [config.bos_token_id] + ids
     ids = torch.tensor(ids[:args.tokens])
@@ -103,6 +111,8 @@ def main():
 
     sin_peso = MuseGlimmerRMSNorm(eps=config.rms_norm_eps, with_scale=False)
     h = sin_peso(pesos.matriz(TEXTO + 'embed_tokens', ids))[None]
+    if imagen is not None:
+        h[0, ids == tokenizer.convert_tokens_to_ids('<|patch|>')] = imagen
     guardar(args.volcados, 'embebido', h[0])
     puestos = torch.arange(len(ids))[None]
     mascara = dict(config=config, inputs_embeds=h, attention_mask=None, position_ids=puestos)

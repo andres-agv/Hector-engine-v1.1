@@ -1115,7 +1115,7 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
     que abre el fichero y la pasa por alto. Sin probar: con foto, y si dentro del razonamiento aparece otro alfabeto.
 - **Muse Glimmer 1.5 30B, en curso** (empezado el 2026-12-31, rama `glimmer` en motor y conversor): el checkpoint INT4 de
   Meta en `Nuevo vol/Muse-Glimmer-1.5-30B-INT4` y el HNF en `Nuevo vol/hnf/muse-glimmer-1.5-30b-int4-vision.v10.hnf`. Hecho el
-  texto y el borrador; faltan la K/V de 4 bits (sobre la pieza común que hace la instancia de Windows) y las imágenes.
+  texto, el borrador y las imágenes; falta la K/V de 4 bits (sobre la pieza común que hace la instancia de Windows).
   - Motor: `src/glimmer/glimmer_model.*`, `kernels/matmul/matmul_fq4.cu` (`fq4_g256` tal cual lo publica Meta),
     `kernels/models/glimmer.cu`, la carga en `src/inference/inference_model_glimmer.cpp` y la sesión en
     `session_state_glimmer.cpp`. Las capas de ventana guardan un anillo de 7.168 puestos: ventana, tanda y 4.096 para rebobinar.
@@ -1142,10 +1142,25 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
     - `completed.draft` cuenta los pasos y los tokens que salieron de más.
     - Pruebas: `GlimmerDraftKernelsTest` (sin modelo) y `GlimmerAheadTest` (los logits de cada puesto con y sin él; con el código roto
       a propósito de dos maneras, falla).
+  - Visión (2026-12-31; `src/glimmer/glimmer_vision.*`, `glimmer_vision_adapter.*`, `kernels/models/glimmer_vision.cu`):
+    - Residuo en FP32: la última capa lo lleva a 200.000 y la salida de su MLP tampoco cabe en FP16 (va por 1/16 y se deshace al sumar).
+      Las cabezas de 96 se rellenan hasta 128 para la atención flash sin máscara, que vale en todas las RTX.
+    - Rarezas del modelo que hay que copiar: la tabla de posiciones se lee con filas y columnas cambiadas (`i / filas`, `i % filas`), y los
+      cuatro parches de cada token se juntan con las columnas intercaladas.
+    - En una foto cuadrada empatan dos rejillas y transformers se queda con la que le toque del `set`; aquí, siempre la mayor.
+    - La torre corre en la tarjeta con más sitio y su memoria (634 MiB como mucho) no se cuenta en el plan: cabe en la reserva de 1.400 MiB.
+      Con las dos tarjetas llenas al límite con un lastre y una foto de 4.096 tokens sobraron 390 MiB, con y sin borrador.
+    - Torre contra transformers en FP32 (`glimmer_vision_dump`): 0,03 % por capa hasta la 30 y 1-2,5 % desde la 33, donde se encienden unos
+      pocos parches de activación enorme, sensibles a cualquier redondeo; vectores, 1,2-1,5 %. Texto tras la foto (`glimmer_dump`, 140
+      puestos): KL 0,022 y 97 %. Los logits de los puestos de la propia foto difieren mucho más, y no se usan.
+    - A mano con el real: copia sin errores una lista de precios, una captura de 18 líneas y un inventario de 20 en una foto de 4000×3000, y lee
+      dos fotos en un turno. Leer la foto grande con su prompt, 5,4 s.
+    - Pruebas: `GlimmerVisionKernelsTest` (sin modelo, también las rejillas de transformers) y las fotos en `RuntimeGlimmerTest`.
+    - Sin hacer: vídeo.
   - Pruebas con el sintético (`glimmer_sintetico.py`, 150 MB, con borrador): `GlimmerRingTest`, `GlimmerAheadTest` y `RuntimeGlimmerTest`. El anillo no da los logits
     bit a bit porque el prefill suma por puesto: la prueba lo compara con lo que cambia una ventana con un token menos.
   - Sin probar: Windows, series 30 y 50 y una sola tarjeta de 16 GB o más.
-  - Suite en Linux (2026-12-31, con el borrador, 4070 Ti + 2080 Ti, 103 pruebas; con el E4B, FLUX.2, Wan I2V y los sintéticos de Glimmer, Qwen4 y
+  - Suite en Linux (2026-12-31, con el borrador y la visión, 4070 Ti + 2080 Ti, 104 pruebas; con el E4B, FLUX.2, Wan I2V y los sintéticos de Glimmer, Qwen4 y
     MiniCPM5): fallan dos, y las dos igual con el motor del 2026-12-29. `RuntimeMiniCPM5Test`, la de siempre (repartido en una GPU,
     otro texto), y `RuntimeCancellationTest`, porque la visión de Gemma no carga en este equipo: `cudaMemAdvise` sobre el fichero
     mapeado da «invalid device ordinal» (`src/hnf/hnf_loader_vision.cpp`), en las dos tarjetas y en los dos discos. Sin mirar la

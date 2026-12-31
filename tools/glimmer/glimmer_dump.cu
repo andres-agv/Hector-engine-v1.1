@@ -9,10 +9,12 @@
 // GLIM_FORZAR=1 da a cada capa la entrada de la referencia: el error es entonces solo el de esa capa.
 // GLIM_CORTE=N: las capas desde la N van en la segunda GPU (por defecto, la mitad si hay dos). GLIM_K2=<carpeta>
 // compara también la referencia con otra (por ejemplo, la de --kv4): lo que separa a dos referencias entre sí.
+// Si la referencia lleva una imagen (glimmer_ref.py --imagen), sus parches pasan por la torre del motor.
 // HELIOS_KV=kv8 guarda en 8 bits la K/V de las capas que lo miran todo, como en el motor.
 #include "engine.hpp"
 #include "gemma4_split.hpp"
 #include "glimmer_model.hpp"
+#include "glimmer_vision.hpp"
 #include "hnf_loader.hpp"
 #include "kernels.hpp"
 #include "npy.hpp"
@@ -26,6 +28,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <memory>
 #include <stdexcept>
@@ -138,6 +141,33 @@ int main(int argc, char** argv) {
             primary.activate();
         };
 
+        // La imagen: qué fila de sus vectores toca en cada puesto, o -1.
+        std::vector<int32_t> image_row(total, -1);
+        std::vector<half> vectors;
+        if (std::filesystem::exists(ref + "vision_parches.npy")) {
+            GlimmerVisionConfig vision;
+            if (!vision.read(loaders[0].config())) throw std::runtime_error("la referencia lleva una imagen y el HNF no trae visión");
+            const std::vector<int32_t> grid = Npy(ref + "vision_rejilla.npy").ids();
+            GlimmerVisionInput input{uint32_t(grid[0]), uint32_t(grid[1]), {}};
+            for (float v : Npy(ref + "vision_parches.npy").floats(0, size_t(grid[0]) * grid[1] * vision.patch_values())) input.values.push_back(__float2half(v));
+            vectors = GlimmerVisionRunner(loaders[0], vision).run(input, streams[0]);
+            int32_t next = 0;
+            for (uint32_t t = 0; t < total; ++t) if (ids[t] == vision.image_token) image_row[t] = next++;
+            if (size_t(next) * shape.hidden != vectors.size()) throw std::runtime_error("los puestos de la imagen no cuadran con sus vectores");
+        }
+        uint32_t after_image = total;
+        for (uint32_t t = 0; t < total; ++t) if (image_row[t] >= 0) after_image = t + 1;
+        const auto enter = [&](uint32_t pos, uint32_t rows) {
+            primary.execute(model.embed(primary, "input_tokens", rows));
+            primary.sync();
+            half* to = static_cast<half*>(primary.tensors().at(GlimmerModel::kEmbedded).ptr);
+            for (uint32_t t = 0; t < rows; ++t) {
+                if (image_row[pos + t] < 0) continue;
+                cudaMemcpy(to + size_t(t) * shape.hidden, vectors.data() + size_t(image_row[pos + t]) * shape.hidden, shape.hidden * 2, cudaMemcpyHostToDevice);
+            }
+            primary.execute(model.normalize(primary, rows));
+        };
+
         std::vector<std::unique_ptr<Npy>> want;
         for (uint32_t l = 0; l < shape.layers; ++l) want.push_back(std::make_unique<Npy>(ref + "capa" + std::to_string(l) + ".npy"));
         Npy want_embed(ref + "embebido.npy"), want_logits(ref + "logits.npy");
@@ -146,13 +176,13 @@ int main(int argc, char** argv) {
         const size_t H = shape.hidden, V = shape.vocab;
         std::vector<Error> errors(shape.layers);
         Error embed_error;
-        Fidelity fidelity, references;
+        Fidelity fidelity, references, after;   // after: lo que viene tras la imagen
         const uint32_t steps = std::min<uint32_t>(uint32_t(env("GLIM_PASOS", 16)), total - 1);
         std::vector<float> tail;   // los logits del motor de los puestos que luego se repiten de uno en uno
         for (uint32_t pos = 0; pos < total; pos += chunk) {
             const uint32_t rows = std::min(chunk, total - pos);
             feed(pos, rows);
-            primary.execute(model.input(primary, "input_tokens", rows));
+            enter(pos, rows);
             std::vector<float> h = fetch(primary, GlimmerModel::kHidden, 0, rows * H);
             embed_error.add(h, want_embed.floats(pos * H, rows * H));
             if (force) h = want_embed.floats(pos * H, rows * H);
@@ -173,6 +203,7 @@ int main(int argc, char** argv) {
                 // Los primeros puestos casi no tienen contexto.
                 if (pos + t >= 16) {
                     fidelity.add(got.data(), expected.data(), V);
+                    if (pos + t >= after_image) after.add(got.data(), expected.data(), V);
                     if (other) references.add(other->floats((pos + t) * V, V).data(), expected.data(), V);
                 }
                 if (pos + t >= total - steps) tail.insert(tail.end(), got.begin(), got.end());
@@ -182,6 +213,7 @@ int main(int argc, char** argv) {
         for (uint32_t l = 0; l < shape.layers; ++l)
             std::printf("capa %2u %c %.4f%s", l, shape.layer_types[l], errors[l].value(), l % 4 == 3 ? "\n" : "   ");
         fidelity.print("\nmotor frente a la referencia");
+        if (after.rows) after.print("  solo tras la imagen");
         if (other) references.print("la otra referencia frente a esta");
 
         if (!force && steps) {
@@ -189,7 +221,7 @@ int main(int argc, char** argv) {
             for (uint32_t i = 0; i < steps; ++i) {
                 const uint32_t pos = total - steps + i;
                 feed(pos, 1);
-                primary.execute(model.input(primary, "input_tokens", 1));
+                enter(pos, 1);
                 primary.execute(model.layers(primary, 0, cut, 1, pos, cache));
                 if (split) {
                     const std::vector<float> h = fetch(primary, GlimmerModel::kHidden, 0, H);

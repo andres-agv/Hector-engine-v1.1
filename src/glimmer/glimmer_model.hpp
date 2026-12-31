@@ -64,11 +64,15 @@ public:
     // Las tres partes de un paso de `rows` tokens desde `position`, para el motor donde vayan. Con una fila, las
     // posiciones se leen de la GPU y los comandos valen para todos los tokens siguientes.
     CommandBuffer input(Engine& engine, const std::string& tokens, uint32_t rows) const;
+    // `input` en dos: los embebidos en kEmbedded, y su norma al residuo. Entre medias se ponen los vectores de una imagen.
+    CommandBuffer embed(Engine& engine, const std::string& tokens, uint32_t rows) const;
+    CommandBuffer normalize(Engine& engine, uint32_t rows) const;
     CommandBuffer layers(Engine& engine, uint32_t first, uint32_t end, uint32_t rows, uint32_t position, const Cache& cache) const;
     CommandBuffer head(Engine& engine, uint32_t rows) const;
 
     const GlimmerShape& shape() const { return shape_; }
     static constexpr const char* kHidden = "_glim.h";        // el residuo [filas, H] FP32
+    static constexpr const char* kEmbedded = "_glim.n";      // [filas, H] FP16; dentro del paso, memoria de trabajo
     static constexpr const char* kLogits = "_glim.logits";   // [min(filas, logit_rows), vocabulario] FP16
 
     static constexpr const char* kCaptured = "_glim.captured";   // [filas, capas capturadas · H] FP16

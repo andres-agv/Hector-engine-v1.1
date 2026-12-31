@@ -90,10 +90,22 @@ void GlimmerModel::set_rows(Engine& engine, uint32_t rows) const {
 }
 
 CommandBuffer GlimmerModel::input(Engine& engine, const std::string& tokens, uint32_t rows) const {
+    CommandBuffer cb = embed(engine, tokens, rows);
+    cb.append(normalize(engine, rows));
+    return cb;
+}
+
+CommandBuffer GlimmerModel::embed(Engine& engine, const std::string& tokens, uint32_t rows) const {
     set_rows(engine, rows);
     CommandBuffer cb;
-    cb.add_embedding(S("n"), tokens, "text.token_embedding.weight");
-    cb.add_op(glim_op("ink_rmsnorm"), kHidden).in({S("n")}).set("rows", rows).set("eps", shape_.eps);
+    cb.add_embedding(kEmbedded, tokens, "text.token_embedding.weight");
+    return cb;
+}
+
+CommandBuffer GlimmerModel::normalize(Engine& engine, uint32_t rows) const {
+    set_rows(engine, rows);
+    CommandBuffer cb;
+    cb.add_op(glim_op("ink_rmsnorm"), kHidden).in({kEmbedded}).set("rows", rows).set("eps", shape_.eps);
     return cb;
 }
 

@@ -15,6 +15,8 @@ comprueba la estructura y que dos caminos que tienen que dar lo mismo lo den.
 - Con las capas globales en 8 bits (HELIOS_KV=kv8), vaciar por el anillo da lo mismo que desde cero.
 - Con el borrador (si el HNF lo lleva), unas propuestas se aceptan y otras no, repetir un turno da el mismo texto, otra
   sesión de por medio no lo cambia y el turno llega hasta el último puesto del contexto. Con HELIOS_BORRADOR=no no se usa.
+- Con visión: una foto ocupa sus tokens y dos marcas, cambia el texto, da lo mismo con el formato del motor, con el prompt
+  formateado y repartido, y se reaprovecha al reenviar la conversación. Una que no cabe da error y el turno siguiente va.
 """
 import json
 import os
@@ -51,17 +53,28 @@ class Runtime:
     def until(self, kind):
         for raw in self.proc.stdout:
             event = json.loads(raw.decode("utf-8", "replace"))
-            if event["type"] == "error":
+            if event["type"] == "error" and kind != "error":
                 raise AssertionError(f"error inesperado: {event}")
             if event["type"] == kind:
                 return event
         raise AssertionError(f"el runtime se cerró esperando {kind}")
 
-    def turn(self, content, session="0", **generation):
+    def photo(self, width, height, seed=0):
+        self.count += 1
+        pixels = bytes((x * (7 + seed) + y * 3 + c * 50) % 256 for y in range(height) for x in range(width) for c in range(3))
+        self.send({"type": "attachment", "request_id": f"a{self.count}", "kind": "rgb8", "width": width, "height": height,
+                   "stride": width * 3, "bytes": len(pixels)})
+        self.proc.stdin.write(pixels + b"\n")
+        self.proc.stdin.flush()
+        self.until("result")
+        return f"a{self.count}"
+
+    def turn(self, content, session="0", photos=(), expect="completed", **generation):
         self.count += 1
         self.send({"type": "turn", "request_id": f"t{self.count}", "session": session, "messages": [{"role": "user", "content": content}],
+                   "attachment_ids": list(photos),
                    "generation": dict({"temperature": 0, "max_visible_tokens": 12, "max_thinking_tokens": 0}, **generation)})
-        return self.until("completed")
+        return self.until(expect)
 
     def raw(self, content, **generation):
         return self.turn(content, preformatted=True, reuse_prefix=True, **generation)
@@ -81,6 +94,42 @@ class Runtime:
 
 def ask(text):
     return "<|start|>user<|message|>" + text + "<|eot|>"
+
+
+def with_photos():
+    """El prompt con una foto y su texto, para compararlo repartido, o nada si el HNF no trae visión."""
+    prompt = SYSTEM + ask("<|patch|>hola") + ANSWER
+    runtime = Runtime(ctx=4096)
+    try:
+        if not runtime.model["multimodal"]:
+            return None
+        check(runtime.model["chat"]["image"] == "<|patch|>", f"marca de imagen: {runtime.model['chat']}")
+        plain = runtime.raw(SYSTEM + ask("hola") + ANSWER)["usage"]["prefill_tokens"]
+        runtime.reset()
+        engine = runtime.turn("hola", photos=[runtime.photo(140, 84)])
+        check(engine["usage"]["prefill_tokens"] == plain + 5 * 3 + 2, f"la foto no ocupa sus tokens: {engine['usage']}, sin ella {plain}")
+        runtime.reset()
+        pre = runtime.raw(prompt, photos=[runtime.photo(140, 84)])
+        check(pre["visible_text"] == engine["visible_text"] and pre["usage"]["prefill_tokens"] == engine["usage"]["prefill_tokens"],
+              f"con foto, formato del motor y preformateado difieren: {engine['visible_text']!r} / {pre['visible_text']!r}")
+        again = runtime.raw(SYSTEM + ask("<|patch|>hola") + ask("otra <|patch|>vez") + ANSWER, photos=[runtime.photo(84, 84, 5)])
+        check(again["usage"]["prefill_reused"] >= plain + 17 - 8, f"no reaprovechó la foto: {again['usage']}")
+        # Más de una tanda de prefill.
+        runtime.reset()
+        big = runtime.raw(prompt, photos=[runtime.photo(1300, 1000)])
+        check(big["usage"]["prefill_tokens"] == plain + 36 * 47 + 2, f"la foto grande no ocupa sus tokens: {big['usage']}, sin ella {plain}")
+        check(big["visible_text"] != pre["visible_text"], "otra foto da el mismo texto")
+    finally:
+        runtime.close()
+    small = Runtime(ctx=512)
+    try:
+        error = small.raw(prompt, photos=[small.photo(1300, 1000)], expect="error")
+        check("no cabe" in error["message"], f"foto que no cabe: {error}")
+        after = small.raw(prompt, photos=[small.photo(140, 84)])
+        check(after["visible_text"] == pre["visible_text"], f"tras una foto que no cabía, otro texto: {after['visible_text']!r}")
+    finally:
+        small.close()
+    return prompt, pre["visible_text"]
 
 
 def with_draft(prompt):
@@ -169,10 +218,15 @@ def main():
     finally:
         runtime.close()
 
+    seen = with_photos()
     split = Runtime(HELIOS_REPARTO_FORZADO="2", CUDA_VISIBLE_DEVICES=os.environ.get("CUDA_VISIBLE_DEVICES", "0").split(",")[0])
     try:
         two = split.raw(prompt)
         check(two["visible_text"] == pre["visible_text"], f"repartido, otro texto: {two['visible_text']!r} / {pre['visible_text']!r}")
+        if seen:
+            split.reset()
+            two = split.raw(seen[0], photos=[split.photo(140, 84)])
+            check(two["visible_text"] == seen[1], f"repartido y con foto, otro texto: {two['visible_text']!r} / {seen[1]!r}")
     finally:
         split.close()
 
@@ -186,7 +240,7 @@ def main():
     finally:
         small.close()
     draft = with_draft(prompt)
-    print("ok: formato, reaprovechar, anillo, razonamiento, reparto y K/V de 8 bits" + (" y borrador" if draft else "; el HNF no lleva borrador"))
+    print("ok: formato, reaprovechar, anillo, razonamiento, reparto y K/V de 8 bits" + (", fotos" if seen else "") + (" y borrador" if draft else "; el HNF no lleva borrador"))
 
 
 if __name__ == "__main__":
