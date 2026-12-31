@@ -468,6 +468,12 @@ Python; su lanzador está en `hexos-core/runtime/run-helios-native`.
   fuerza un modo (y sigue negándose si no cabe). La copia completa nunca llega a
   existir en modo reserva, así que no hay un momento en que se junten las dos.
 
+  `HELIOS_KV=kv8` guarda el KV en 8 bits (53 % de lo que ocupa en FP16, que es lo que va si no se
+  pide): cabe casi el doble de contexto o más expertos. Vale para los modelos con caché normal
+  (Qwen, MiniCPM5); Gemma 4 e Inkling 2 siguen en FP16. Cada capa dice su formato en el tipo de sus
+  tensores `.k` y `.v` (`src/core/kv_format.hpp`) y cada operación elige su kernel por él: un formato
+  nuevo se añade ahí, en `kernels/attention/` y en `register_attention_kernels.cpp`, sin tocar el grafo.
+
   Con la copia completa, un modelo que no va en CUDA Graph puede pedir que los
   expertos que faltaron suban en segundo plano mientras se calcula el token
   siguiente (`ExpertCache::set_async_uploads`): el mapa de cada capa se pone al
