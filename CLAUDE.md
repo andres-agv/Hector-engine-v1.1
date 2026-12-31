@@ -1081,7 +1081,7 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
 
   Plan en `informes/PLAN_INKLING2_MINI_2026-12-09.md` (no se publica).
 
-- **LoRA de la cabeza dentro del HNF** (2026-12-29; en el conversor, rama `lora-hnf`):
+- **LoRA de la cabeza dentro del HNF** (2026-12-29; en el conversor, `hnf10 add-lora`):
   - Nace del fallo del Qwen4, que a veces mete una palabra en chino al hablar en español. La LoRA
     `LPFchan/Qwen4-35B-A3B-Multilingual-Fix-LoRA` (Apache 2.0, rango 37, 18 MB) solo toca `lm_head`. El usuario la quería en el HNF.
   - `hnf10 add-lora <hnf> <carpeta PEFT>` la añade al final del propio fichero en segundos; `remove-lora` la quita (§28 de su `docs/HNFV10.md`). Va
