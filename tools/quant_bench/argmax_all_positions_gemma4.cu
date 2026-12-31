@@ -1,8 +1,8 @@
 // argmax en CADA posicion, generando de a un token (asi hay logits por paso).
-#include "src/hnf_loader.hpp"
-#include "src/graph_builder.hpp"
-#include "src/gemma4_kv_cache.hpp"
-#include "kernels/kernels.hpp"
+#include "hnf_loader.hpp"
+#include "graph_builder.hpp"
+#include "gemma4_kv_cache.hpp"
+#include "kernels.hpp"
 #include <cuda_runtime.h>
 #include <cstdio>
 #include <cstdlib>

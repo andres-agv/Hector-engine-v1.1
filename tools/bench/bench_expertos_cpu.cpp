@@ -1,5 +1,5 @@
 // Banco: cuánto tarda la CPU en calcular los expertos de un MoE que no caben en la VRAM
-// (src/moe_cpu.hpp). Lee expertos reales de un HNF y simula el decode: en cada capa, unos cuantos al
+// (src/experts/moe_cpu.hpp). Lee expertos reales de un HNF y simula el decode: en cada capa, unos cuantos al
 // azar con la misma entrada. No usa la GPU. La exactitud la mira tests/test_moe_cpu.cu.
 //
 //   bench_expertos_cpu <modelo.hnf> [GB de expertos a cargar] [tokens]

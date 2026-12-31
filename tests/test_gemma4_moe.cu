@@ -506,7 +506,7 @@ __global__ void spin_kernel(long long cycles) {
     while (clock64() - start < cycles) {}
 }
 
-// La capa en dos pasadas (launch_moe_experts_split, kernels/moe_split.cu): los puestos que ya estaban
+// La capa en dos pasadas (launch_moe_experts_split, kernels/moe/moe_split.cu): los puestos que ya estaban
 // en VRAM primero y, tras esperar al evento de la subida, los que faltaban. Tiene que dar lo mismo, bit a
 // bit, que la pasada única con todo en VRAM. Los expertos «que faltan» llegan a su hueco por otro stream
 // mientras tanto, como hace la caché con la subida solapada (expert_cache_policy.cpp).
@@ -588,7 +588,7 @@ void test_split_matches_one_pass() {
 }
 
 // El prefill con caché: los expertos que no están en VRAM pasan por un búfer de la tarjeta
-// (kernels/moe_prefill_stage.cu) en vez de leerse de la RAM desde el kernel. Tiene que dar lo mismo, bit a
+// (kernels/moe/moe_prefill_stage.cu) en vez de leerse de la RAM desde el kernel. Tiene que dar lo mismo, bit a
 // bit, que con todos en VRAM y que leyéndolos de la RAM. Faltan 32, el doble de los sitios del búfer, así
 // que cada sitio se reutiliza; uno de ellos sale en todos los tokens (GEMM) y los demás en uno o dos (GEMV).
 void test_prefill_stage_matches() {

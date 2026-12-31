@@ -1,4 +1,4 @@
-// BulkReader (src/bulk_reader.*): da los mismos bytes que hay en el fichero, sea cual sea la alineación, el
+// BulkReader (src/io/bulk_reader.*): da los mismos bytes que hay en el fichero, sea cual sea la alineación, el
 // tamaño o el final del fichero, y falla si se pide más allá. Sin lectura directa (Linux), 77: saltada.
 #include "bulk_reader.hpp"
 

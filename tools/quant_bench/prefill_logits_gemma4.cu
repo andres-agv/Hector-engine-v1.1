@@ -2,10 +2,10 @@
 // ultima posicion. Complementa a argmax_all_positions_gemma4, que va token a
 // token (M=1) y por tanto NUNCA ejerce el camino dequant+cuBLAS del prefill.
 // Sirve para comparar builds que solo difieran en ese camino.
-#include "src/hnf_loader.hpp"
-#include "src/graph_builder.hpp"
-#include "src/gemma4_kv_cache.hpp"
-#include "kernels/kernels.hpp"
+#include "hnf_loader.hpp"
+#include "graph_builder.hpp"
+#include "gemma4_kv_cache.hpp"
+#include "kernels.hpp"
 #include <cuda_runtime.h>
 #include <cstdio>
 #include <cstdlib>

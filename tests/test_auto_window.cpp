@@ -1,4 +1,4 @@
-// La ventana automática de los modelos que no caben enteros en una tarjeta (src/auto_window.hpp).
+// La ventana automática de los modelos que no caben enteros en una tarjeta (src/inference/auto_window.hpp).
 #include "auto_window.hpp"
 
 #include <cstdio>

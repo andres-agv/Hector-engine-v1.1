@@ -1,5 +1,5 @@
 // kernels/kernels_moe.hpp
-// MoE de Gemma 4 y Qwen: enrutado, expertos y su caché (kernels/moe.cu).
+// MoE de Gemma 4 y Qwen: enrutado, expertos y su caché (kernels/moe/moe.cu).
 
 #pragma once
 
@@ -57,7 +57,7 @@ void launch_pad_columns_fp16(const half* input, half* output, int M, int logical
                              cudaStream_t stream);
 // Cómo están guardados gate_up o down, cada uno por su lado (y puede cambiar de una capa
 // a otra). HQ44, HQ52 y hq31_g16 van en superbloques de 256 columnas, [E, filas, columnas / 256].
-// NVFP4 y MXFP8: los expertos tal como los publica su autor, sin recuantizar (kernels/moe_fp4.cu).
+// NVFP4 y MXFP8: los expertos tal como los publica su autor, sin recuantizar (kernels/moe/moe_fp4.cu).
 enum class MoeWeights : uint8_t { FP16, HQ44, HQ52, NVFP4, MXFP8, HQ31G16 };
 // El factor FP32 de cada experto (NVFP4: amax / denominador del checkpoint), indexado por experto, en
 // VRAM; nullptr si el formato no lo lleva.
@@ -103,7 +103,7 @@ constexpr int MOE_GEMM_MIN_ROWS = 9;
 // volver el mapa ya está en la tarjeta. Mientras haya alguno, el decode no va en CUDA Graph.
 // Si el enganche deja las subidas en marcha en vez de esperarlas, lo dice en MoeFetchResult: qué puestos
 // faltaban y un evento que marca cuándo han llegado. La capa calcula entonces primero los que ya estaban y
-// espera al evento (en la GPU) solo para los demás (launch_moe_experts_split, kernels/moe_split.cu).
+// espera al evento (en la GPU) solo para los demás (launch_moe_experts_split, kernels/moe/moe_split.cu).
 struct MoeFetchResult {
     uint8_t missing[256] = {};           // [K]: 1 si el experto de ese puesto estaba subiendo
     cudaEvent_t ready = nullptr;         // nullptr: todo está ya en VRAM, como siempre
@@ -171,7 +171,7 @@ void launch_moe_experts_hybrid(MoeHostCompute& host, const half* input, const in
                                half* gate_up_scratch, half* hidden_scratch, half* rows_scratch, half* output,
                                int K, int H, int I, int P, cudaStream_t stream, MoeActivation act,
                                const MoeExpertCache& cache, MoeFactors factors);
-// La capa en dos pasadas (kernels/moe_split.cu): los puestos cuyo experto ya estaba en VRAM, mientras
+// La capa en dos pasadas (kernels/moe/moe_split.cu): los puestos cuyo experto ya estaba en VRAM, mientras
 // suben los demás; luego, tras esperar en la GPU a fetched.ready, los que han subido. La suma ponderada va
 // en el orden de los puestos, como en launch_moe_experts_decode: mismo resultado, bit a bit.
 void launch_moe_experts_split(const half* input, const int32_t* host_indices, const MoeFetchResult& fetched,

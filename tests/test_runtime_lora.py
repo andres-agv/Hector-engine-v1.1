@@ -1,4 +1,4 @@
-"""LoRA sueltas de la cabeza por helios_runtime (--lora, src/peft_lora.cpp).
+"""LoRA sueltas de la cabeza por helios_runtime (--lora, src/inference/peft_lora.cpp).
 
 Uso: python3 tests/test_runtime_lora.py build/helios_runtime modelo.hnf
 

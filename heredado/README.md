@@ -1,7 +1,7 @@
 # Heredado
 
 Código que se sigue compilando pero ya no es la ruta del motor. No partas de él
-para nada nuevo: lo nuevo va sobre `src/inference_session.*`, que usan
+para nada nuevo: lo nuevo va sobre `src/inference/inference_session.*`, que usan
 `helios_runtime` y `helios_server`.
 
 ## El asistente de terminal antiguo

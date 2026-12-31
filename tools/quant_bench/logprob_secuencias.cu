@@ -10,10 +10,10 @@
 //
 // Mismo camino que argmax_all_positions_gemma4.cu: un token por paso, que es como se
 // consiguen logits en cada posicion.
-#include "src/hnf_loader.hpp"
-#include "src/graph_builder.hpp"
-#include "src/gemma4_kv_cache.hpp"
-#include "kernels/kernels.hpp"
+#include "hnf_loader.hpp"
+#include "graph_builder.hpp"
+#include "gemma4_kv_cache.hpp"
+#include "kernels.hpp"
 #include <cuda_runtime.h>
 #include <cmath>
 #include <cstdio>

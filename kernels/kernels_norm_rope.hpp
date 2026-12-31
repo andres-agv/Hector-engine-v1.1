@@ -1,5 +1,5 @@
 // kernels/kernels_norm_rope.hpp
-// Normalizaciones y RoPE (kernels/normalization.cu, kernels/rope.cu).
+// Normalizaciones y RoPE (kernels/basic/normalization.cu, kernels/basic/rope.cu).
 
 #pragma once
 

@@ -63,8 +63,7 @@ helios_program(helios_chat heredado/helios_chat.cpp heredado/ck_policy.cpp hered
 
 # Puente de prompts preformateados para clientes antiguos (heredado).
 helios_program(helios_formatted heredado/helios_formatted.cpp)
-target_include_directories(helios_formatted PRIVATE src)
 
 # Volcador de referencia del CK (E2): no toca CUDA, solo la politica.
-add_executable(ck_dump heredado/ck_dump.cpp heredado/ck_policy.cpp)
-target_include_directories(ck_dump PRIVATE src tools)
+helios_standalone(ck_dump heredado/ck_dump.cpp heredado/ck_policy.cpp)
+target_include_directories(ck_dump PRIVATE tools)

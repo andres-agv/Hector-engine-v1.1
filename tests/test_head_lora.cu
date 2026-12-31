@@ -1,4 +1,4 @@
-// La LoRA de la cabeza (kernels/head_lora.cu) contra una cuenta en CPU en FP64, sin modelo (HeadLoraTest):
+// La LoRA de la cabeza (kernels/matmul/head_lora.cu) contra una cuenta en CPU en FP64, sin modelo (HeadLoraTest):
 // tamaños que no son múltiplo del bloque, varias filas y dos veces seguidas con los mismos bits.
 #include "kernels_matmul.hpp"
 

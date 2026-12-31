@@ -1,5 +1,5 @@
 // kernels/kernels_wan22.hpp
-// Wan 2.2: lo propio del transformer de difusión y del codificador UMT5 (kernels/wan22.cu).
+// Wan 2.2: lo propio del transformer de difusión y del codificador UMT5 (kernels/models/wan22.cu).
 
 #pragma once
 
@@ -36,7 +36,7 @@ constexpr int kWanTextMax = 512;
 void launch_wan_text_attention(const half* q, const half* k, const half* v, const uint8_t* buckets, const half* rel_bias, half* out,
                                int n, int heads, int head_dim, cudaStream_t stream);
 // Atención cruzada de `queries` filas sobre `keys` claves, sin máscara, con cabezas de 128
-// (kernels/attention_prefill_flash.cu). false si la GPU no puede.
+// (kernels/attention/attention_prefill_flash.cu). false si la GPU no puede.
 bool launch_attention_cross_flash_fp16(const half* q, const half* k, const half* v, half* out, int queries, int keys, int heads,
                                        int head_dim, float scale, cudaStream_t stream, bool fp16_sums = false);
 // Paso de Euler: la velocidad sale de proj_out por parches (sub-puesto, canal) y los latentes
@@ -44,7 +44,7 @@ bool launch_attention_cross_flash_fp16(const half* q, const half* k, const half*
 void launch_wan_euler(float* latents, half* latents16, const half* velocity, float dt, size_t count, int channels, int patch,
                       cudaStream_t stream);
 
-// El decodificador del VAE (kernels/wan22_vae.cu, src/wan22_vae.cpp), cuadro a cuadro.
+// El decodificador del VAE (kernels/models/wan22_vae.cu, src/diffusion/wan22/wan22_vae.cpp), cuadro a cuadro.
 // La entrada de una convolución temporal, a FP16: con `gamma`, x · scale[p] · γ[c] y SiLU (la norma
 // RMS por píxel, con el factor de launch_vae_rms_scale); sin él, tal cual.
 void launch_wan_vae_input(const float* x, const half* gamma, const float* pixel_scale, half* out, int channels, size_t hw,

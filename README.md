@@ -38,10 +38,10 @@ safetensors; los convierte [Hector-convert-v10](https://github.com/andres-agv/He
 - **Inkling 2 Mini, en curso** (`thinkingmachines/Inkling-2-Mini`, Apache 2.0). Sin RoPE: la atención
   suma un sesgo por distancia y un sumidero por token, q/k/v pasan por convoluciones cortas con estado,
   el residuo es una atención sobre estados de bloque y las capas 6-17 se recorren tres veces con
-  mensajes entre pasadas. Va por su propia clase (`src/inkling2_model.*`, `kernels/inkling2.cu`), no
+  mensajes entre pasadas. Va por su propia clase (`src/inkling2/inkling2_model.*`, `kernels/models/inkling2.cu`), no
   por el GraphBuilder. Los expertos van tal como los publica su autor, en NVFP4 y MXFP8, sin recuantizar
-  (`kernels/moe_fp4.cu`): se descomprimen con aritmética normal, así que valen en todas las series RTX.
-  Con la torre de visión (`src/inkling2_vision.hpp`), el HNF son 17,2 GB (16,6 de texto) y, con el texto
+  (`kernels/moe/moe_fp4.cu`): se descomprimen con aritmética normal, así que valen en todas las series RTX.
+  Con la torre de visión (`src/inkling2/inkling2_vision.hpp`), el HNF son 17,2 GB (16,6 de texto) y, con el texto
   forzado, elige el mismo token siguiente que el original en el 97,4 % de los puestos. En una 4070
   Ti, con 80 de sus 128 expertos por capa en VRAM, el decode va a unos 44 tok/s (`inkling2_dump`). Va
   por las sesiones y `helios_runtime`, con texto e imagen: cada imagen en su propio mensaje
@@ -57,7 +57,7 @@ safetensors; los convierte [Hector-convert-v10](https://github.com/andres-agv/He
 - **MiniCPM5 MoE, en curso** (`openbmb/MiniCPM5-15B-A2.5B`, Apache 2.0, solo texto). 15B con 2,5B
   activos: 28 capas de atención con puerta (la de Qwen3.5, sin normas de q y k), la primera con una MLP
   densa y las demás con 160 expertos, 16 por token más uno compartido. Va por el GraphBuilder; el
-  enrutador (sigmoide con sesgo y escala) es el de Inkling 2 (`kernels/moe_route.cu`). Comprobado contra
+  enrutador (sigmoide con sesgo y escala) es el de Inkling 2 (`kernels/moe/moe_route.cu`). Comprobado contra
   transformers capa a capa (`tools/minicpm5/`). Con la atención y la cabeza en HQ52 y el resto en HQ44, con
   importancia (9,05 GB), elige el mismo token que el original en el 89-91 % de los puestos con el texto
   forzado (KL 0,058-0,071). Decode: 208 tok/s en una 4070 Ti y 192 en una 2080 Ti con todo en VRAM; con 8
@@ -69,7 +69,7 @@ safetensors; los convierte [Hector-convert-v10](https://github.com/andres-agv/He
   5k). Con el texto forzado pierde unos 6 puntos (85,2/83,1 % el mismo token, KL 0,119/0,149), pero en
   HumanEval da lo mismo (93,9 % sin razonar y 95,7 % razonando; la de HQ44, 92,7 y 96,3 %) y en el banco de herramientas también.
 - **Qwen4 MoE, en curso.** Están las hyper-connections, la PLE de n-gramas y la
-  puerta sigmoide de la DeltaNet (`src/graph_qwen4.cpp`, `kernels/hyper_conn.cu`),
+  puerta sigmoide de la DeltaNet (`src/graph/graph_qwen4.cpp`, `kernels/models/hyper_conn.cu`),
   comprobadas capa a capa contra transformers en un modelo sintético pequeño y en
   el 35B-A3B (`tools/qwen4/`). El 35B carga en dos GPUs de 11 y 12 GB y conversa;
   su tabla de n-gramas (160 millones de filas) se lee del HNF mapeado, en IQ4_NL o
@@ -79,21 +79,21 @@ safetensors; los convierte [Hector-convert-v10](https://github.com/andres-agv/He
   página que trae mucho más del disco: con el 35B hq3 en dos GPUs, 41-54 tok/s frente a 87-96. La atención
   dispersa (QSA) también está: en cada capa de atención un indexador puntúa los grupos de 4 tokens y
   cada consulta mira los 2.048 tokens de los 512 grupos mejores más los de su grupo sin completar
-  (`kernels/qsa.cu`, `src/qsa_state.hpp`); el prefill por GEMM lee esa selección como máscara y el
+  (`kernels/attention/qsa.cu`, `src/inference/qsa_state.hpp`); el prefill por GEMM lee esa selección como máscara y el
   flash decode como lista, así que en cada token solo lee las claves elegidas y no todo el contexto.
   Hasta 2.051 tokens es la atención completa. Con el 35B y 4.096 tokens de texto forzado contra
   transformers en FP32 (que sin QSA cambia su token más probable en el 5 % de los puestos), el motor
   baja la KL de 0,0429 a 0,0402 con el QSA. Con el 35B hq3 en dos GPUs, el decode se mantiene en
   83-88 tok/s de 12k a 91k tokens de contexto (cuando el decode leía todo el KV y tapaba lo no elegido,
   bajaba de 71 a 43). `HELIOS_QSA=no` lo apaga.
-  Los mezcladores (pesos FP16) van en decode por un GEMV propio (`kernels/gemv_fp16.cu`) en vez de
+  Los mezcladores (pesos FP16) van en decode por un GEMV propio (`kernels/matmul/gemv_fp16.cu`) en vez de
   cuBLAS: en la 2080 Ti, de 6,5 a 4 ms por token en ellos y de 32,5 a 35,5 tok/s el decode, con la
   misma fidelidad. `HELIOS_GEMV_FP16_CUBLAS=1` vuelve a cuBLAS.
   Un HNF puede llevar dentro una LoRA de la cabeza (`hnf10 add-lora` del conversor), que el motor suma a los logits
-  (`src/head_lora.hpp`, `kernels/head_lora.cu`). Sirve para que el Qwen4 no meta palabras en chino en otros idiomas: con
+  (`src/inference/head_lora.hpp`, `kernels/matmul/head_lora.cu`). Sirve para que el Qwen4 no meta palabras en chino en otros idiomas: con
   `LPFchan/Qwen4-35B-A3B-Multilingual-Fix-LoRA` (18 MB), 0 de 48 respuestas en español con otro alfabeto frente a 4 de
   48 sin ella, a la misma velocidad. `HELIOS_LORA=no` la apaga. Otra sin guardar en el HNF, en una carpeta de adaptador PEFT, se
-  suma con `--lora <carpeta>` (`src/peft_lora.cpp`; se puede repetir). Solo va en el camino general, no en Gemma ni Inkling 2, y
+  suma con `--lora <carpeta>` (`src/inference/peft_lora.cpp`; se puede repetir). Solo va en el camino general, no en Gemma ni Inkling 2, y
   solo se admiten LoRA que toquen la cabeza y nada más.
 - **Generación de imagen.** FLUX.2 [klein] 4B (Apache 2.0) genera ya en el motor,
   de principio a fin, texto a imagen y edición a partir de fotos:
@@ -101,16 +101,16 @@ safetensors; los convierte [Hector-convert-v10](https://github.com/andres-agv/He
   conversor escribe su HNF (codificador Qwen3, transformer de difusión y VAE,
   componentes de tipo 5 y 6); `tools/flux2/flux2_ref.py` es la referencia con
   diffusers y `flux2_dump` compara el motor con ella pieza a pieza:
-  - codificador (`src/flux2_text_encoder.*`): 0,1-0,2 % en los tokens reales; el
+  - codificador (`src/diffusion/flux2/flux2_text_encoder.*`): 0,1-0,2 % en los tokens reales; el
     relleno solo ve el prompt real (límite de claves en la atención de prefill);
-  - DiT (`src/flux2_dit.*`, `kernels/flux2.cu`): residuo en FP32, RoPE de 4 ejes,
+  - DiT (`src/diffusion/flux2/flux2_dit.*`, `kernels/models/flux2.cu`): residuo en FP32, RoPE de 4 ejes,
     atención flash sin máscara (también en Turing) y Euler de flujo; ~0,5 % en los
     latentes finales. Las fotos de referencia entran detrás de la imagen, como en
     diffusers;
-  - VAE (`src/flux2_vae.*`, `kernels/flux2_vae.cu`): decodificador y codificador, con
+  - VAE (`src/diffusion/flux2/flux2_vae.*`, `kernels/models/flux2_vae.cu`): decodificador y codificador, con
     las activaciones en FP32 en un solo arena y el GroupNorm dentro del im2col; 88 dB
     de PSNR con la referencia;
-  - todo junto (`src/flux2_pipeline.*`): con HQ8 (7,6 GB), sin recargar nada a partir
+  - todo junto (`src/diffusion/flux2/flux2_pipeline.*`): con HQ8 (7,6 GB), sin recargar nada a partir
     de la segunda imagen, 1024² en 2,6 s en una 4070 Ti y en 3,9 s en una 2080 Ti;
     editar una foto de 1376×592, 3,9 s en la 4070 Ti. Para 8 GB, la variante HQ44
     (4,4 GB): 1024² en 2,1-3,4 s con 7,3 GB libres. Los dos HNF están en
@@ -120,14 +120,14 @@ safetensors; los convierte [Hector-convert-v10](https://github.com/andres-agv/He
   texto legible en la imagen.
   `qimage21_generate <hnf> "<prompt>" salida.png [--size N] [--ref foto.png|jpg]...`. Piezas, con `qimage21_dump`
   frente a `tools/qimage/qimage21_ref.py` (diffusers, pesos bf16 y cálculo FP32 capa a capa):
-  - codificador (`src/qimage21_text_encoder.*`): el texto del Qwen3-VL 8B, salida de la última
+  - codificador (`src/diffusion/qimage/qimage21_text_encoder.*`): el texto del Qwen3-VL 8B, salida de la última
     capa sin la norma final; los ids coinciden con los de diffusers;
-  - DiT (`src/qimage21_dit.*`): 32 bloques de una corriente con atención causal por bloques; el
+  - DiT (`src/diffusion/qimage/qimage21_dit.*`): 32 bloques de una corriente con atención causal por bloques; el
     prefijo (el prompt, modulado con t = 0) se calcula una vez y deja su K/V en caché, y cada paso
     solo corre la imagen;
-  - VAE (`src/qimage21_vae.*`): decodificador y codificador tipo Wan en 2D, con la norma RMS por
+  - VAE (`src/diffusion/qimage/qimage21_vae.*`): decodificador y codificador tipo Wan en 2D, con la norma RMS por
     píxel dentro del im2col; 75 dB y 0,05 % con la referencia;
-  - edición: cada foto pasa por la torre de visión de Qwen3.5 (`kernels/qwen35_vision.cu`, ahora
+  - edición: cada foto pasa por la torre de visión de Qwen3.5 (`kernels/models/qwen35_vision.cu`, ahora
     con deepstack) dentro del prompt, con RoPE 3D, y por el codificador del VAE dentro del prefijo
     del DiT, como un bloque bidireccional.
 
@@ -153,12 +153,12 @@ safetensors; los convierte [Hector-convert-v10](https://github.com/andres-agv/He
   pasos (tablas `dit.blockN.{img,txt}.mod`), así que un tercio del DiT no va en el fichero; los
   bloques, en `hq31_g16` (3,75 bits): 10,7 GB en total. Piezas:
   - codificador: el texto del Qwen2.5-VL 7B por el camino de hex-image, con la norma final;
-  - DiT (`src/qimage2512_dit.*`): 60 bloques de dos corrientes (texto e imagen) con atención conjunta.
+  - DiT (`src/diffusion/qimage/qimage2512_dit.*`): 60 bloques de dos corrientes (texto e imagen) con atención conjunta.
     El residuo llega a 1e9 y lo que sale de las proyecciones pasa del rango de FP16: q, k, v, o,
-    `mlp_up` y `mlp_down` salen de la GEMM en FP32 (`kernels/dit_f32.cu`), y lo que vuelve a FP16 (v
+    `mlp_up` y `mlp_down` salen de la GEMM en FP32 (`kernels/models/dit_f32.cu`), y lo que vuelve a FP16 (v
     para la atención, la capa oculta de la MLP para `mlp_down`) se baja con una potencia de 2 que se
     deshace al sumar al residuo. Sin eso, algunas indicaciones salían en negro;
-  - VAE: el de Wan 2.1 por el modo 2D de `src/qimage21_vae.*`.
+  - VAE: el de Wan 2.1 por el modo 2D de `src/diffusion/qimage/qimage21_vae.*`.
 
   `tools/qimage/qimage2512_ref.py` es la referencia (diffusers en CPU, cada bloque leído del fichero
   al usarlo). Con un DiT en HQ8 la velocidad del motor se aparta un 0,45 % de la referencia en el
@@ -172,25 +172,25 @@ safetensors; los convierte [Hector-convert-v10](https://github.com/andres-agv/He
   `wan22_generate <hnf> "<prompt>" salida.mp4 [--foto foto.png] [--width W --height H] [--frames N] [--seed N] [--quality N]
   [--lora high.safetensors,low.safetensors[,fuerza]]`. Por defecto 832×480 y 81 cuadros a 16 por segundo (5 s). El HNF lo escribe el conversor con las dos
   LoRA de 4 pasos fusionadas y la modulación en tablas. Piezas:
-  - codificador UMT5-XXL (`src/wan22_text_encoder.*`), con el residuo en FP32 (llega a 4e5); su
-    tokenizer Unigram, en `src/htf_tokenizer_unigram.cpp`;
-  - los dos DiT de 14B (`src/wan22_dit.*`): uno hace los dos pasos de mucho ruido y el otro los dos de
+  - codificador UMT5-XXL (`src/diffusion/wan22/wan22_text_encoder.*`), con el residuo en FP32 (llega a 4e5); su
+    tokenizer Unigram, en `src/tokenizer/htf_tokenizer_unigram.cpp`;
+  - los dos DiT de 14B (`src/diffusion/wan22/wan22_dit.*`): uno hace los dos pasos de mucho ruido y el otro los dos de
     poco, sin CFG. Los bloques están siempre en RAM anclada y suben de uno en uno mientras la tarjeta
     calcula el anterior, así que en la VRAM solo hay dos. Si en la RAM caben los dos modelos se quedan
     para el siguiente vídeo; si no, se leen del disco cuando les toca;
-  - LoRA de estilo, movimiento o personaje al generar (`src/wan22_lora.*`, `src/safetensors.*`), sin tocar el
+  - LoRA de estilo, movimiento o personaje al generar (`src/diffusion/wan22/wan22_lora.*`, `src/io/safetensors.*`), sin tocar el
     HNF: `--lora` con la pareja de ficheros (o uno, si trae los dos modelos; `-` deja un modelo sin ella), y
     se puede repetir. Sus dos factores viajan sin cuantizar con cada bloque y se suman a la salida de cada
     matriz. Lee los nombres originales, los de diffusers y los de kohya; si la LoRA no es de este modelo o
     trae algo que no se sabe aplicar, lo dice y no genera. Las de velocidad (4 pasos) no valen aquí: ya van
     fusionadas. Una de rango 32 ocupa 0,3 GB de RAM por modelo y añade unos 3 s;
-  - VAE temporal de Wan 2.1 (`src/wan22_vae.*`), cuadro a cuadro: cada convolución causal guarda sus dos
+  - VAE temporal de Wan 2.1 (`src/diffusion/wan22/wan22_vae.*`), cuadro a cuadro: cada convolución causal guarda sus dos
     cuadros anteriores, así que la memoria no depende de la duración;
-  - en el I2V, la foto (`src/wan22_photo.*`) es el primer cuadro: se encaja en el tamaño del vídeo, que por defecto sale de su
-    proporción, y pasa por el codificador del VAE (`src/wan22_vae_encode.cpp`); los DiT reciben sus latentes en cada paso, junto al
+  - en el I2V, la foto (`src/diffusion/wan22/wan22_photo.*`) es el primer cuadro: se encaja en el tamaño del vídeo, que por defecto sale de su
+    proporción, y pasa por el codificador del VAE (`src/diffusion/wan22/wan22_vae_encode.cpp`); los DiT reciben sus latentes en cada paso, junto al
     ruido. El texto dice qué pasa después: con uno de acción («levanta la espada y ataca») se mueve bastante más que
     con uno que describe la foto. Es otro HNF: cada modelo hace solo lo suyo;
-  - H.264 por el codificador de la tarjeta (`src/video_h264.*`, NVENC del driver) y un MP4 propio, sin
+  - H.264 por el codificador de la tarjeta (`src/diffusion/video_h264.*`, NVENC del driver) y un MP4 propio, sin
     ffmpeg. Hace falta una tarjeta con NVENC; si no lo hay, lo dice antes de empezar.
 
   Con el HNF recomendado (DiT en HQ8, HQ52 y HQ44 según lo delicada que es cada matriz, codificador en HQ8;
@@ -229,7 +229,7 @@ safetensors; los convierte [Hector-convert-v10](https://github.com/andres-agv/He
 - **Modelos que no caben en VRAM.** El 26B MoE funciona en 8 GB y el Qwen 3.6
   35B en 12 GB con una caché de expertos: los más usados en VRAM y el resto
   leídos de RAM, sin pasarse de la RAM del equipo (ver «Memoria»). Gemma 4 también se
-  reparte entre dos GPUs por capas enteras (`src/gemma4_split.*`); la segunda da
+  reparte entre dos GPUs por capas enteras (`src/gemma4/gemma4_split.*`); la segunda da
   memoria, no velocidad.
 - **Contexto.** Automático según la VRAM libre al cargar, o fijo. KV por sesión,
   reutilización del prefijo entre turnos y decode con CUDA Graphs. En la familia
@@ -240,7 +240,7 @@ safetensors; los convierte [Hector-convert-v10](https://github.com/andres-agv/He
   pide es lo que recomienda el fabricante, si el HNF lo trae.
   Las marcas que solo escribe el prompt (las que rodean una imagen o un audio y su relleno) no se
   generan nunca: el muestreo las veta. Salen del HNF, sin listas por modelo
-  (`src/prompt_only_tokens.hpp`), y el registro de carga las nombra.
+  (`src/tokenizer/prompt_only_tokens.hpp`), y el registro de carga las nombra.
 - **Servidor.** API de OpenAI con y sin streaming, carga y cambio de modelo en
   caliente, recorte de la conversación cuando no cabe.
 - **Runtime NDJSON.** Texto por fragmentos, progreso de prefill, cancelación
@@ -275,7 +275,7 @@ cmake --build build
 Los ejecutables necesitan en el `PATH` la carpeta `bin\x64` del CUDA Toolkit, por
 cuBLAS. La configuración descarga xxHash 0.8.3 (fijado por commit) y usa un
 CRC-32 propio en lugar de zlib; con `-DHELIOS_SYSTEM_DEPS=ON` busca las de vcpkg.
-Lo que depende del sistema está en `src/platform.*`.
+Lo que depende del sistema está en `src/core/platform.*`.
 
 Con Visual Studio en un idioma que no sea inglés, Ninja puede no enterarse de
 los cambios en las cabeceras y dejar binarios viejos al recompilar. La primera
@@ -390,7 +390,7 @@ VRAM libre con los pesos ya dentro y elige el mayor que cabe, hasta `--ctx-max`
 quita sitio a los expertos, así que baja hasta 32768 si por ella se queda sin más
 de un cuarto de los que tendría en VRAM con 8192 (y de ahí solo si pierde más de
 la mitad), y sube hasta 65536 si no falta
-ninguno (`src/auto_window.hpp`). En Windows la VRAM
+ninguno (`src/inference/auto_window.hpp`). En Windows la VRAM
 libre descuenta también la que usan los demás programas según WDDM, que CUDA no
 siempre ve: si no, la tarjeta se llena y Windows pasa a la RAM lo que no cabe, sin
 error y mucho más lento. `--ctx N` lo fija.
@@ -524,7 +524,7 @@ Python; su lanzador está en `hexos-core/runtime/run-helios-native`.
 ## Cuantización
 
 Los tipos compactos registrados incluyen HQ31, HQ41, HQ51, HQ42, HQ52 y
-HQ62. Las formas y bytes reales están en [dtype.cpp](src/dtype.cpp); el nombre
+HQ62. Las formas y bytes reales están en [dtype.cpp](src/core/dtype.cpp); el nombre
 no indica el tamaño completo del HNF ni todos sus metadatos. HQ62 está
 descartado desde el 2026-11-02 y solo se lee en HNF antiguos, como tabla de
 embeddings. Lo sustituye HQ8, que es la parte densa del 26B MoE. HQ42/HQ52 se
@@ -562,17 +562,25 @@ rutas mantienen cada operación fusionada.
 
 ## Estructura del repositorio
 
-- `src/`: el motor. `inference_session.*` es la ruta única de generación,
-  repartida en `inference_*.cpp` por responsabilidad (el mapa está en
-  `inference_session_internal.hpp`); lo que cambia de una familia de modelos a otra, en
-  `model_family.hpp` al cargar y en `session_state.hpp` al generar;
-  `graph_builder.*` y `gemma4_kv_cache.hpp`, grafos y caché por arquitectura
-  (`graph_*.cpp`, mapa en `graph_builder.hpp`; lo propio del Qwen4 en `graph_qwen4.cpp`);
-  `hnf_loader*.cpp` y sus formatos (`hnf_format.hpp`, `hnf_gemma4_config.hpp`,
-  `hnf_model_config.hpp`), pesos y metadatos; `htf_tokenizer*.cpp` y
-  `htf_pretokenizer.*`, tokenizer; `expert_cache*`, caché de expertos de un MoE;
-  `model_capabilities.*` y `multimodal_adapter.*`, capacidades y visión.
-- `kernels/`: operaciones CUDA, atención y multiplicaciones cuantizadas.
+- `src/`: el motor, en carpetas por función. Las cabeceras se incluyen por su nombre, sin carpeta.
+  - `core/`: tensores, memoria, órdenes, el motor que las ejecuta y lo que depende del sistema (`platform.*`).
+  - `io/`: lectura de ficheros: directa, por filas, `.safetensors` y JSON.
+  - `hnf/`: el fichero del modelo: contenedor (`hnf10.*`), carga y colocación de pesos (`hnf_loader*.cpp`) y sus
+    formatos (`hnf_format.hpp`, `hnf_gemma4_config.hpp`, `hnf_model_config.hpp`).
+  - `tokenizer/`: `htf_tokenizer*.cpp`, `htf_pretokenizer.*` y las plantillas de chat y de herramientas.
+  - `graph/`: los grafos de los modelos de texto (mapa en `graph_builder.hpp`; lo propio del Qwen4 en
+    `graph_qwen4.cpp`).
+  - `inference/`: `inference_session.*` es la ruta única de generación, repartida en `inference_*.cpp` por
+    responsabilidad (el mapa está en `inference_session_internal.hpp`); lo que cambia de una familia de modelos a
+    otra, en `model_family.hpp` al cargar y en `session_state.hpp` al generar. También el muestreo, la KV y las LoRA
+    de la cabeza.
+  - `experts/`: los expertos de un MoE que no caben en la VRAM: caché, disco y cálculo en la CPU.
+  - `gemma4/`, `inkling2/` y `vision/`: lo propio de esas dos familias, y los adjuntos y la visión de Qwen.
+  - `diffusion/`: imagen y vídeo, con `flux2/`, `qimage/` y `wan22/`, y la escritura de PNG y MP4.
+  - `quant/`: GPTQ, que solo usan las herramientas de refinado.
+- `kernels/`: las operaciones CUDA. En la raíz, lo que ve el motor (`kernels.hpp` y sus partes, `kernels_*.hpp`); debajo,
+  `basic/`, `matmul/` (multiplicaciones cuantizadas), `attention/`, `moe/`, `models/` (lo propio de cada modelo) y
+  `register/` (qué kernel ejecuta cada operación).
 - `CMakeLists.txt` y `cmake/`: la compilación. En la raíz, el motor y sus fuentes; en `cmake/`, las opciones de cada
   compilador, las dependencias, los programas, las herramientas y las pruebas.
 - `tools/`: en la raíz, lo que se usa para servir modelos: `helios_server.*`,

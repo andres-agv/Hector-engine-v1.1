@@ -1,7 +1,7 @@
 // Test de muerte del GEMV batcheado: decodificar cada tile de pesos UNA vez y
 // aplicarlo a M vectores de entrada. Si M=2 cuesta <=1,10x que M=1, la lectura
 // de pesos se amortiza de verdad y la especulativa vuelve a la mesa.
-#include "kernels/hqs_common.cuh"
+#include "hqs_common.cuh"
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
 #include <cstdio>

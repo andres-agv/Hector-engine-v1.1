@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Genera src/unicode_categories.hpp: las categorías Unicode que pide el troceo previo de tipo o200k
+"""Genera src/tokenizer/unicode_categories.hpp: las categorías Unicode que pide el troceo previo de tipo o200k
 (GPT-4o, Inkling 2) y que la regex de Qwen no necesita.
 
-    python3 tools/tokenizer/unicode_categories.py > src/unicode_categories.hpp
+    python3 tools/tokenizer/unicode_categories.py > src/tokenizer/unicode_categories.hpp
 
 Saca de unicodedata (la versión de Unicode de este Python) cuatro tablas de rangos: mayúsculas y
 título (Lu, Lt), minúsculas (Ll), modificadoras y otras letras (Lm, Lo) y marcas (Mn, Mc, Me).

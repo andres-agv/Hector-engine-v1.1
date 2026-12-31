@@ -12,7 +12,7 @@ namespace helios {
 namespace kernels {
 
 // ============================================================================
-// FLUX.2 [klein]: el transformer de difusión (kernels/flux2.cu, src/flux2_dit.cpp)
+// FLUX.2 [klein]: el transformer de difusión (kernels/models/flux2.cu, src/diffusion/flux2/flux2_dit.cpp)
 // ============================================================================
 // LayerNorm sin afín de filas FP32 con modulación: (x - mu)/sigma * (1 + scale) + shift, a FP16.
 void launch_flux2_ln_mod(const float* x, const half* shift, const half* scale, half* out, int rows, int width, float eps,
@@ -30,7 +30,7 @@ void launch_flux2_qk_prep(const half* q_in, const half* k_in, const half* v_in, 
                           half* v_out, int out_stride, const half* q_norm, const half* k_norm, const float* cos_table,
                           const float* sin_table, int row0, int rows, int heads, int head_dim, float eps,
                           cudaStream_t stream);
-// Salidas FP32 de los DiT que pasan del rango de FP16 (kernels/dit_f32.cu): out[M, N] = in · Wᵀ con
+// Salidas FP32 de los DiT que pasan del rango de FP16 (kernels/models/dit_f32.cu): out[M, N] = in · Wᵀ con
 // W ya en FP16 y acumulación y salida FP32; un búfer por GPU para descuantizar W; y
 // h += gate[c] · (y + bias[c]) con y en FP32 (bias puede ser nullptr).
 void launch_dit_matmul_f32(const half* input, const half* weight, float* output, int M, int K, int N, cudaStream_t stream);
@@ -56,7 +56,7 @@ void launch_dit_abs_max_scale(const float* x, const half* bias, float* scale, si
 void launch_flux2_euler(float* latents, half* latents16, const half* velocity, float dt, size_t count, cudaStream_t stream);
 
 
-// FLUX.2 [klein]: el VAE (kernels/flux2_vae.cu, src/flux2_vae.cpp). FP32, NCHW.
+// FLUX.2 [klein]: el VAE (kernels/models/flux2_vae.cu, src/diffusion/flux2/flux2_vae.cpp). FP32, NCHW.
 // GroupNorm con afín (y SiLU si se pide); `partial` tiene 2·groups·(chunks + 1) doubles.
 void launch_vae_group_norm(const float* x, float* out, int channels, size_t hw, int groups, const half* gamma, const half* beta,
                            float eps, bool silu, double* partial, int chunks, cudaStream_t stream);

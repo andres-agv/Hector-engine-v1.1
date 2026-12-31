@@ -5,8 +5,8 @@
 // geometrías del GEMV nuevo (hq31_g16_gemv.cuh) y con un núcleo que solo lee los mismos bytes
 // (el techo de la memoria). Cada medida rota entre copias de la matriz que juntas no caben en la
 // L2, como en el decode. Escribe GB/s efectivos (bytes de pesos / tiempo).
-#include "kernels/hq31_g16_gemv.cuh"
-#include "kernels/kernels_matmul.hpp"
+#include "hq31_g16_gemv.cuh"
+#include "kernels_matmul.hpp"
 #include <cuda_runtime.h>
 #include <cuda_fp16.h>
 #include <algorithm>

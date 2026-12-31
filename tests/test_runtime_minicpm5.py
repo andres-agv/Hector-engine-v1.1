@@ -13,7 +13,7 @@ Que las cuentas coincidan con transformers lo mira qwen35_dump contra tools/mini
 - Reenviar la conversación entera reaprovecha lo que ya está en la caché.
 - Con la caché de expertos forzada (HELIOS_EXPERTOS_CACHE, menos huecos que expertos; la capa 0 es
   densa y no tiene), el mismo texto que con todos en VRAM.
-- Perfil de expertos (src/expert_cache_profile.cpp): se guarda al cerrar (HELIOS_PERFIL_EXPERTOS_GUARDAR)
+- Perfil de expertos (src/experts/expert_cache_profile.cpp): se guarda al cerrar (HELIOS_PERFIL_EXPERTOS_GUARDAR)
   con una línea por capa MoE, y cargándolo (HELIOS_PERFIL_EXPERTOS) la VRAM empieza con otros expertos
   y el texto es el mismo en la copia completa, la reserva y el mapeo (cada uno coloca de otra forma los
   que no van a VRAM).

@@ -44,15 +44,13 @@ set_tests_properties(BulkReaderTest PROPERTIES SKIP_RETURN_CODE 77)
 # RAM disponible antes de anclar: sin modelo comprueba la regla; con modelo, que
 # la carga se niega con un mensaje claro si la RAM no da.
 helios_test(HostRamTest test_host_ram tests/test_host_ram.cpp)
-target_include_directories(test_host_ram PRIVATE src)
 
 # Ventana automática de los modelos que no caben enteros en una tarjeta. Sin modelo ni GPU.
-add_executable(test_auto_window tests/test_auto_window.cpp)
-target_include_directories(test_auto_window PRIVATE src)
+helios_standalone(test_auto_window tests/test_auto_window.cpp)
 add_test(NAME AutoWindowTest COMMAND test_auto_window)
 
 # El JSON mínimo que comparten helios_runtime y helios_server.
-add_executable(test_mini_json tests/test_mini_json.cpp)
+helios_standalone(test_mini_json tests/test_mini_json.cpp)
 add_test(NAME mini_json COMMAND test_mini_json)
 
 # ============================================================================
@@ -81,9 +79,7 @@ helios_test(HqsV3Integration test_hqs_v3 tests/test_hqs_v3.cu)
 
 # HQS v4 kernel check on synthetic blocks.
 helios_test(HqsV4Kernels test_hqs_v4 tests/test_hqs_v4.cu)
-target_include_directories(test_hqs_v4 PRIVATE kernels)
 helios_test(Hq8Kernels test_hq8 tests/test_hq8.cu)
-target_include_directories(test_hq8 PRIVATE kernels)
 helios_test(GemvVariantsTest test_gemv_variants tests/test_gemv_variants.cu)
 add_executable(test_gptq tests/test_gptq.cu)
 target_link_libraries(test_gptq PRIVATE helios-gptq)
@@ -117,9 +113,8 @@ helios_test(MoeCpuTest test_moe_cpu tests/test_moe_cpu.cu)
 helios_test(DeltaNetTest test_delta_net tests/test_delta_net.cu)
 helios_test(HyperConnTest test_hyper_conn tests/test_hyper_conn.cu)
 
-# La LoRA de la cabeza (kernels/head_lora.cu) contra la CPU, sin modelo.
+# La LoRA de la cabeza (kernels/matmul/head_lora.cu) contra la CPU, sin modelo.
 helios_test(HeadLoraTest test_head_lora tests/test_head_lora.cu)
-target_include_directories(test_head_lora PRIVATE kernels)
 
 # ============================================================================
 # Gemma 4
@@ -169,13 +164,12 @@ helios_test(Flux2KernelsTest test_flux2_kernels tests/test_flux2_kernels.cu)
 
 # Los kernels propios de Wan 2.2 contra la CPU, sin modelo.
 helios_test(Wan22KernelsTest test_wan22_kernels tests/test_wan22_kernels.cu)
-target_include_directories(test_wan22_kernels PRIVATE kernels)
 helios_test(Wan22LoraTest test_wan22_lora tests/test_wan22_lora.cpp)
 
 # PNG propio (deflate sin zlib): RGB y RGBA vuelven idénticos al leerlos con stb_image.
 helios_test(PngWriteTest test_png_write tests/test_png_write.cpp tools/stb_image_impl.cpp)
 
-# H.264 con el codificador de la tarjeta (NVENC) y el MP4 (src/video_h264.cpp), sin modelo.
+# H.264 con el codificador de la tarjeta (NVENC) y el MP4 (src/diffusion/video_h264.cpp), sin modelo.
 helios_test(VideoH264Test test_video_h264 tests/test_video_h264.cpp)
 set_tests_properties(VideoH264Test PROPERTIES SKIP_RETURN_CODE 77)
 
@@ -197,13 +191,11 @@ target_include_directories(test_ck_policy PRIVATE heredado)
 helios_test(SamplerTest test_sampler tests/test_sampler.cu)
 
 # The close of the reasoning written as plain pieces instead of its token (no model)
-add_executable(test_think_close tests/test_think_close.cpp)
-target_include_directories(test_think_close PRIVATE src)
+helios_standalone(test_think_close tests/test_think_close.cpp)
 add_test(NAME ThinkCloseTest COMMAND test_think_close)
 
 # What wins between the sampling in the HNF, the one fixed at start and the engine's (no model)
-add_executable(test_model_sampling tests/test_model_sampling.cpp)
-target_include_directories(test_model_sampling PRIVATE src)
+helios_standalone(test_model_sampling tests/test_model_sampling.cpp)
 add_test(NAME ModelSamplingTest COMMAND test_model_sampling)
 
 # Estas pruebas comprueban con assert(), que en Release (NDEBUG) no hace nada: pasaban siempre,

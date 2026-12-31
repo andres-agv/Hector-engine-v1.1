@@ -1,10 +1,10 @@
 // Audita que dtype recibe cada MATMUL del grafo real. Sirve para saber si un
 // camino del despachador esta vivo o es codigo muerto, sin deducirlo del
 // manifiesto ni de leer el grafo a ojo.
-#include "src/hnf_loader.hpp"
-#include "src/graph_builder.hpp"
-#include "src/gemma4_kv_cache.hpp"
-#include "kernels/kernels.hpp"
+#include "hnf_loader.hpp"
+#include "graph_builder.hpp"
+#include "gemma4_kv_cache.hpp"
+#include "kernels.hpp"
 #include <cuda_runtime.h>
 #include <cstdio>
 #include <map>

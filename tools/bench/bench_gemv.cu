@@ -14,7 +14,7 @@
 // ruido de térmica ni de sesión. Regla: ninguna variante entra al motor sin
 // ganar aquí de forma repetible.
 //
-// Uso:  nvcc -O3 -arch=native -I../kernels -o bench_gemv bench_gemv.cu
+// Uso:  nvcc -O3 -arch=native -o bench_gemv bench_gemv.cu
 //       ./bench_gemv
 //
 // NO toca kernels de producción: incluye copias locales para experimentar.

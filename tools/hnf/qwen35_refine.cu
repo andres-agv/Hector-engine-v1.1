@@ -11,7 +11,7 @@
 // --usage no refina ni escribe nada: pasa los textos y cuenta a qué expertos manda el
 // enrutador cada token, capa a capa (qwen35_refine/uso.cpp).
 //
-// La cuantización del conversor redondea cada peso por su cuenta. GPTQ (src/gptq.hpp) elige
+// La cuantización del conversor redondea cada peso por su cuenta. GPTQ (src/quant/gptq.hpp) elige
 // los códigos de una matriz entera mirando lo que de verdad le entra: dentro de la rejilla
 // que ya trae el HNF (mismas escalas y mínimos), reparte el error de cada columna sobre las
 // que faltan para que la salida de la matriz, y no cada peso, se parezca a la original.

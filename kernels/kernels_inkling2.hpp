@@ -1,5 +1,5 @@
 // kernels/kernels_inkling2.hpp
-// Inkling 2: las piezas propias del modelo (kernels/inkling2.cu). Las filas son los tokens del paso.
+// Inkling 2: las piezas propias del modelo (kernels/models/inkling2.cu). Las filas son los tokens del paso.
 
 #pragma once
 

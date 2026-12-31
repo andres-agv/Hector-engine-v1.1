@@ -1,5 +1,5 @@
-#include "src/hnf_loader.hpp"
-#include "src/htf_tokenizer.hpp"
+#include "hnf_loader.hpp"
+#include "htf_tokenizer.hpp"
 #include <cstdio>
 #include <cstdlib>
 #include <string>

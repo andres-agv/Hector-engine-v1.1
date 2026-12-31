@@ -1,7 +1,7 @@
-// Kernels de FLUX.2 y Qwen-Image-2.1 frente a un cálculo en CPU en doble precisión. Del DiT (kernels/flux2.cu):
+// Kernels de FLUX.2 y Qwen-Image-2.1 frente a un cálculo en CPU en doble precisión. Del DiT (kernels/models/flux2.cu):
 // LayerNorm modulada, residuo con puerta, SwiGLU de mitades con zancadas, RMSNorm + RoPE de pares
 // intercalados por cabeza (también en el sitio), el paso de Euler y la atención flash sin máscara
-// (toda la secuencia en un bloque bidireccional, también en Turing). Del VAE (kernels/flux2_vae.cu):
+// (toda la secuencia en un bloque bidireccional, también en Turing). Del VAE (kernels/models/flux2_vae.cu):
 // la convolución 3×3 con y sin GroupNorm dentro, con aumento y con reducción, por franjas, y la 1×1
 // que escribe encima de su entrada. De Qwen-Image-2.1: la norma modulada sin desplazamiento, la
 // puerta con tanh, la norma RMS por píxel (sola y dentro de la convolución), el atajo DupUp y la

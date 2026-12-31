@@ -1,4 +1,4 @@
-// Expertos NVFP4 y MXFP8 (kernels/moe_fp4.cu) contra una cuenta en la CPU hecha desde la definición de
+// Expertos NVFP4 y MXFP8 (kernels/moe/moe_fp4.cu) contra una cuenta en la CPU hecha desde la definición de
 // los formatos (MoeFp4Test): códigos, escalas y factores al azar, sin modelo.
 //
 // - El GEMV indexado del decode: dos expertos elegidos, con y sin mapa de huecos (uno en la caché de

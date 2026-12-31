@@ -1,7 +1,7 @@
 # Contrato operativo de helios_runtime (NDJSON)
 
 Revisado el 2026-12-25 contra `tools/helios_runtime.cpp`, `tools/runtime/` e
-`src/inference_session_turn.cpp`. `ready.protocol` sigue siendo **2**;
+`src/inference/inference_session_turn.cpp`. `ready.protocol` sigue siendo **2**;
 los eventos/campos opt-in posteriores amplían el contrato inicial.
 
 ## Transporte y sesiones

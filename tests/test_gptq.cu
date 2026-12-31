@@ -1,4 +1,4 @@
-// GPTQ sobre rejilla fija (src/gptq.hpp) contra una referencia de CPU en FP64.
+// GPTQ sobre rejilla fija (src/quant/gptq.hpp) contra una referencia de CPU en FP64.
 // Uso: test_gptq [carpeta]. Con carpeta compara además con una matriz real exportada por
 // la referencia de NumPy: dims.txt (filas columnas amortiguación), w.f64, h.f64, a.f32,
 // m.f32 y codes.u8.

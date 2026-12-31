@@ -1,4 +1,4 @@
-// Lector HNFv10 (src/hnf10.cpp) con ficheros escritos por el escritor de Rust
+// Lector HNFv10 (src/hnf/hnf10.cpp) con ficheros escritos por el escritor de Rust
 // (Hector-convert-v10, `hnf10 fixtures`): mismo formato visto desde los dos lados.
 // uso: test_hnf10 tests/data/hnf10
 #include "hnf10.hpp"

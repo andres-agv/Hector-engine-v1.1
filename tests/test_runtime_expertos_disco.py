@@ -1,4 +1,4 @@
-"""Expertos de un MoE que no caben ni en VRAM ni en RAM (modo disco, src/expert_cache_disk.hpp): con la
+"""Expertos de un MoE que no caben ni en VRAM ni en RAM (modo disco, src/experts/expert_cache_disk.hpp): con la
 RAM mínima, leyendo del fichero lo que falta y echando lo que lleva más tiempo sin usarse, el texto
 tiene que ser el mismo que con la reserva entera en RAM.
 

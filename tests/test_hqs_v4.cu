@@ -1,7 +1,7 @@
 // HQS v4 (hq44) kernel check on synthetic blocks, independent of model files.
 // Every block field is random (d, dmin, 5-bit scales and mins, 4-bit codes), so all
 // bit positions of the header are exercised. The reference decoder below follows the
-// on-disk layout documented in kernels/hqs_v4_gemv.cuh.
+// on-disk layout documented in kernels/matmul/hqs_v4_gemv.cuh.
 #include "kernels.hpp"
 #include "platform.hpp"
 #include "hqs_v4_gemv.cuh"

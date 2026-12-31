@@ -16,7 +16,7 @@
 namespace hnf10_test {
 
 namespace detail {
-// libxxhash del sistema, la misma ABI que xxhash.h 0.8 (ver src/hnf10.cpp).
+// libxxhash del sistema, la misma ABI que xxhash.h 0.8 (ver src/hnf/hnf10.cpp).
 extern "C" {
 struct Hash128 { uint64_t low64, high64; };
 Hash128 XXH3_128bits(const void* data, size_t length);

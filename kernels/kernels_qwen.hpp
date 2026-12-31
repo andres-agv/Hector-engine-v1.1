@@ -32,7 +32,7 @@ void launch_split_query_gate(const half* doubled, half* query, half* gate,
                              int rows, int num_heads, int head_dim, cudaStream_t stream);
 void launch_sigmoid_mul(half* x, const half* gate, size_t count, cudaStream_t stream);
 
-// Qwen4 MoE (kernels/hyper_conn.cu): hyper-connections de n corrientes de D y la PLE de n-gramas.
+// Qwen4 MoE (kernels/models/hyper_conn.cu): hyper-connections de n corrientes de D y la PLE de n-gramas.
 // Norma RMS por grupos de `group` canales con un peso por canal de toda la fila (groups·group).
 void launch_hc_rmsnorm(const half* x, const half* w, half* out, size_t rows, int group, int groups, float eps,
                        cudaStream_t stream);
@@ -92,7 +92,7 @@ private:
 void launch_ple_gate(const half* kn, const half* qn, const half* v, half* out, size_t rows, int n, int D,
                      cudaStream_t stream);
 
-// QSA del Qwen4 (kernels/qsa.cu). `qk` [filas, (heads + 1) · dim]: las consultas del indexador y su
+// QSA del Qwen4 (kernels/attention/qsa.cu). `qk` [filas, (heads + 1) · dim]: las consultas del indexador y su
 // clave. qsa_index deja la consulta normalizada y rotada en q_out [filas, heads · dim] (FP32), la clave
 // de cada fila en k_raw [posición, dim] y sus posiciones en tres ejes en pos_table [posición, 3].
 // `rot` valores rotados (los de la atención del modelo); posiciones desde pos0 o *d_pos.

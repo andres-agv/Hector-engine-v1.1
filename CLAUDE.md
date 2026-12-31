@@ -20,7 +20,7 @@ Motor de inferencia local C++/CUDA para modelos HNF. Responde siempre en españo
 - Di qué has comprobado y qué no. No des por hecho que algo funciona sin ejecutarlo.
 - Ningún fichero propio de `src/`, `kernels/`, `tools/`, `tests/` o `cmake/` pasa de 700
   líneas: lo comprueba `FileSizeTest` (`cmake/check_file_sizes.cmake`; fuera
-  quedan `third_party/`, `heredado/`, `src/unicode_tables.hpp` y `src/unicode_categories.hpp`, que se generan;
+  quedan `third_party/`, `heredado/`, `src/tokenizer/unicode_tables.hpp` y `src/tokenizer/unicode_categories.hpp`, que se generan;
   la segunda con `tools/tokenizer/unicode_categories.py`).
   Cuando uno crece, se parte por responsabilidades en ese momento: los ficheros
   de miles de líneas hacían que cada optimización se enredara con todo lo demás.
@@ -81,7 +81,7 @@ ctest --test-dir build --output-on-failure -j 1
   `cmake --build` dice «no work to do». Pasó aquí; se arregló reconfigurando con
   `cmake --fresh` desde la consola de Claude (UTF-8, 65001), que es desde donde
   se compila. Para comprobarlo: `ninja -C build -t deps
-  CMakeFiles/helios-engine.dir/src/inference_session.cpp.obj` tiene que listar
+  CMakeFiles/helios-engine.dir/src/inference/inference_session.cpp.obj` tiene que listar
   cabeceras. Si sale `#deps 0`, `cmake --fresh` con las mismas opciones y
   compilar entero. `VSLANG=1033` no sirve mientras no se instale el paquete de
   idioma inglés de Visual Studio; con él el aviso sería ASCII y el problema
@@ -132,8 +132,13 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
 
 ## Estructura
 
-- `src/`, `kernels/`: el motor. `src/inference_session.*` es la ruta única de
-  generación; todo lo nuevo va sobre ella.
+- `src/`, `kernels/`: el motor, en carpetas por función desde el 2026-12-31 (qué hay en cada una, en el README).
+  `src/inference/inference_session.*` es la ruta única de generación; todo lo nuevo va sobre ella.
+  - Las cabeceras se incluyen por su nombre, sin carpeta (`#include "engine.hpp"`): no repitas un nombre en dos
+    carpetas, y si añades una, va también en `HELIOS_INCLUDE_DIRS` (`CMakeLists.txt`).
+  - Un modelo nuevo de imagen o vídeo va en su carpeta de `src/diffusion/`; uno de texto con clase propia, en la suya de
+    `src/`; sus kernels, en `kernels/models/`.
+  - Los ficheros se movieron sin cambiar de nombre: para el historial de uno, `git log --follow`.
 - `tools/helios_server.*`: servidor HTTP local y su página; sus piezas, en `tools/server/`.
   `tools/helios_runtime.cpp`: servicio NDJSON que usa Hexos; sus piezas, en `tools/runtime/`.
 - El resto de `tools/` va en subcarpetas: `hnf/` (inspección y refinado),
@@ -142,7 +147,7 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
   queda lo que sirve modelos.
 - `CMakeLists.txt` y `cmake/`: en la raíz, las versiones, las arquitecturas CUDA, las listas de fuentes del motor y
   la biblioteca. Un `.cpp` o `.cu` nuevo del motor se añade ahí. En `cmake/`: `compiler.cmake` (opciones de cada
-  compilador), `dependencies.cmake`, `helpers.cmake` (`helios_program`, `helios_test`, `helios_model_test`),
+  compilador), `dependencies.cmake`, `helpers.cmake` (`helios_program`, `helios_standalone`, `helios_test`, `helios_model_test`),
   `programs.cmake` (lo que se reparte y lo heredado), `tools.cmake`, `tests.cmake` y `tests_model.cmake`. Se incluyen con
   `include`, así que las rutas siguen siendo relativas a la raíz del repositorio.
 - `tests/`: todas las pruebas. `tests/sesiones_test.cpp` (aislamiento entre
@@ -176,7 +181,7 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
   espera, `thinking`, las marcas entre las que el modelo razona (o `null`), con las
   que el cliente separa el razonamiento de la respuesta, y `tools`, cómo llama el
   modelo a herramientas (sintaxis y marcas, o `null`), que saca `detect_tool_format`
-  (`src/tool_format.hpp`) de la plantilla y del tokenizer (2026-12-05). Lo usa `Hex-core` (`andres-agv/Hex-core`), el cliente nuevo; `hexos-core`
+  (`src/tokenizer/tool_format.hpp`) de la plantilla y del tokenizer (2026-12-05). Lo usa `Hex-core` (`andres-agv/Hex-core`), el cliente nuevo; `hexos-core`
   sigue con su fichero `.jinja` suelto.
 - **Las imágenes procesadas cuentan para el prefijo** (2026-12-04): un adjunto
   queda anotado en el seguimiento del KV como su marcador más relleno, así que
@@ -221,7 +226,7 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
   instrucciones. `Qwen4QsaTest` lo vigila con el sintético (con el código anterior, 0 de 12).
 - **Se mira la RAM antes de anclar** (2026-12-04): `Model::load` compara lo que
   va a RAM anclada con la disponible y se niega con «no hay RAM suficiente»
-  (`src/host_ram.hpp`, `HELIOS_RAM_RESERVA_MB`). Nace de dos caídas del equipo
+  (`src/core/host_ram.hpp`, `HELIOS_RAM_RESERVA_MB`). Nace de dos caídas del equipo
   Linux con el Qwen 3.6 35B forzado a 64 huecos: anclaba la copia completa de
   los expertos (~20 GB) y encima la reserva (~13,7 GB) en 30 GB.
 - **Los expertos fuera de VRAM van donde quepan** (2026-12-04, rama
@@ -292,13 +297,13 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
 - **La ventana automática mira la VRAM libre de verdad** (2026-12-09): el 9B en una 2060 SUPER
   de 8 GB (Windows) elegía 28k, llenaba la tarjeta y generaba a 35 tok/s, cuando por ancho de
   banda le tocan unos 60 (la 2080 Ti da 84). `--ctx auto` usaba `cudaMemGetInfo`, que en Windows
-  no siempre ve a los demás procesos; ahora usa `free_vram_bytes()` (`src/vram_budget.hpp`), como
+  no siempre ve a los demás procesos; ahora usa `free_vram_bytes()` (`src/core/vram_budget.hpp`), como
   FLUX y hex-image, y el registro dice «libres X de Y que ve CUDA» cuando difieren. En Linux no
   cambia nada (comprobado). Sin probar en Windows: que la causa fuera esa está por confirmar. Una
   3060 Ti (mismo ancho de banda) con el motor 2026.12.09 eligió 27.648 y fue a 60,6 tok/s, así que
   el tamaño de la ventana por sí solo no lo explica: falta mirar en la 2060 SUPER el estado de la GPU
   (P4) y si crece la memoria compartida.
-- **Un solo grupo de opciones de atención** (2026-12-30; `AttentionOptions`, `src/attention_options.hpp`): lo llevan
+- **Un solo grupo de opciones de atención** (2026-12-30; `AttentionOptions`, `src/core/attention_options.hpp`): lo llevan
   `EngineConfig::attention` y `Model::Config::attention`, con los mismos valores, todo encendido. Antes el modelo las traía
   encendidas y el motor apagadas, y lo que no pasaba por `Model::load` iba por los kernels de referencia sin querer: el
   codificador de Qwen-Image, `qwen35_refine`, los volcados y `quant_bench`. `gemma4_moe_generate` y `hnf_refine` se habían
@@ -310,7 +315,7 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
     GEMM de cuBLAS y su memoria de trabajo; Qwen-Image-2.1; y los refinadores con un modelo.
   - `RuntimeExpertosDiscoTest` pide 12 huecos, para el sintético: con el MiniCPM5 real falla al cargar. A mano, con 64, pasa.
 - **La carga, por familias** (2026-12-30; sin cambios de comportamiento): `Model::load`
-  (`src/inference_model.cpp`) es una lista de pasos y lo propio de cada modelo va en su `ModelFamily` (`src/model_family.hpp`):
+  (`src/inference/inference_model.cpp`) es una lista de pasos y lo propio de cada modelo va en su `ModelFamily` (`src/inference/model_family.hpp`):
   plan de memoria, qué se monta tras los pesos, visión, tamaño del estado y qué `SessionState` usa. Gemma 4 y los demás del
   GraphBuilder, en `inference_model_graph.cpp`; Inkling 2, en `inference_model_inkling2.cpp`; los pasos comunes, en
   `inference_model_memory.cpp` (RAM y ventana) e `inference_model_info.cpp` (muestreo y lo que se anuncia). Un modelo nuevo
@@ -325,7 +330,7 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
     2026-12-14 (`2c6fa93`) no llegaba al plan. Está en `kPlanTanda` (`inference_model_graph.cpp`). Hoy lo tapa la reserva de
     1.400 MiB: con el E4B y la ventana fija, lo que se gasta pasa del plan en 878 MiB con texto (8k y 32k, medido) y unos
     1.140 con foto (estimado). Con una `HELIOS_VRAM_RESERVA_MB` menor sí puede faltar sitio.
-- **Ventana automática de 40k en los que no caben enteros** (2026-12-28, en la release 2026.12.29; `src/auto_window.hpp`): los
+- **Ventana automática de 40k en los que no caben enteros** (2026-12-28, en la release 2026.12.29; `src/inference/auto_window.hpp`): los
   repartidos y los que van con caché de expertos se quedaban en 8.192, y en Hex una tarea con herramientas los llenaba. Ahora
   buscan 40.960; bajan hasta 32.768 si por la ventana se pierde más de un cuarto de los huecos que habría con 8.192, y de ahí
     solo si se pierde más de la mitad (menos de 30k se llena con una búsqueda en la web); suben hasta 65.536
@@ -360,9 +365,9 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
   ni en Linux.
 - **Expertos en la CPU** (2026-12-17, en pruebas, apagado): con `HELIOS_EXPERTOS_CPU=auto`, si la
   regla de `host_ram.hpp` lo ve bien (o con `1`, siempre que se pueda), en decode los expertos que no están en VRAM los calcula la CPU
-  leyéndolos del fichero mapeado, a la vez que la tarjeta hace los suyos. `kernels/moe_host.cu`
-  parte la capa tras el router, `src/moe_cpu.cpp` es el producto AVX2 (hq44 y hq52; nvfp4 y mxfp8 en
-  `moe_cpu_fp4.cpp`; se mira la CPU al ejecutar), `src/cpu_pool.cpp` los hilos y `src/expert_cache_cpu.cpp` la política: un fallo no
+  leyéndolos del fichero mapeado, a la vez que la tarjeta hace los suyos. `kernels/moe/moe_host.cu`
+  parte la capa tras el router, `src/experts/moe_cpu.cpp` es el producto AVX2 (hq44 y hq52; nvfp4 y mxfp8 en
+  `moe_cpu_fp4.cpp`; se mira la CPU al ejecutar), `src/core/cpu_pool.cpp` los hilos y `src/experts/expert_cache_cpu.cpp` la política: un fallo no
   sube nada, y tras cada token suben los pocos que se usan bastante más que el menos usado de su
   capa (cuenta con olvido; `HELIOS_EXPERTOS_CPU_SUBIDAS`, 16 como mucho por token).
   `HELIOS_EXPERTOS_CPU_HILOS` cambia los hilos (uno por núcleo rápido, hasta 8). En la 5070 Laptop,
@@ -375,7 +380,7 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
   temperatura 0 el texto puede variar entre repeticiones. `MoeCpuTest` lo compara con la GPU.
   Falta: medir la calidad contra la referencia, la 2080 Ti, contexto largo, los modos completa y
   reserva, y hq31 (MiniCPM5 hq31e).
-  **`auto` mira además si compensa** (2026-12-20; `src/expert_cpu_rule.*`):
+  **`auto` mira además si compensa** (2026-12-20; `src/experts/expert_cpu_rule.*`):
   - al cargar mide el enlace (una copia de 64 MiB a la tarjeta) y la CPU (24 expertos hq44 con sus hilos), y
     estima los megas de expertos por token que faltan en VRAM según cuántos caben. Usa la CPU solo si
     calcularlos sale un 15 % más barato que subirlos; el registro dice las cifras y la decisión. `1` la sigue
@@ -391,7 +396,7 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
     el portátil, la 2080 Ti, Linux ni con expertos NVFP4 (la CPU se mide siempre en hq44). Con la CPU el
     prompt corto tarda el doble (1,0 frente a 0,55 s en el Gemma) y el primer turno lee del disco.
 - **Perfil de expertos y precarga** (2026-12-18, en `main` desde el 2026-12-19;
-  `src/expert_cache_profile.cpp`):
+  `src/experts/expert_cache_profile.cpp`):
   - Perfil: `HELIOS_PERFIL_EXPERTOS_GUARDAR=<fichero>` cuenta en decode los usos de cada experto y los
     guarda al cerrar; `HELIOS_PERFIL_EXPERTOS=<fichero>` llena la VRAM al cargar con los más usados de
     cada capa (sin perfil, eran los primeros) y siembra la cuenta de la CPU.
@@ -409,7 +414,7 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
   completa e intercambio antes de calcular (`fetch_reserve`, `fetch_complete`):
   - el experto que sale baja a la reserva por un stream propio y se queda legible en su hueco hasta que acaba
     (`settle_downs`); cada capa deja dos huecos libres en vez de uno. `HELIOS_RESERVA_BAJADA=0` vuelve a lo de antes;
-  - la subida va por otro stream y la capa de expertos se hace en dos pasadas (`kernels/moe_split.cu`): primero los
+  - la subida va por otro stream y la capa de expertos se hace en dos pasadas (`kernels/moe/moe_split.cu`): primero los
     puestos que ya estaban en VRAM y, tras esperar en la GPU al evento de la subida (`MoeFetchResult`), los demás.
     La suma ponderada va en el orden original de los puestos: el resultado es el mismo bit a bit.
     `HELIOS_RESERVA_SOLAPE=0` lo apaga;
@@ -426,9 +431,9 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
   defecto**; `HELIOS_PREFILL_CPU=1` lo enciende):
   - en un prompt corto casi todos los expertos de cada capa salen elegidos y la GPU leía los que no están en VRAM
     por PCIe dentro del GEMV: ~0,6 de los ~1,1 s que tardaba un mensaje de 40 tokens con el Qwen4 en la 2080 Ti;
-  - ahora `run_moe_experts_reference` deja esos expertos a la CPU (`kernels/moe_prefill_host.*`), lanza los demás en la
+  - ahora `run_moe_experts_reference` deja esos expertos a la CPU (`kernels/moe/moe_prefill_host.*`), lanza los demás en la
     GPU sin esperar y al final suma lo de la CPU. La CPU lee cada experto una vez para todos sus tokens
-    (`moe_cpu::run_batch`, `src/moe_cpu_batch.cpp`; dónde está cada experto lo sabe `src/expert_cache_prefill.cpp`);
+    (`moe_cpu::run_batch`, `src/experts/moe_cpu_batch.cpp`; dónde está cada experto lo sabe `src/experts/expert_cache_prefill.cpp`);
   - el formato va por capa: el Gemma 26B «d52» mezcla `down` en HQ52 y en HQ44, y tomar el de la primera capa para todas
     daba NaN y lecturas fuera de sitio. Si el tamaño de los expertos no cuadra con su formato, se para con un error;
   - medido en la 2080 Ti (8 preguntas, 38-52 tokens): Qwen4 35B de 1,10 a 0,61 s; Gemma 26B de 0,42 a 0,27 s en
@@ -447,7 +452,7 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
   - con el Qwen4 35B en la 4070 Ti (Windows, 89 de 256 huecos) el prefill tenía la tarjeta a 50 W de 285: en cada
     tanda `run_moe_experts_reference` leía desde el kernel los expertos que no están en VRAM, y un kernel que lee RAM
     anclada cruza el PCIe a unos 4 GB/s (0,50 ms por experto de 1,9 MB en el decode con `HELIOS_RESERVA_DIRECTA=1`);
-  - ahora suben con `cudaMemcpyAsync` por otro stream a un búfer de 16 sitios (`kernels/moe_prefill_stage.*`, unos
+  - ahora suben con `cudaMemcpyAsync` por otro stream a un búfer de 16 sitios (`kernels/moe/moe_prefill_stage.*`, unos
     30 MiB) mientras la tarjeta calcula los anteriores; cada sitio se reutiliza cuando su ocupante ha acabado (dos
     eventos por sitio). Si el búfer no cabe, se lee de la RAM como antes;
   - la caché lo registra por capa solo si la copia de RAM es memoria anclada: reserva, anillo del mapeo o copia
@@ -483,7 +488,7 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
 - **Qwen4 MoE, en curso** (empezado el 2026-12-05). El plan va en cinco pasos:
   sintético, conversión del grande con la tabla mapeada, plantilla contra
   `encoding_qwen4.py`, QSA y banco contra el 3.6. Hecho el primero:
-  - lo propio del modelo está en `src/graph_qwen4.cpp` y `kernels/hyper_conn.cu`;
+  - lo propio del modelo está en `src/graph/graph_qwen4.cpp` y `kernels/models/hyper_conn.cu`;
     el estado de la PLE va en `LinearState`;
   - el conversor es `../Hector-convert-v10` (andres-agv, historial nuevo desde el
     2026-12-05; el viejo `helios_convert_v10` de andresgv-beep ya no se trabaja);
@@ -540,15 +545,15 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
   - visión, repartido en las dos: lee bien una pizarra con tres productos y sus precios.
   Decode perfilado (nsys, las dos GPUs, unos 12 ms por token): el enrutador softmax lo hacía un solo hilo
   (25,8 µs por capa, 1 ms por token) y la suma del experto compartido leía de uno en uno (8,9 µs por
-  capa). Ahora un warp por token (`launch_moe_route_softmax`, `kernels/moe_route.cu`, hasta 256 expertos)
-  y vectorizada (`kernels/moe_shared.cu`): de 81 a 90 tok/s en las dos GPUs; el Qwen 3.6 35B en la 4070 Ti
+  capa). Ahora un warp por token (`launch_moe_route_softmax`, `kernels/moe/moe_route.cu`, hasta 256 expertos)
+  y vectorizada (`kernels/moe/moe_shared.cu`): de 81 a 90 tok/s en las dos GPUs; el Qwen 3.6 35B en la 4070 Ti
   sola, de 71-80 a 75-85. Comunes al Gemma 26B (enrutador). Pruebas en `Gemma4MoeTest`. Lo que queda: los
   81 mezcladores de las hyper-connections (~2,7 ms por token) leen 650 MB de pesos FP16 por token
   (`down` y `up` de 256×8192); cuBLAS ya va al 67-72 %, así que lo grande sería guardarlos en HQ8 (pide
   reconvertir). La tabla de n-gramas cuesta ~0,55 ms por token, igual leyéndola la GPU o la CPU.
   **GEMV FP16 propio (2026-12-14)**: en la 2080 Ti sola cuBLAS hacía los mezcladores a 100-170 GB/s
   (`down` 40,8 µs con 64 bloques de 32 hilos, `up` 25,2, `inject` ~5): 6,5 ms de ~28 por token.
-  `launch_matmul_fp16` va ahora, con hasta 4 filas, por `kernels/gemv_fp16.cu`: cargas de `half2`,
+  `launch_matmul_fp16` va ahora, con hasta 4 filas, por `kernels/matmul/gemv_fp16.cu`: cargas de `half2`,
   y las filas largas partidas en trozos de K cuyo último bloque suma los parciales en orden (determinista;
   contadores en memoria `__device__` que vuelven a cero, así que vale en CUDA Graph). 4 ms por token;
   decode del Qwen4 de 32,5 a 35,5 tok/s alternando con `HELIOS_GEMV_FP16_CUBLAS=1`, misma fidelidad
@@ -561,9 +566,9 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
   mezclador); fusionarlas es trabajo de velocidad pendiente, no de corrección.
   **QSA hecho (2026-12-13)**: el indexador de cada capa de atención (`attn.indexer.*`, ya en el HNF
   publicado) puntúa los grupos de 4 tokens y cada consulta mira los 512 mejores más su grupo sin
-  completar, como `Qwen4MoeTextQSAIndexer`. `kernels/qsa.cu` (ops `qsa_index`, `qsa_compress`,
+  completar, como `Qwen4MoeTextQSAIndexer`. `kernels/attention/qsa.cu` (ops `qsa_index`, `qsa_compress`,
   `qsa_select`: puntuar con un warp por grupo y elegir el umbral por radix sobre los bits), el estado
-  por sesión en `src/qsa_state.hpp` (clave de cada token y de cada grupo, posiciones en tres ejes,
+  por sesión en `src/inference/qsa_state.hpp` (clave de cada token y de cada grupo, posiciones en tres ejes,
   máscara y lista; va por posición, así que rebobinar es mover la posición). El prefill por GEMM lee la
   máscara y el flash decode la lista de elegidos (con QSA el decode va siempre por flash y el prefill
   siempre por GEMM).
@@ -628,7 +633,7 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
   actualiza desde GitHub) y después los modelos convertidos con los nombres nuevos.
 - **`hq31_g16`** (2026-12-08, para el DiT de Qwen-Image-2512): el HQ31 con grupos de 16,
   120 B por 256 pesos (3,75 bits). Misma fórmula y mismos códigos de 3 bits; la cabecera
-  baja a 24 B (16 escalas y 16 mínimos de 4 bits). `kernels/matmul_hq31.cu` es una plantilla
+  baja a 24 B (16 escalas y 16 mínimos de 4 bits). `kernels/matmul/matmul_hq31.cu` es una plantilla
   por tamaño de grupo para los dos: GEMV por debajo de 9 filas y, desde ahí, descuantizar a
   FP16 + cuBLAS (el HQ31 de grupos de 8 también lo gana). `test_hq31_g16` los compara con un
   decodificador en CPU escrito desde la descripción del formato.
@@ -636,7 +641,7 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
   fin. HNF del conversor (`hnf10 convert --lora ... --pasos 8`, su docs/HNFV10.md §22): LoRA
   fusionada, modulación en tablas por paso y bloques en `hq31_g16`. Su DiT no cabe en FP16: el
   residuo llega a 1e9 y q, k, v, o, `mlp_up` y `mlp_down` salen de la GEMM en FP32; v y la capa
-  oculta de la MLP vuelven a FP16 bajadas con una potencia de 2 (`kernels/dit_f32.cu`). Sin la
+  oculta de la MLP vuelven a FP16 bajadas con una potencia de 2 (`kernels/models/dit_f32.cu`). Sin la
   escala de la MLP, la indicación larga del retrato salía en negro (paso 6, bloque 33, corriente de
   texto). `QImage2512PipelineTest` (`HELIOS_TEST_QIMAGE2512_HNF`) lo vigila. Referencia:
   `tools/qimage/qimage2512_ref.py`, volcados en `~/Documentos/ref_qimage2512/` del equipo Linux;
@@ -644,7 +649,7 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
   en HQ8 se aparta un 0,45 % en el primer paso; con `hq31_g16`, un 9-22 % (cuantización), y a ojo
   las imágenes salen bien. A 1024² en la 4070 Ti, 9,1 s el DiT. Sin probar en 8 GB ni en Windows.
 - **Tres niveles: VRAM, RAM y disco** (2026-12-22, en `main`;
-  `src/expert_cache_disk.*`, `src/direct_file.*`): si la reserva no cabe en la RAM, el modo `disco` la usa entera como
+  `src/experts/expert_cache_disk.*`, `src/io/direct_file.*`): si la reserva no cabe en la RAM, el modo `disco` la usa entera como
   segunda caché y deja el resto en el fichero.
   - Es la reserva con menos sitios que expertos: el intercambio con la VRAM sigue siendo `fetch_reserve`, y
     `fetch_disk` trae antes los que faltan. Sale el que lleva más tiempo sin usarse de todas las capas con expertos de
@@ -673,12 +678,12 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
     prompt (2,8 en vez de 2,5 s).
   - **En Windows, nada mapeado ni abierto con caché sobre el HNF** (2026-12-22, medido en la RTX 5070 Laptop con un
     programa aparte): si lo hay, la lectura directa se queda en ~1 GB/s; sin eso, 4,3-4,5. Por eso allí, en este modo, la tabla de
-    n-gramas se lee fila a fila con lectura directa y una caché propia (`src/file_rows.*`; `HELIOS_PLE_TABLA=directa|mapeada`
+    n-gramas se lee fila a fila con lectura directa y una caché propia (`src/io/file_rows.*`; `HELIOS_PLE_TABLA=directa|mapeada`
     lo fuerzan), y el cargador suelta el fichero (`HnfLoader::release_file`; `load_block` lo reabre mientras lee). La prueba
     mira en `/proc` que no quede otra cosa abierta. La precarga va por tandas de ocho expertos en trozos de 1 MiB y los hilos
     que leen no se atan a un núcleo. En Linux la tabla sigue mapeada: la directa va menos de un 1 % peor (4070 Ti con 6 GiB, 55,3
     frente a 55,8 tok/s); la prueba la fuerza. La precarga pasa de 1,4 a 1,9 GB/s.
-  - **En Windows los pesos se cargan sin la caché del sistema** (`src/bulk_reader.*`, 2026-12-25; `HELIOS_CARGA_DIRECTA=0` lo apaga):
+  - **En Windows los pesos se cargan sin la caché del sistema** (`src/io/bulk_reader.*`, 2026-12-25; `HELIOS_CARGA_DIRECTA=0` lo apaga):
     ocho trozos de 1 MiB a la vez, para todos los modelos y para los expertos que lee `ExpertCache`. Con caché el SSD daba 1 GB/s y a
     veces 0,1; sin ella, hasta 6. `load_block` suelta el fichero en todos los modos y lo abre directo solo mientras lee. Si el disco
     no lo admite, o una lectura falla, sigue la de siempre. En Linux no cambia nada. Carga en la RTX 5070 Laptop, antes y después, con
@@ -709,21 +714,21 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
   Hecho: referencia (`tools/flux2/flux2_ref.py`, diffusers main en `~/.local/share/hector-ref`,
   con `--imagen` para editar a partir de fotos) y conversión (`src/flux2.rs` del conversor,
   componentes 5 difusión y 6 autoencoder, §18 de `docs/HNFV10.md`). En el motor, el codificador
-  de texto (`src/flux2_text_encoder.*`, bloques `BLOCK_DIFFUSION` y `BLOCK_AUTOENCODER` en el
+  de texto (`src/diffusion/flux2/flux2_text_encoder.*`, bloques `BLOCK_DIFFUSION` y `BLOCK_AUTOENCODER` en el
   cargador): los rellenos solo ven el prompt real (`KVCacheParams::key_limit`,
   `launch_attention_prefill_limited_fp16`). `flux2_dump <hnf> <volcado de la referencia>` lo
   compara: 0,1-0,2 % en los reales y 0,2-0,95 % en el relleno; los rellenos son tan sensibles que
   transformers en fp16/bf16 se aparta un 10-34 % de su fp32, así que no es un fallo. El DiT
-  (`src/flux2_dit.*`, `kernels/flux2.cu`, prueba `Flux2KernelsTest`): `flux2_dump <hnf> <ref> dit`
+  (`src/diffusion/flux2/flux2_dit.*`, `kernels/models/flux2.cu`, prueba `Flux2KernelsTest`): `flux2_dump <hnf> <ref> dit`
   da 0,04-0,17 % por bloque y ~0,5 % en los latentes finales a 512². La atención es la flash de
   HD128 con un modo sin máscara (bloque bidireccional que cubre toda la secuencia), que también
   corre en Turing: allí el mma m16n8k16 se hace con dos m16n8k8 (`device_has_mma_turing`); el DiT
-  la pide con `flash` en el comando aunque el motor tenga `attention.flash_prefill` apagado. VAE (`src/flux2_vae.*`, `kernels/flux2_vae.cu`): activaciones FP32 en un arena (cada
+  la pide con `flash` en el comando aunque el motor tenga `attention.flash_prefill` apagado. VAE (`src/diffusion/flux2/flux2_vae.*`, `kernels/models/flux2_vae.cu`): activaciones FP32 en un arena (cada
   salida al extremo contrario de su entrada; una pasada en seco calcula el pico), GroupNorm dentro
   del im2col como afín por canal, columna FP16 con los pesos FP16 del HNF en las convoluciones con
   norma y TF32 en las demás, y el atajo 1×1 que reduce canales escrito encima de su entrada. Pico a
   1024²: 1,5 GB (antes 3 GB más 200 MB de copias FP32 de los pesos). 88 dB con la referencia (con
-  SGEMM FP32 daba 116). `src/flux2_pipeline.*` lo junta y `flux2_generate` genera de principio a
+  SGEMM FP32 daba 116). `src/diffusion/flux2/flux2_pipeline.*` lo junta y `flux2_generate` genera de principio a
   fin (ids del tokenizer iguales a los de diffusers). Con HQ8 (7,6 GB, `--escalones todo=hq8`),
   a partir de la segunda imagen y sin recargar nada: 1024² en 2,6 s en la 4070 Ti (pasos del DiT
   0,52 s, VAE 0,45 s) y 3,9 s en la 2080 Ti; 512² en ~1 s. Si no cabe, el pipeline suelta primero
@@ -750,7 +755,7 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
   `cudaMemGetInfo` (y el presupuesto de DXGI) solo ven el proceso propio, así que con 2,5-3 GB
   ocupados por otro programa el pipeline creía tener 7 GB, dejaba el codificador y el DiT juntos y
   WDDM ponía lo que no cabía en la RAM del sistema sin dar error: 150-280 s por imagen en vez de 10.
-  Ahora la VRAM libre sale de `free_vram_bytes()` (`src/vram_budget.hpp`, común a FLUX y
+  Ahora la VRAM libre sale de `free_vram_bytes()` (`src/core/vram_budget.hpp`, común a FLUX y
   hex-image): lo menor entre lo que dice CUDA y «memoria dedicada de DXGI menos el uso de toda la
   tarjeta» (contador «GPU Adapter Memory»). Restar a CUDA solo lo de los demás no vale: CUDA unas
   veces sí ve a los demás procesos (un motor con los pesos fijos) y otras no (el lastre de prueba),
@@ -764,7 +769,7 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
   **hex-image en 8 GB**: el codificador (4,7 GB al trabajar) va entero solo si cabe junto al DiT, y
   el DiT (4,3 GB) solo si cabe junto al VAE (3,1 GB a 1024²); si no, sus capas o bloques se cargan
   en RAM anclada (`HnfLoader::set_host_ram_filter`) y
-  `HostWeightStreamer` (`src/host_weight_streamer.hpp`) los sube a dos ranuras de VRAM, la
+  `HostWeightStreamer` (`src/hnf/host_weight_streamer.hpp`) los sube a dos ranuras de VRAM, la
   siguiente mientras la tarjeta calcula la actual. La copia por paso (~0,2 s en el PCIe del
   portátil) queda escondida tras el cálculo (1,2 s), así que es más rápido que turnarlas y
   recargarlas del disco: 1024² en 11 s por imagen tras la primera (antes 19), y con 3 GB ocupados
@@ -779,7 +784,7 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
   `HELIOS_QIMAGE_ENCODER_RAM=1` fuerzan el modo por fases para probarlo con la tarjeta libre, y
   `HELIOS_QIMAGE_VAE_TILE=N` los trozos del VAE (N latentes de 16 px).
   Petición `image` en `helios_runtime` hecha (2026-12-06, la instancia de Windows). PNG comprimido
-  con un deflate propio (`src/png_write.cpp`, sin zlib): un 1024² fotográfico ocupa 1,4 MB (antes
+  con un deflate propio (`src/diffusion/png_write.cpp`, sin zlib): un 1024² fotográfico ocupa 1,4 MB (antes
   3,1), a un 2-5 % de zlib nivel 6; `PngWriteTest` lo lee con stb_image. Checkpoint en `~/Documentos/modelos/FLUX.2-klein-4B`; plan en
   `informes/PLAN_FLUX2_KLEIN_2026-12-06.md` (no se publica).
 - **Qwen-Image-2.1-Turbo como «hex-image», en curso** (empezado el 2026-12-06). El modelo más capaz
@@ -797,10 +802,10 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
       deepstack, el DiT y el VAE;
     - las plantillas del prompt van en crudo en propiedades.
   - **Motor:**
-    - codificador: `src/qimage21_text_encoder.*`;
-    - DiT: `src/qimage21_dit.*`;
-    - VAE: `src/qimage21_vae.*`;
-    - pipeline: `src/qimage21_pipeline.*`;
+    - codificador: `src/diffusion/qimage/qimage21_text_encoder.*`;
+    - DiT: `src/diffusion/qimage/qimage21_dit.*`;
+    - VAE: `src/diffusion/qimage/qimage21_vae.*`;
+    - pipeline: `src/diffusion/qimage/qimage21_pipeline.*`;
     - herramientas: `qimage21_generate` y `qimage21_dump` (modos texto/dit/vae).
   - **Medido a 512² contra la referencia, en HQ8:**
     - ids iguales;
@@ -887,7 +892,7 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
     `transformer_2/PENDIENTE` espera antes de leer el segundo DiT, para convertir con poco disco. §27 de `docs/HNFV10.md`.
   - HNF en `~/Documentos/modelos/hnf/wan2.2-i2v-a14b-4steps.v10.hnf` del equipo Linux (27,3 GB, receta del T2V, importancia medida con cuatro
     fotos en `~/Documentos/ref_wan22_i2v/importancia`). Publicado el 2026-12-26 en `hex-community/wan2.2-i2v-a14b` (SHA-256 `9068ad55…`). Del checkpoint quedan las LoRA y `REVISION`.
-  - Motor: `src/wan22_photo.*`, `src/wan22_vae_encode.cpp`, op `wan_put_columns`; `--foto` en `wan22_generate`; en `helios_runtime`,
+  - Motor: `src/diffusion/wan22/wan22_photo.*`, `src/diffusion/wan22/wan22_vae_encode.cpp`, op `wan_put_columns`; `--foto` en `wan22_generate`; en `helios_runtime`,
     `attachment_ids` con una foto y `photo_required` en `ready`.
   - Contra diffusers (`wan22_ref.py --foto`, por partes con `--etapa high|low`; volcados en `~/Documentos/ref_wan22_i2v/ref_*`): codificador
     del VAE 0,03-0,05 %; DiT en FP16 0,07-0,08 % en los dos primeros bloques; con el HNF, velocidad forzada 3,3/1,5/2,0/1,7 % (ruinas, pequeño),
@@ -924,7 +929,7 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
   - El DiT en HQ44 se aparta de la trayectoria de la referencia: los latentes finales no sirven de listón;
     sí la velocidad con la entrada forzada (`WAN_FORZAR=1`) y mirar los cuadros. «Drone shot» mete un
     dron en el plano también en diffusers: es del modelo.
-  - El H.264 es NVENC cargado al vuelo del driver (`src/video_h264.*`): sin ffmpeg ni dependencias nuevas.
+  - El H.264 es NVENC cargado al vuelo del driver (`src/diffusion/video_h264.*`): sin ffmpeg ni dependencias nuevas.
   - Los 4,1 GB libres se midieron con todo el DiT en HQ44: con esta receta los dos bloques en VRAM ocupan unos 300 MB más.
   - **Atención con las sumas en FP16** (2026-12-25, `launch_attention_cross_flash_fp16(..., fp16_sums)`, solo la
     pide Wan; `HELIOS_WAN_ATENCION_FP32=1` vuelve a FP32): las puntuaciones y P·V se acumulan en FP16 dentro de cada bloque de 64
@@ -934,7 +939,7 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
     la 2080 Ti; los pasos a 480p, de 84 a 69 s. La velocidad forzada da el mismo error que en FP32 en las cinco
     referencias, y el PSNR también. La unidad tensorial va al 63 %: queda margen, pero pide rediseñar el kernel.
     Al tocarlo: que el compilador no fusione las multiplicaciones del softmax (`__fmul_rn`), o cambian los bits.
-  - **LoRA al generar** (2026-12-25, `src/wan22_lora.*`): los factores van en FP16 en RAM anclada con el prefijo de su bloque, así
+  - **LoRA al generar** (2026-12-25, `src/diffusion/wan22/wan22_lora.*`): los factores van en FP16 en RAM anclada con el prefijo de su bloque, así
     que los sube `HostWeightStreamer`; la op `wan_lora` suma `factor · up·(down·x)` tras cada matriz. Se niega entera si trae algo que
     no se sabe aplicar (imagen a vídeo, `diff`, tablas de tiempo). Se cuentan en la RAM y en la VRAM antes de empezar y se quedan
     cargadas mientras se pidan las mismas; cambiar la fuerza no las relee. Comprobado con
@@ -962,8 +967,8 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
   `Nuevo vol/Inkling-2-Mini` (nombres originales `model.llm.*`; expertos en NVFP4 y MXFP8). Los modelos
   tienen que funcionar en todas las series RTX, así que los expertos se descuantizan y van a HQ44 (el
   NVFP4 nativo solo lo calcula Blackwell).
-  - Conversor: `src/inkling2.rs`. Motor: clase propia `Inkling2Model` (`src/inkling2_model.*`,
-    `kernels/inkling2.cu`, ops `ink_*`), con el residuo en FP32; el MoE usa los kernels de siempre con
+  - Conversor: `src/inkling2.rs`. Motor: clase propia `Inkling2Model` (`src/inkling2/inkling2_model.*`,
+    `kernels/models/inkling2.cu`, ops `ink_*`), con el residuo en FP32; el MoE usa los kernels de siempre con
     `MoeActivation::inkling` (SwiGLU con softcaps).
   - Sintético (`tools/inkling2/`, `inkling2_dump`): la primera pasada del bucle va al 0,1-0,7 % por capa y
     el resto crece como la propia referencia con un 0,1 % de ruido (el sintético es caótico). Con top-4
@@ -994,7 +999,7 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
     y motores no van en los repositorios públicos: están en `informes/COMPARATIVAS_INKLING2_2026-12-09.md`.
   - **El HNF de verdad** (2026-12-09, `Nuevo vol/hnf/inkling-2-mini-q8-nvfp4-vision.v10.hnf`, 17,2 GB; conversor
     `--escalones todo=hq8,experts=original,mxfp8_gate_up=hq52`), convertido entero de una vez:
-    - **Expertos tal cual** (`kernels/moe_fp4.cu`, dtypes `nvfp4` y `mxfp8`): cada fila, sus códigos y
+    - **Expertos tal cual** (`kernels/moe/moe_fp4.cu`, dtypes `nvfp4` y `mxfp8`): cada fila, sus códigos y
       detrás sus escalas, sin relleno (18 y 33 B por 32 pesos); el factor FP32 de cada experto NVFP4 va en
       `layerN.moe.expert_factors.{gate_up,down}` (fuera de `.moe.experts.` para que la caché no lo tome por
       un experto) y se aplica en FP32: en el GEMV, al final; en el prefill, como alpha de cuBLAS (sin él,
@@ -1004,7 +1009,7 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
     - Las capas 20-23 vienen en MXFP8 (8,25 bits): su `down` va tal cual y su `gate_up` en HQ52 (5,75 bits),
       0,8 GB menos. Con el `gate_up` en MXFP8 la KL era 0,0048 frente a 0,0051: la diferencia no es medible
       (McNemar p = 0,37).
-    - **Visión** (`src/inkling2_vision.hpp`, `kernels/inkling2_vision.cu`; estudio en
+    - **Visión** (`src/inkling2/inkling2_vision.hpp`, `kernels/models/inkling2_vision.cu`; estudio en
       `informes/INKLING2_VISION_2026-12-09.md`): sin redimensionar (relleno a múltiplos de 40 con -1), CLS,
       posición 32×32 interpolada, RoPE por pares (ancho primero), layer scale, GELU exacta y proyector sin
       sesgos; los pesos se leen del fichero capa a capa, como la de Qwen3.5. Tope de 2.304 parches
@@ -1023,14 +1028,14 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
       no cabe en el esquema ChatML de `chat_*`; la plantilla va entera y el lado Jinja lo lleva otra
       instancia. El MTP tampoco va: el motor no lo usa.
   - **En `helios_runtime`** (2026-12-09; el texto lo integró otra instancia en `2d9d4cd`, release
-    2026.12.09.1): plan, formato y sesiones en `src/inference_model_inkling2.cpp` y
-    `src/session_state_inkling2.cpp`.
+    2026.12.09.1): plan, formato y sesiones en `src/inference/inference_model_inkling2.cpp` y
+    `src/inference/session_state_inkling2.cpp`.
     - Prefill: los expertos con hasta 16 tokens se multiplican sobre los códigos
       (`launch_matmul_fp4_few`), sin descomprimirlos a FP16; con más, la descompresión va un hilo por byte.
       Antes se llevaba el 85 % del tiempo. Los trozos son de 1024 filas, que leen menos expertos de la RAM.
       En la 4070 Ti con 63 huecos: 28 tokens de 1,85 a 0,71 s y 1046 de 11,4 a 3,2 s. La fidelidad no
       cambia: KL 0,0059 y 96,4 % en el texto técnico, igual que antes (McNemar p = 1).
-    - Visión: `Inkling2VisionAdapter` (`src/inkling2_vision_adapter.*`). Cada imagen va en su mensaje
+    - Visión: `Inkling2VisionAdapter` (`src/inkling2/inkling2_vision_adapter.*`). Cada imagen va en su mensaje
       (`<|message_user|><|content_image|><|unused_200054|><|end_message|>`) delante del último de la
       persona; `ready.chat.image` es el marcador. Con el prompt de `inkling2_vision_ref.py` el prefill son
       los mismos 62 tokens que la referencia. `RuntimeInkling2Test` (sintético) compara el formato del
@@ -1092,7 +1097,7 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
     la op `head_lora` tras la matmul. `HELIOS_LORA=no` la apaga, con los mismos logits bit a bit que sin ella. Gemma e
     Inkling 2 no la aplican y lo avisan. Con el sintético, igual que fundida en los pesos: 0,04 % en los logits y el mismo
     token en 300 de 300 puestos. `HeadLoraTest` compara el kernel con la CPU, sin modelo.
-  - LoRA fuera del HNF: `--lora <carpeta PEFT>` en `helios_runtime` y `helios_server` (`src/peft_lora.cpp`), que se puede repetir.
+  - LoRA fuera del HNF: `--lora <carpeta PEFT>` en `helios_runtime` y `helios_server` (`src/inference/peft_lora.cpp`), que se puede repetir.
     La del HNF va siempre y las sueltas se suman: los rangos van seguidos en los mismos dos tensores. `ready.loras` dice cuáles
     hay. Se niega antes de cargar los pesos si no es de ese modelo o toca algo más que la cabeza. `RuntimeLoraTest` lo prueba con
     el Qwen4 sintético: una LoRA y su contraria dejan el texto de siempre. A mano, dentro del HNF y suelta dan el mismo texto, y
@@ -1114,7 +1119,7 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
   Va por el camino general (GraphBuilder): todas las capas de atención con puerta (la de Qwen3.5, sin
   normas de q y k), la capa 0 densa (8192) y las demás MoE de 160 expertos, 16 activos, con un compartido
   sin puerta y más estrecho (512, búferes `sh_*`); el enrutador es el de Inkling 2, ahora común
-  (`kernels/moe_route.cu`, op `moe_route_sigmoid`). El formato propio escribe `<s>` al empezar
+  (`kernels/moe/moe_route.cu`, op `moe_route_sigmoid`). El formato propio escribe `<s>` al empezar
   (`chat_begin`). Conversor: `src/minicpm5.rs` (§24 de su `docs/HNFV10.md`), junta los expertos sueltos.
   Herramientas en `tools/minicpm5/`: sintético, referencia capa a capa con las clases de transformers (el
   modelo en BF16 no cabe en 30 GB de RAM; comprobada contra el modelo entero en el sintético, 3e-7) e
@@ -1135,7 +1140,7 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
     huecos) 133-146 tok/s; 6 GB (79 huecos) 70-73. Mismo texto. Sin probar en Windows.
   - Decode afinado (2026-12-10, perfil con nsys y ncu): 208 tok/s en la 4070 Ti y 192 en la 2080 Ti, misma
     fidelidad (McNemar p = 1 y 0,65). El `down` de los expertos (filas de 512, dos superbloques) iba al 47 %
-    del ancho de banda: ahora un GEMV de filas cortas (`kernels/hqs_v4_short.cuh`, cada warp dos filas con
+    del ancho de banda: ahora un GEMV de filas cortas (`kernels/matmul/hqs_v4_short.cuh`, cada warp dos filas con
     sus cuatro superbloques en vuelo) va al 83 %; sirve también al Qwen 3.6. Además `argmax` (1024 hilos
     con float4: de 111 µs a unos pocos), `moe_logits` (un warp por experto) y `fused_add_rmsnorm`
     (vectorizado), comunes a todos los modelos. Pruebas en `KernelTest` y `Gemma4MoeTest`.
@@ -1190,12 +1195,12 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
   - **Tokenizer arreglado** (2026-12-10): su pretokenizador aparta los números en grupos de hasta tres cifras
     antes de la regex de tipo GPT; el conversor lo tomaba por el de Qwen y el motor los partía cifra a cifra.
     El texto decodificado salía igual, pero el modelo leía mal los números (en HumanEval, «fib(8) → 2» donde
-    ponía 21). Ahora `pre_tokenizer_type` 3 (`pretokenize_digits3` en `src/htf_pretokenizer.cpp`, sin NFC):
+    ponía 21). Ahora `pre_tokenizer_type` 3 (`pretokenize_digits3` en `src/tokenizer/htf_pretokenizer.cpp`, sin NFC):
     mismos ids que transformers en 170 textos (los dos corpus, los enunciados de HumanEval y números raros).
     `MiniCPM5TokenizerTest` lo vigila. Los dos HNF publicados se reconvirtieron y se volvieron a subir.
     Las medidas de fidelidad no cambian (sus ids salían del tokenizer de transformers).
   - **Expertos en 3 bits** (2026-12-12, para que quepa entero en 8 GB): el MoE lee `hq31_g16`
-    (`launch_gemv_hq31_g16_indexed` en `kernels/matmul_hq31.cu`; en el prefill, el GEMV de siempre o
+    (`launch_gemv_hq31_g16_indexed` en `kernels/matmul/matmul_hq31.cu`; en el prefill, el GEMV de siempre o
     descomprimir + cuBLAS; caso nuevo en `HQ31G16Test`) y el conversor lo acepta en `experts`. Receta: la de
     la candidata con `experts=hq31_g16` e importancia, 7,35 GB, publicada el 2026-12-12 en `hex-community/minicpm5-15b-a2.5b`
     como `minicpm5-15b-a2.5b-hq31e.v10.hnf` (la ficha avisa de que pide el motor desde `b7b8ffa`, aún sin release). Con el texto forzado pierde 6 puntos frente a la de HQ44 (85,2/83,1 % el mismo token, KL
@@ -1215,7 +1220,7 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
   además de `temperature` (`GenConfig`, `tools/runtime/turno.cpp`, y el servidor); 0 o ausente, lo del
   modelo (`HELIOS_TOPK`, `HELIOS_TOPP`, `HELIOS_REP`), y valen solo para ese turno. Hex los necesita
   para dar a cada modelo el muestreo que pide su fabricante. `top_k` se recorta a 64 (`kMaxTopK`,
-  `effective_top_k` en `src/sampler.hpp`): por encima el top-k caía en el kernel de un solo hilo
+  `effective_top_k` en `src/inference/sampler.hpp`): por encima el top-k caía en el kernel de un solo hilo
   (13 ms por token frente a 1) y `sample_topk_gpu_kernel` escribía fuera de su tabla de 64; `top_k` 0
   es 50, no «sin límite». Subir el tope es ampliar esa tabla y la memoria compartida del top-k
   paralelo, y medirlo. `SamplerTest` lo vigila sin modelo y `test_runtime_cancellation.py` por el
@@ -1223,7 +1228,7 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
   el Qwen3.5 9B: 71 pruebas, 52 pasan y 19 se saltan por modelos que no están en este equipo.
 - **El muestreo del fabricante va en el HNF** (2026-12-23): el conversor lo guarda en propiedades `sampling_*`
   (del `generation_config.json`; §26 de su `docs/HNFV10.md`) y el motor lo usa en lo que el turno no pide
-  (`src/model_sampling.hpp`). Manda el turno, luego `--temp` y `HELIOS_TOPK/TOPP/REP`, luego el HNF y al final el
+  (`src/inference/model_sampling.hpp`). Manda el turno, luego `--temp` y `HELIOS_TOPK/TOPP/REP`, luego el HNF y al final el
   motor (0,7/50/0,9; Gemma 64 y 0,95). `sampling_no_thinking_*` son los de los turnos sin razonar, que Qwen y
   MiniCPM5 piden distintos. `ready.sampling` lo anuncia. A un HNF ya convertido se le escribe en el sitio con
   `hnf10 sampling`, sin tocar pesos (cambian su tamaño y su SHA-256: hay que actualizar el catálogo de Hex).
@@ -1236,7 +1241,7 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
   texto todo token generado. Ahora el muestreo veta los tokens que solo escribe el prompt
   (`Sampler::set_banned_tokens`, `launch_ban_tokens`): los ids de adjuntos de cada bloque del HNF
   (`image/boi/eoi/audio/boa/eoa/video/vision_start/vision_end_token_id`) y lo que escriben `chat_image` y
-  `chat_audio` si son tokens añadidos; nunca fin, turno ni razonamiento (`src/prompt_only_tokens.hpp`).
+  `chat_audio` si son tokens añadidos; nunca fin, turno ni razonamiento (`src/tokenizer/prompt_only_tokens.hpp`).
   La carga los lista en el registro («tokens vetados al generar»). Cuesta una copia de los logits por
   token (antes solo con penalizaciones). `SamplerTest` lo vigila sin modelo. Con el 12B en la 2080 Ti, a
   temperatura 0, la release 2026.12.13 saca el `<image|>` («¿En qué puedo<image|>ayudarte hoy?»: ahí es el
@@ -1244,7 +1249,7 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
   otros turnos, idénticos y a la misma velocidad (49-54 tok/s). Pasan las pruebas de sesiones y runtime con
   modelo (imagen incluida). Un Gemma convertido sin bloque de visión no veta `<|image>`/`<image|>` (sus ids
   van en ese bloque).
-- **El plan de carga mide la VRAM libre de verdad** (2026-12-12): `usable_vram` (`src/gemma4_split.cpp`)
+- **El plan de carga mide la VRAM libre de verdad** (2026-12-12): `usable_vram` (`src/gemma4/gemma4_split.cpp`)
   usaba solo `cudaMemGetInfo`; ahora se queda con lo menor de eso y `free_vram_bytes()`, como la ventana
   automática. Ese plan es el de todo contexto fijado a mano y el de todo modelo con caché de expertos o
   repartido, también con `--ctx auto`. Con contexto fijo el prefill sí tiene su sitio: el plan cuenta el KV
@@ -1272,7 +1277,7 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
   (`generation.thinking_open`), así que el motor seguía dando el razonamiento por abierto mientras el modelo
   ya contestaba. En el tokenizer de MiniCPM5 `</think>` es un token añadido que no es especial, y el modelo
   puede escribirlo con trozos corrientes; el motor solo miraba el id. Ahora `ThinkCloseText`
-  (`src/think_close_text.hpp`) mira además el texto de los tokens, en las dos ramas (`inline_think` e
+  (`src/tokenizer/think_close_text.hpp`) mira además el texto de los tokens, en las dos ramas (`inline_think` e
   `in_think`), y el registro dice «razonamiento cerrado por el texto de la marca» cuando actúa.
   `ThinkCloseTest` lo prueba sin modelo. Con el Qwen4 hq3, razonando con presupuesto de 48 y de 1.500, todo
   sigue igual y no actúa. **Sin reproducir el fallo** (en este equipo no está el MiniCPM5): que la causa sea

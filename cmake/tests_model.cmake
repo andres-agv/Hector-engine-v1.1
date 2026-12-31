@@ -39,7 +39,6 @@ helios_model_test(InferenceCancellationTest test_inference_cancellation "${HELIO
 
 # Aislamiento entre sesiones sobre unos mismos pesos.
 helios_program(sesiones_test tests/sesiones_test.cpp)
-target_include_directories(sesiones_test PRIVATE src)
 helios_model_test(SessionIsolationTest sesiones_test "${HELIOS_TEST_GEMMA4_HNF}")
 helios_model_test(HostRamModelTest test_host_ram "${HELIOS_TEST_GEMMA4_HNF}")
 helios_program(test_attention_prefill_model tests/test_attention_prefill_model.cu)
@@ -99,7 +98,7 @@ helios_model_test(Wan22TokenizerTest test_wan22_tokenizer "${HELIOS_TEST_WAN22_H
 # helios_server de extremo a extremo: arranca el ejecutable sin modelo y le habla
 # por HTTP (carga, contexto, turnos, streaming, recorte). Se salta si este equipo
 # no tiene el HNF; ocupa la GPU, así que no convive con otro servidor cargado.
-add_executable(test_server_e2e tests/test_server_e2e.cpp)
+helios_standalone(test_server_e2e tests/test_server_e2e.cpp)
 if(WIN32)
     target_link_libraries(test_server_e2e PRIVATE ws2_32)
 endif()

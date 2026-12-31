@@ -31,7 +31,7 @@ if(MSVC AND CMAKE_GENERATOR MATCHES "Ninja" AND CMAKE_CXX_CL_SHOWINCLUDES_PREFIX
         "'${CMAKE_CXX_CL_SHOWINCLUDES_PREFIX}'). Ninja puede no ver los cambios en "
         "las cabeceras y dejar binarios viejos sin avisar. Configura y compila "
         "siempre desde la misma consola y comprueba tras compilar que "
-        "'ninja -C <carpeta> -t deps CMakeFiles/helios-engine.dir/src/inference_session.cpp.obj' "
+        "'ninja -C <carpeta> -t deps CMakeFiles/helios-engine.dir/src/inference/inference_session.cpp.obj' "
         "lista cabeceras; si dice '#deps 0', reconfigura con 'cmake --fresh' y "
         "compila entero. Para evitarlo del todo, instala el paquete de idioma "
         "inglés de Visual Studio y define VSLANG=1033 antes de configurar.")
@@ -75,169 +75,218 @@ include(cmake/compiler.cmake)
 # ============================================================================
 
 set(ENGINE_SOURCES
-    src/platform.cpp
-    src/dtype.cpp
-    src/optype.cpp
-    src/tensor.cpp
-    src/memory.cpp
-    src/command.cpp
-    src/engine.cpp
-    src/engine_graph_segments.cpp
-    src/hnf_loader.cpp
-    src/hnf_loader_blocks.cpp
-    src/hnf_loader_placement.cpp
-    src/hnf_loader_vision.cpp
-    src/hnf_loader_fuse.cpp
-    src/hnf_loader_hints.cpp
-    src/hnf_loader_gemma4.cpp
-    src/hnf10.cpp
-    src/model_capabilities.cpp
-    src/multimodal_adapter.cpp
-    src/mapped_weight_pipeline.cpp
-    src/gemma4_ple.cpp
-    src/gemma4_split.cpp
-    src/gemma4_multimodal.cpp
-    src/gemma4_validator.cpp
-    src/gemma4_vision_validator.cpp
-    src/gemma4_vision_preprocess.cpp
-    src/gemma4_vision_runner.cpp
-    kernels/qwen35_vision.cu
-    src/gemma4_unified_embedder.cpp
-    src/gemma4_unified_adapter.cpp
-    src/graph_builder.cpp
-    src/graph_detect.cpp
-    src/graph_scratch.cpp
-    src/graph_gemma4_scratch.cpp
-    src/graph_blocks.cpp
-    src/graph_gemma4.cpp
-    src/graph_gemma4_layer.cpp
-    src/graph_fuse.cpp
-    src/graph_qwen4.cpp
-    src/flux2_text_encoder.cpp
-    src/flux2_dit.cpp
-    src/flux2_vae.cpp
-    src/flux2_pipeline.cpp
-    src/vram_budget.cpp
-    src/host_weight_streamer.cpp
-    src/qimage21_text_encoder.cpp
-    src/qimage21_dit.cpp
-    src/qimage21_vae.cpp
-    src/qimage21_pipeline.cpp
-    src/qimage2512_dit.cpp
-    src/wan22_dit.cpp
-    src/wan22_lora.cpp
-    src/safetensors.cpp
-    src/head_lora.cpp
-    src/peft_lora.cpp
-    src/wan22_vae.cpp
-    src/wan22_vae_encode.cpp
-    src/wan22_photo.cpp
-    src/wan22_pipeline.cpp
-    src/video_h264.cpp
-    src/wan22_text_encoder.cpp
-    src/qimage2512_pipeline.cpp
-    src/inkling2_model.cpp
-    src/png_write.cpp
-    src/sampler.cpp
-    src/htf_tokenizer.cpp
-    src/htf_tokenizer_domains.cpp
-    src/htf_tokenizer_bpe.cpp
-    src/htf_tokenizer_encode.cpp
-    src/htf_tokenizer_unigram.cpp
-    src/htf_pretokenizer.cpp
-    src/chat_template.cpp
-    src/tool_format.cpp
-    src/expert_cache.cpp
-    src/expert_cache_policy.cpp
-    src/expert_cache_async.cpp
-    src/expert_cache_io.cpp
-    src/expert_cache_cpu.cpp
-    src/expert_cache_profile.cpp
-    src/expert_cache_prefill.cpp
-    src/expert_cache_disk.cpp
-    src/direct_file.cpp
-    src/bulk_reader.cpp
-    src/file_rows.cpp
-    src/expert_memory.cpp
-    src/moe_cpu.cpp
-    src/moe_cpu_batch.cpp
-    src/moe_cpu_fp4.cpp
-    src/moe_cpu_hq3.cpp
-    src/cpu_pool.cpp
-    src/expert_cpu_rule.cpp
-    src/inference_session.cpp
-    src/inference_model.cpp
-    src/inference_model_graph.cpp
-    src/inference_model_inkling2.cpp
-    src/inference_model_memory.cpp
-    src/inference_model_info.cpp
-    src/inkling2_vision_adapter.cpp
-    src/inference_session_kv.cpp
-    src/session_state_graph.cpp
-    src/session_state_plain.cpp
-    src/session_state_gemma4.cpp
-    src/session_state_inkling2.cpp
-    src/inference_session_prompt.cpp
-    src/inference_session_forward.cpp
-    src/inference_session_turn.cpp
-    src/qwen35_vision_adapter.cpp
+    # src/core/: tensores, memoria, órdenes, el motor y lo que depende del sistema
+    src/core/platform.cpp
+    src/core/dtype.cpp
+    src/core/optype.cpp
+    src/core/tensor.cpp
+    src/core/memory.cpp
+    src/core/command.cpp
+    src/core/engine.cpp
+    src/core/engine_graph_segments.cpp
+    src/core/vram_budget.cpp
+    src/core/cpu_pool.cpp
+    # src/io/: lectura de ficheros
+    src/io/safetensors.cpp
+    src/io/direct_file.cpp
+    src/io/bulk_reader.cpp
+    src/io/file_rows.cpp
+    # src/hnf/: el fichero del modelo y sus pesos
+    src/hnf/hnf_loader.cpp
+    src/hnf/hnf_loader_blocks.cpp
+    src/hnf/hnf_loader_placement.cpp
+    src/hnf/hnf_loader_vision.cpp
+    src/hnf/hnf_loader_fuse.cpp
+    src/hnf/hnf_loader_hints.cpp
+    src/hnf/hnf_loader_gemma4.cpp
+    src/hnf/hnf10.cpp
+    src/hnf/model_capabilities.cpp
+    src/hnf/mapped_weight_pipeline.cpp
+    src/hnf/host_weight_streamer.cpp
+    # src/tokenizer/: tokenizer y plantillas de chat
+    src/tokenizer/htf_tokenizer.cpp
+    src/tokenizer/htf_tokenizer_domains.cpp
+    src/tokenizer/htf_tokenizer_bpe.cpp
+    src/tokenizer/htf_tokenizer_encode.cpp
+    src/tokenizer/htf_tokenizer_unigram.cpp
+    src/tokenizer/htf_pretokenizer.cpp
+    src/tokenizer/chat_template.cpp
+    src/tokenizer/tool_format.cpp
+    # src/graph/: los grafos de los modelos de texto
+    src/graph/graph_builder.cpp
+    src/graph/graph_detect.cpp
+    src/graph/graph_scratch.cpp
+    src/graph/graph_gemma4_scratch.cpp
+    src/graph/graph_blocks.cpp
+    src/graph/graph_gemma4.cpp
+    src/graph/graph_gemma4_layer.cpp
+    src/graph/graph_fuse.cpp
+    src/graph/graph_qwen4.cpp
+    # src/inference/: cargar un modelo, sesiones y turnos
+    src/inference/head_lora.cpp
+    src/inference/peft_lora.cpp
+    src/inference/sampler.cpp
+    src/inference/inference_session.cpp
+    src/inference/inference_model.cpp
+    src/inference/inference_model_graph.cpp
+    src/inference/inference_model_inkling2.cpp
+    src/inference/inference_model_memory.cpp
+    src/inference/inference_model_info.cpp
+    src/inference/inference_session_kv.cpp
+    src/inference/session_state_graph.cpp
+    src/inference/session_state_plain.cpp
+    src/inference/session_state_gemma4.cpp
+    src/inference/session_state_inkling2.cpp
+    src/inference/inference_session_prompt.cpp
+    src/inference/inference_session_forward.cpp
+    src/inference/inference_session_turn.cpp
+    # src/experts/: expertos de los MoE: caché, disco y CPU
+    src/experts/expert_cache.cpp
+    src/experts/expert_cache_policy.cpp
+    src/experts/expert_cache_async.cpp
+    src/experts/expert_cache_io.cpp
+    src/experts/expert_cache_cpu.cpp
+    src/experts/expert_cache_profile.cpp
+    src/experts/expert_cache_prefill.cpp
+    src/experts/expert_cache_disk.cpp
+    src/experts/expert_memory.cpp
+    src/experts/moe_cpu.cpp
+    src/experts/moe_cpu_batch.cpp
+    src/experts/moe_cpu_fp4.cpp
+    src/experts/moe_cpu_hq3.cpp
+    src/experts/expert_cpu_rule.cpp
+    # src/vision/: adjuntos y visión de Qwen
+    src/vision/multimodal_adapter.cpp
+    src/vision/qwen35_vision_adapter.cpp
+    # src/gemma4/
+    src/gemma4/gemma4_ple.cpp
+    src/gemma4/gemma4_split.cpp
+    src/gemma4/gemma4_multimodal.cpp
+    src/gemma4/gemma4_validator.cpp
+    src/gemma4/gemma4_vision_validator.cpp
+    src/gemma4/gemma4_vision_preprocess.cpp
+    src/gemma4/gemma4_vision_runner.cpp
+    src/gemma4/gemma4_unified_embedder.cpp
+    src/gemma4/gemma4_unified_adapter.cpp
+    # src/inkling2/
+    src/inkling2/inkling2_model.cpp
+    src/inkling2/inkling2_vision_adapter.cpp
+    # src/diffusion/: imagen y vídeo
+    src/diffusion/video_h264.cpp
+    src/diffusion/png_write.cpp
+    # src/diffusion/flux2/
+    src/diffusion/flux2/flux2_text_encoder.cpp
+    src/diffusion/flux2/flux2_dit.cpp
+    src/diffusion/flux2/flux2_vae.cpp
+    src/diffusion/flux2/flux2_pipeline.cpp
+    # src/diffusion/qimage/
+    src/diffusion/qimage/qimage21_text_encoder.cpp
+    src/diffusion/qimage/qimage21_dit.cpp
+    src/diffusion/qimage/qimage21_vae.cpp
+    src/diffusion/qimage/qimage21_pipeline.cpp
+    src/diffusion/qimage/qimage2512_dit.cpp
+    src/diffusion/qimage/qimage2512_pipeline.cpp
+    # src/diffusion/wan22/
+    src/diffusion/wan22/wan22_dit.cpp
+    src/diffusion/wan22/wan22_lora.cpp
+    src/diffusion/wan22/wan22_vae.cpp
+    src/diffusion/wan22/wan22_vae_encode.cpp
+    src/diffusion/wan22/wan22_photo.cpp
+    src/diffusion/wan22/wan22_pipeline.cpp
+    src/diffusion/wan22/wan22_text_encoder.cpp
 )
 
 # CUDA kernels
 set(KERNEL_SOURCES
-    kernels/elementwise.cu
-    kernels/activations.cu
-    kernels/normalization.cu
-    kernels/linear.cu
-    kernels/gemv_fp16.cu
-    kernels/head_lora.cu
-    kernels/matmul_hq31.cu
-    kernels/hqs_tune.cu
-    kernels/matmul_hq41_hq51.cu
-    kernels/matmul_hq42_hq52.cu
-    kernels/matmul_hqs_v3_hq44_hq8.cu
-    kernels/matmul_cublas.cu
-    kernels/hqs_v3.cu
-    kernels/hqs_v4.cu
-    kernels/hq8.cu
-    kernels/attention.cu
-    kernels/attention_decode.cu
-    kernels/rope.cu
-    kernels/qsa.cu
-    kernels/kv_cache.cu
-    kernels/attention_flash_decode.cu
-    kernels/attention_global_grouped.cu
-    kernels/attention_prefill_gemm.cu
-    kernels/attention_prefill_flash.cu
-    kernels/sampling.cu
-    kernels/fused_add_rmsnorm.cu
-    kernels/gemma4_vision.cu
-    kernels/moe.cu
-    kernels/moe_split.cu
-    kernels/moe_prefill_host.cu
-    kernels/moe_prefill_stage.cu
-    kernels/moe_fp4.cu
-    kernels/moe_route.cu
-    kernels/moe_shared.cu
-    kernels/moe_host.cu
-    kernels/delta_net.cu
-    kernels/hyper_conn.cu
-    kernels/flux2.cu
-    kernels/dit_f32.cu
-    kernels/flux2_vae.cu
-    kernels/wan22.cu
-    kernels/wan22_vae.cu
-    kernels/inkling2.cu
-    kernels/inkling2_vision.cu
-    kernels/register_kernels.cpp
-    kernels/register_memory_kernels.cpp
-    kernels/quant_formats.cpp
-    kernels/register_attention_kernels.cpp
-    kernels/register_qwen_kernels.cpp
-    kernels/register_flux2_kernels.cpp
-    kernels/register_wan22_kernels.cpp
-    kernels/register_inkling2_kernels.cpp
+    # kernels/basic/
+    kernels/basic/elementwise.cu
+    kernels/basic/activations.cu
+    kernels/basic/normalization.cu
+    kernels/basic/rope.cu
+    kernels/basic/sampling.cu
+    kernels/basic/fused_add_rmsnorm.cu
+    # kernels/matmul/
+    kernels/matmul/linear.cu
+    kernels/matmul/gemv_fp16.cu
+    kernels/matmul/head_lora.cu
+    kernels/matmul/matmul_hq31.cu
+    kernels/matmul/hqs_tune.cu
+    kernels/matmul/matmul_hq41_hq51.cu
+    kernels/matmul/matmul_hq42_hq52.cu
+    kernels/matmul/matmul_hqs_v3_hq44_hq8.cu
+    kernels/matmul/matmul_cublas.cu
+    kernels/matmul/hqs_v3.cu
+    kernels/matmul/hqs_v4.cu
+    kernels/matmul/hq8.cu
+    kernels/matmul/quant_formats.cpp
+    # kernels/attention/
+    kernels/attention/attention.cu
+    kernels/attention/attention_decode.cu
+    kernels/attention/qsa.cu
+    kernels/attention/kv_cache.cu
+    kernels/attention/attention_flash_decode.cu
+    kernels/attention/attention_global_grouped.cu
+    kernels/attention/attention_prefill_gemm.cu
+    kernels/attention/attention_prefill_flash.cu
+    # kernels/moe/
+    kernels/moe/moe.cu
+    kernels/moe/moe_split.cu
+    kernels/moe/moe_prefill_host.cu
+    kernels/moe/moe_prefill_stage.cu
+    kernels/moe/moe_fp4.cu
+    kernels/moe/moe_route.cu
+    kernels/moe/moe_shared.cu
+    kernels/moe/moe_host.cu
+    # kernels/models/
+    kernels/models/gemma4_vision.cu
+    kernels/models/qwen35_vision.cu
+    kernels/models/delta_net.cu
+    kernels/models/hyper_conn.cu
+    kernels/models/flux2.cu
+    kernels/models/dit_f32.cu
+    kernels/models/flux2_vae.cu
+    kernels/models/wan22.cu
+    kernels/models/wan22_vae.cu
+    kernels/models/inkling2.cu
+    kernels/models/inkling2_vision.cu
+    # kernels/register/
+    kernels/register/register_kernels.cpp
+    kernels/register/register_memory_kernels.cpp
+    kernels/register/register_attention_kernels.cpp
+    kernels/register/register_qwen_kernels.cpp
+    kernels/register/register_flux2_kernels.cpp
+    kernels/register/register_wan22_kernels.cpp
+    kernels/register/register_inkling2_kernels.cpp
 )
+
+# Una cabecera se incluye por su nombre, sin carpeta: #include "engine.hpp". Por eso los nombres no se
+# repiten entre carpetas, y una carpeta nueva se añade aquí.
+set(HELIOS_INCLUDE_DIRS)
+foreach(dir
+        src/core
+        src/io
+        src/hnf
+        src/tokenizer
+        src/graph
+        src/inference
+        src/experts
+        src/vision
+        src/gemma4
+        src/inkling2
+        src/quant
+        src/diffusion
+        src/diffusion/flux2
+        src/diffusion/qimage
+        src/diffusion/wan22
+        kernels
+        kernels/basic
+        kernels/matmul
+        kernels/attention
+        kernels/moe
+        kernels/models
+        kernels/register)
+    list(APPEND HELIOS_INCLUDE_DIRS ${CMAKE_CURRENT_SOURCE_DIR}/${dir})
+endforeach()
 
 # ============================================================================
 # Find CUDA Toolkit
@@ -268,8 +317,7 @@ add_library(helios-engine STATIC
 )
 
 target_include_directories(helios-engine PUBLIC
-    ${CMAKE_CURRENT_SOURCE_DIR}/src
-    ${CMAKE_CURRENT_SOURCE_DIR}/kernels
+    ${HELIOS_INCLUDE_DIRS}
     ${CUDA_INCLUDE_DIR}
 )
 

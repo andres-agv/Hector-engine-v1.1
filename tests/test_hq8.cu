@@ -1,6 +1,6 @@
 // HQ8 kernel check on synthetic blocks, independent of model files. d, every u8 step
 // and every int8 code are random, so all header bytes and code positions are used. The
-// reference decoder follows the layout documented in kernels/hq8_gemv.cuh.
+// reference decoder follows the layout documented in kernels/matmul/hq8_gemv.cuh.
 #include "kernels.hpp"
 #include "platform.hpp"
 #include "hq8_gemv.cuh"

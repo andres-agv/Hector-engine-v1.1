@@ -2,10 +2,10 @@
 // decode con cache — el mismo camino que mide argmax_all_positions_gemma4.
 // Salida: <outdir>/capaNN.bin con [S, hidden] en fp32, comparable contra los
 // valores de oro de ref_gemma4.py (REF_DUMP_LAYERS).
-#include "src/hnf_loader.hpp"
-#include "src/graph_builder.hpp"
-#include "src/gemma4_kv_cache.hpp"
-#include "kernels/kernels.hpp"
+#include "hnf_loader.hpp"
+#include "graph_builder.hpp"
+#include "gemma4_kv_cache.hpp"
+#include "kernels.hpp"
 #include <cuda_runtime.h>
 #include <cstdio>
 #include <cstdlib>

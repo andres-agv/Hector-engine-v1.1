@@ -6,8 +6,8 @@
 // medida rota entre copias de la matriz que juntas no caben en la L2, para medir con la
 // L2 fría como en el decode. Escribe GB/s efectivos (bytes de pesos / tiempo).
 //
-//     nvcc -O3 -std=c++17 -arch=native -I. -Ikernels -o bench_gemv_hq44 tools/bench/bench_gemv_hq44.cu
-#include "kernels/hqs_v4_gemv.cuh"
+//     nvcc -O3 -std=c++17 -arch=native -Ikernels -Ikernels/matmul -o bench_gemv_hq44 tools/bench/bench_gemv_hq44.cu
+#include "hqs_v4_gemv.cuh"
 #include <cuda_runtime.h>
 #include <cuda_fp16.h>
 #include <algorithm>

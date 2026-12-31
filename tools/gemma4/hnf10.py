@@ -1,6 +1,6 @@
 """Lector HNFv10 para las herramientas Python del motor (Hector-convert-v10/docs/HNFV10.md).
 
-Comprueba lo mismo que src/hnf10.cpp en lo barato: CRC de las dos cabeceras, xxh3-128 de los
+Comprueba lo mismo que src/hnf/hnf10.cpp en lo barato: CRC de las dos cabeceras, xxh3-128 de los
 metadatos y estado completo. No lee pesos: `tensor()` los abre con memmap y `decode()` los
 pasa a FP32 (fp16, bf16, fp32, hq44, hq52, hq8).
 

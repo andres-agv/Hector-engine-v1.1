@@ -1,4 +1,4 @@
-// La comprobación de RAM antes de anclar (src/host_ram.hpp).
+// La comprobación de RAM antes de anclar (src/core/host_ram.hpp).
 //
 // Sin argumentos: la consulta al sistema y la regla de "cabe o no cabe".
 // Con un HNF: el modelo se niega a cargar, con un mensaje claro y sin tocar la

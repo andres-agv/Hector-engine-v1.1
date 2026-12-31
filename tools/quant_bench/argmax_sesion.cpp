@@ -9,7 +9,7 @@
 // la posición ARGMAX_DESDE (0 por defecto), para compare_forced.py; con varios ficheros de ids,
 // ARGMAX_LOGITS es una carpeta y cada uno va a <carpeta>/<salida sin .tsv>.npy. Así se
 // mide la fidelidad de un MoE que no cabe en la gráfica (el Qwen4: tools/quant_bench/README.md).
-#include "src/inference_session.hpp"
+#include "inference_session.hpp"
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>

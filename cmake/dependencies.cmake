@@ -2,11 +2,11 @@
 # Las bibliotecas que enlaza el motor. CUDA se busca antes, en CMakeLists.txt: sus cabeceras hacen falta para declararlo.
 
 # HNFv10: CRC32 de zlib y xxh3-128 de libxxhash del sistema (no hay cabecera de desarrollo:
-# src/hnf10.cpp declara la función con la misma ABI que xxhash.h 0.8).
+# src/hnf/hnf10.cpp declara la función con la misma ABI que xxhash.h 0.8).
 if(WIN32)
     # Windows no trae ninguna de las dos de sistema.
     #  - zlib solo se usa por su CRC-32: si no aparece (vcpkg, conda...), el
-    #    motor usa el de src/crc32.hpp, que da el mismo resultado.
+    #    motor usa el de src/io/crc32.hpp, que da el mismo resultado.
     #  - xxhash: el paquete de vcpkg si está; si no, se baja la versión fijada
     #    y se compila su único fichero.
     # Las externas solo se buscan si se pide (-DHELIOS_SYSTEM_DEPS=ON, pensado

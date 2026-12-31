@@ -17,7 +17,7 @@ helios_program(helios_model_probe tools/hnf/helios_model_probe.cpp)
 helios_program(hnf_config_dump tools/hnf/hnf_config_dump.cpp)
 
 # GPTQ sobre rejillas HQS para las herramientas de refinado; el runtime no enlaza cuSOLVER.
-add_library(helios-gptq STATIC src/gptq.cu)
+add_library(helios-gptq STATIC src/quant/gptq.cu)
 target_link_libraries(helios-gptq PUBLIC helios-engine CUDA::cublas CUDA::cusolver)
 add_executable(hnf_refine tools/hnf/hnf_refine.cu
     tools/hnf/refine/json.cpp tools/hnf/refine/ficheros.cpp tools/hnf/refine/comprobar.cpp
@@ -109,5 +109,4 @@ foreach(bench
     get_filename_component(bench_name ${bench} NAME_WE)
     add_executable(${bench_name} ${bench})
     target_link_libraries(${bench_name} PRIVATE helios-engine)
-    target_include_directories(${bench_name} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 endforeach()

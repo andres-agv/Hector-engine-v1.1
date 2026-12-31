@@ -91,7 +91,7 @@ void launch_matmul_hq44(const half*, const uint8_t*, half*, int M, int K, int N,
 void launch_dequant_hq44(const uint8_t*, half*, int K, int N, cudaStream_t stream = nullptr);
 void launch_embedding_hq44(const int32_t* indices, const uint8_t* table, half* output,
                             int batch_size, int seq_len, int vocab_size, int dim, cudaStream_t stream = nullptr);
-// HQ8: symmetric 8-bit HQS (kernels/hq8_gemv.cuh).
+// HQ8: symmetric 8-bit HQS (kernels/matmul/hq8_gemv.cuh).
 void launch_matmul_hq8(const half*, const uint8_t*, half*, int M, int K, int N, cudaStream_t stream = nullptr);
 void launch_dequant_hq8(const uint8_t*, half*, int K, int N, cudaStream_t stream = nullptr);
 void launch_embedding_hq8(const int32_t* indices, const uint8_t* table, half* output,
@@ -124,7 +124,7 @@ void launch_matmul_fp16_cublas_scaled(
 );
 
 // logits [rows, N] += up · (down · x), con x [rows, K], down [rank, K] y up traspuesta [rank, N]; `mid` son
-// rows · rank floats de trabajo (src/head_lora.hpp).
+// rows · rank floats de trabajo (src/inference/head_lora.hpp).
 void launch_head_lora(const half* x, const half* down, const half* up, float* mid, half* logits, int rows, int K, int N, int rank,
                       cudaStream_t stream = nullptr);
 

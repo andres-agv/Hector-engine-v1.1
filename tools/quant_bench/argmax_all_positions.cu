@@ -6,12 +6,12 @@
 //
 // Con el cuarto argumento guarda además los logits de cada posición, [posiciones, vocabulario] en
 // float32, para medir la fidelidad con compare_forced.py (KL, los cinco primeros) igual que un GGUF.
-#include "src/hnf_loader.hpp"
-#include "src/graph_builder.hpp"
-#include "src/kv_cache.hpp"
-#include "src/linear_state.hpp"
-#include "src/qsa_state.hpp"
-#include "kernels/kernels.hpp"
+#include "hnf_loader.hpp"
+#include "graph_builder.hpp"
+#include "kv_cache.hpp"
+#include "linear_state.hpp"
+#include "qsa_state.hpp"
+#include "kernels.hpp"
 #include <cuda_runtime.h>
 #include <cstdio>
 #include <cstdlib>

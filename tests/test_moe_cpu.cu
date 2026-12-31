@@ -1,4 +1,4 @@
-// Expertos de un MoE en la CPU (src/moe_cpu.hpp, kernels/moe_host.cu), sin modelo:
+// Expertos de un MoE en la CPU (src/experts/moe_cpu.hpp, kernels/moe/moe_host.cu), sin modelo:
 //   - los hilos hacen cada tarea una vez, también tras dormirse;
 //   - el producto AVX2 da lo que dice el formato, con bloques al azar y con todo al máximo;
 //   - el decode repartido da lo mismo que el de la GPU sola, con 0, 3 y 8 de 8 expertos en la VRAM.
@@ -30,13 +30,13 @@ void ck(cudaError_t e) { if (e != cudaSuccess) throw std::runtime_error(cudaGetE
 unsigned field5(const uint8_t* p, int bit) { return ((p[bit / 8] | unsigned(p[bit / 8 + 1]) << 8) >> (bit & 7)) & 31u; }
 double half_at(const uint8_t* p) { return __half2float(__ushort_as_half(uint16_t(p[0] | p[1] << 8))); }
 
-// El peso k de un superbloque, según kernels/hqs_v4_gemv.cuh y kernels/hqs_common.cuh.
+// El peso k de un superbloque, según kernels/matmul/hqs_v4_gemv.cuh y kernels/matmul/hqs_common.cuh.
 double fp8(uint8_t b) {
     const int e = b >> 3 & 15, m = b & 7;
     const double v = e ? std::ldexp(1.0 + m / 8.0, e - 7) : m * std::ldexp(1.0, -9);
     return b & 0x80 ? -v : v;
 }
-// Los de kernels/moe_fp4.cu van por filas enteras: `row` es la fila y k la columna.
+// Los de kernels/moe/moe_fp4.cu van por filas enteras: `row` es la fila y k la columna.
 double weight_fp(Format f, const uint8_t* row, int columns, int k) {
     if (f == Format::MXFP8) return row[columns + k / 32] ? fp8(row[k]) * std::ldexp(1.0, row[columns + k / 32] - 127) : 0.0;
     static const double values[8] = {0, 0.5, 1, 1.5, 2, 3, 4, 6};

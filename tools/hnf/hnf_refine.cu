@@ -12,7 +12,7 @@
 //
 // Capa a capa, en la GPU 0: carga solo esa capa, pasa por ella todos los tokens de
 // calibración (los estados de entrada salen de la capa anterior ya refinada), toma la
-// entrada de los expertos y su enrutado, y para cada experto aplica GPTQ (src/gptq.hpp)
+// entrada de los expertos y su enrutado, y para cada experto aplica GPTQ (src/quant/gptq.hpp)
 // dentro de la rejilla que ya trae el HNF: mismas escalas y mínimos, códigos nuevos.
 // down usa las activaciones de su propio gate/up refinado. Después vuelve a pasar los
 // tokens con los expertos nuevos para obtener la entrada de la capa siguiente.

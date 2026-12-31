@@ -1,5 +1,5 @@
 // kernels/kernels_vision.hpp
-// Piezas de la torre de visión de Gemma 4 (kernels/gemma4_vision.cu).
+// Piezas de la torre de visión de Gemma 4 (kernels/models/gemma4_vision.cu).
 
 #pragma once
 

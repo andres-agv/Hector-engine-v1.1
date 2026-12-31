@@ -1,12 +1,12 @@
-// Qwen4 MoE: los kernels de las hyper-connections y de la PLE de n-gramas (kernels/hyper_conn.cu)
+// Qwen4 MoE: los kernels de las hyper-connections y de la PLE de n-gramas (kernels/models/hyper_conn.cu)
 // contra un cálculo en CPU en doble precisión. Los ids de los n-gramas, contra los que da
 // transformers (Qwen4MoeTextNGramEmbedding, rama main del 2026-12-04) para la misma secuencia,
 // con el eos en medio, dos seguidos, el token 0 y el id más alto; y la propiedad de la que
 // dependen prefill y decode: por partes, con la historia y el estado de la convolución
 // dilatada, sale lo mismo que de golpe.
 #include "kernels.hpp"
-#include "../src/file_rows.hpp"
-#include "../src/platform.hpp"
+#include "file_rows.hpp"
+#include "platform.hpp"
 
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>

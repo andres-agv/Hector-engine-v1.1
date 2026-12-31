@@ -13,7 +13,7 @@
 #include <string>
 #include <vector>
 
-#include "../../src/mini_json.hpp"
+#include "mini_json.hpp"
 
 namespace helios::runtime {
 

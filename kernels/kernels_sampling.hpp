@@ -1,5 +1,5 @@
 // kernels/kernels_sampling.hpp
-// Muestreo: argmax y top-k (kernels/sampling.cu).
+// Muestreo: argmax y top-k (kernels/basic/sampling.cu).
 
 #pragma once
 
