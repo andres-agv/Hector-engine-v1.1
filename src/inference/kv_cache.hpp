@@ -18,6 +18,8 @@
 #include <vector>
 #include <cstdint>
 
+#include "kv_format.hpp"
+
 namespace helios {
 
 // ============================================================================
@@ -30,12 +32,13 @@ struct KVCacheConfig {
     uint32_t head_dim = 0;         // Desde model config
     uint32_t max_batch_size = 1;   // Configurable
     uint32_t max_seq_len = 2048;   // Configurable
+    KvFormat format = KvFormat::Fp16;
     
     // Computed
     size_t bytes_per_layer() const {
         // K + V para una layer: [batch, seq, kv_heads, head_dim] * 2
         // En 64 bits desde el primer factor: en 32 el producto da la vuelta con contextos largos.
-        return size_t(2) * max_batch_size * max_seq_len * num_kv_heads * head_dim * sizeof(half);
+        return size_t(2) * max_batch_size * max_seq_len * kv_row_bytes(format, num_kv_heads, head_dim);
     }
     
     size_t total_bytes() const {
@@ -78,12 +81,12 @@ public:
     // ========================================
     
     // Get K cache pointer for layer [batch, seq, kv_heads, head_dim]
-    half* k_cache(uint32_t layer_idx);
-    const half* k_cache(uint32_t layer_idx) const;
+    void* k_cache(uint32_t layer_idx);
+    const void* k_cache(uint32_t layer_idx) const;
     
     // Get V cache pointer for layer
-    half* v_cache(uint32_t layer_idx);
-    const half* v_cache(uint32_t layer_idx) const;
+    void* v_cache(uint32_t layer_idx);
+    const void* v_cache(uint32_t layer_idx) const;
     
     // Current sequence position (0-indexed, next write position)
     uint32_t position() const { return position_; }
@@ -112,14 +115,14 @@ public:
 private:
     KVCacheConfig config_;
     
-    // GPU memory: [num_layers, batch, max_seq, kv_heads, head_dim]
-    half* k_data_ = nullptr;
-    half* v_data_ = nullptr;
+    // GPU memory: [num_layers, batch, max_seq, kv_heads, head_dim], en config_.format
+    uint8_t* k_data_ = nullptr;
+    uint8_t* v_data_ = nullptr;
     
     // Current position in sequence
     uint32_t position_ = 0;
     
-    // Size of one layer's K or V cache
+    // Bytes of one layer's K or V cache
     size_t layer_stride_ = 0;
 };
 
@@ -172,11 +175,8 @@ inline bool KVCache::allocate(const KVCacheConfig& config) {
     
     // Calculate sizes
     // Per layer: [batch, max_seq, kv_heads, head_dim]
-    layer_stride_ = size_t(config_.max_batch_size) * config_.max_seq_len *
-                    config_.num_kv_heads * config_.head_dim;
-    
-    size_t total_elements = config_.num_layers * layer_stride_;
-    size_t total_bytes = total_elements * sizeof(half);
+    layer_stride_ = config_.bytes_per_layer() / 2;
+    size_t total_bytes = config_.num_layers * layer_stride_;
     
     // Allocate K cache
     cudaError_t err = cudaMalloc(&k_data_, total_bytes);
@@ -220,22 +220,22 @@ inline void KVCache::reset() {
     // Optionally zero memory, but not strictly necessary
 }
 
-inline half* KVCache::k_cache(uint32_t layer_idx) {
+inline void* KVCache::k_cache(uint32_t layer_idx) {
     if (!k_data_ || layer_idx >= config_.num_layers) return nullptr;
     return k_data_ + layer_idx * layer_stride_;
 }
 
-inline const half* KVCache::k_cache(uint32_t layer_idx) const {
+inline const void* KVCache::k_cache(uint32_t layer_idx) const {
     if (!k_data_ || layer_idx >= config_.num_layers) return nullptr;
     return k_data_ + layer_idx * layer_stride_;
 }
 
-inline half* KVCache::v_cache(uint32_t layer_idx) {
+inline void* KVCache::v_cache(uint32_t layer_idx) {
     if (!v_data_ || layer_idx >= config_.num_layers) return nullptr;
     return v_data_ + layer_idx * layer_stride_;
 }
 
-inline const half* KVCache::v_cache(uint32_t layer_idx) const {
+inline const void* KVCache::v_cache(uint32_t layer_idx) const {
     if (!v_data_ || layer_idx >= config_.num_layers) return nullptr;
     return v_data_ + layer_idx * layer_stride_;
 }

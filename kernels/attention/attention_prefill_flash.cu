@@ -20,6 +20,7 @@
 // position (slot = pos % cache_slots), which covers sliding windows, wrapped
 // rings and the image block of the 12B.
 #include "kernels.hpp"
+#include "kv8.cuh"
 #include <cuda_fp16.h>
 #include <algorithm>
 #include <cstdint>
@@ -339,9 +340,78 @@ struct FwShape {
     static_assert(KS % 2 == 0 && ON % 16 == 0 && CH >= 8, "head_dim slice in steps of 32");
 };
 
-template <int HD, int BM, int BN, int MINB>
+// A K or V tile on its way to shared memory: `begin` starts the reads, `finish` leaves the rows in `dst` (a barrier
+// must follow). Keys t0 .. t0 + BN - 1, zeros past `hi`; `first` is the head's first value within a cache row.
+template <int HD, int BN>
+struct FwTileFp16 {
+    using Cache = half;
+    static constexpr size_t STAGE = 0;
+    __device__ __forceinline__ void begin(half* dst, const half* src, int t0, int hi, int slots, int row_values, int first) {
+        constexpr int CH = HD / 8;
+        for (int i = threadIdx.x; i < BN * CH; i += FW_THREADS) {
+            const int r = i / CH, c = i % CH, p = t0 + r;
+            const bool ok = p <= hi;
+            const int slot = ok ? p % slots : 0;
+            cp_async16(dst + fw_swz<HD>(r, c), src + size_t(slot) * row_values + first + c * 8, ok);
+        }
+        cp_async_commit();
+    }
+    // `later`: another tile was started after this one and may still be on its way.
+    __device__ __forceinline__ void finish(half*, const half*, bool later) {
+        if (later) cp_async_wait<1>(); else cp_async_wait<0>();
+    }
+};
+
+// 8-bit cache (kv8.cuh): the blocks are copied as they are to `stage` and become FP16 in `dst` once they land. K is
+// staged in its own buffer, free by then, at the price of a barrier; V has a separate one, because registers are
+// short when it lands (holding the codes in them spilled: 0.56x).
+template <int HD, int BN>
+struct FwTileKv8 {
+    using Cache = uint8_t;
+    static constexpr int BLOCKS = BN * HD / kv8::BLOCK, PIECES = kv8::BYTES / 16;
+    static constexpr size_t STAGE = size_t(BLOCKS) * kv8::BYTES;
+    __device__ __forceinline__ void begin(half* stage, const uint8_t* src, int t0, int hi, int slots, int row_values, int first) {
+        for (int i = threadIdx.x; i < BLOCKS * PIECES; i += FW_THREADS) {
+            const int b = i / PIECES, p = t0 + b / (HD / kv8::BLOCK);
+            const bool ok = p <= hi;
+            const size_t at = size_t(ok ? p % slots : 0) * kv8::row_bytes(row_values) +
+                              (first / kv8::BLOCK + b % (HD / kv8::BLOCK)) * kv8::BYTES + i % PIECES * 16;
+            cp_async16(stage + i * 8, reinterpret_cast<const half*>(src + at), ok);
+        }
+        cp_async_commit();
+    }
+    __device__ __forceinline__ void finish(half* dst, const half* stage, bool later) {
+        if (later) cp_async_wait<1>(); else cp_async_wait<0>();
+        __syncthreads();
+        constexpr int CH = HD / 16, N = BN * CH / FW_THREADS;   // chunks of 16 codes
+        const uint8_t* in = reinterpret_cast<const uint8_t*>(stage);
+        uint4 code[N];
+        half step[N];
+        #pragma unroll
+        for (int n = 0; n < N; ++n) {
+            const int e = (threadIdx.x + n * FW_THREADS) * 16;
+            code[n] = *reinterpret_cast<const uint4*>(in + kv8::code_at(e));
+            step[n] = kv8::load_step(in, e);
+            if (dst != stage) expand(dst, n, code[n], step[n]);
+        }
+        if (dst != stage) return;
+        __syncthreads();
+        #pragma unroll
+        for (int n = 0; n < N; ++n) expand(dst, n, code[n], step[n]);
+    }
+    __device__ __forceinline__ void expand(half* dst, int n, uint4 code, half step) {
+        const int i = threadIdx.x + n * FW_THREADS, r = i / (HD / 16), c = i % (HD / 16) * 2;
+        const half2 s = __halves2half2(step, step);
+        const uint2 a = kv8::codes_to_half(code.x, s), b = kv8::codes_to_half(code.y, s);
+        const uint2 d = kv8::codes_to_half(code.z, s), e = kv8::codes_to_half(code.w, s);
+        *reinterpret_cast<uint4*>(dst + fw_swz<HD>(r, c)) = make_uint4(a.x, a.y, b.x, b.y);
+        *reinterpret_cast<uint4*>(dst + fw_swz<HD>(r, c + 1)) = make_uint4(d.x, d.y, e.x, e.y);
+    }
+};
+
+template <int HD, int BM, int BN, int MINB, class Tile>
 __global__ __launch_bounds__(FW_THREADS, MINB) void attention_prefill_flash_wide_kernel(
-    const half* __restrict__ Q, const half* __restrict__ K, const half* __restrict__ V,
+    const half* __restrict__ Q, const typename Tile::Cache* __restrict__ K, const typename Tile::Cache* __restrict__ V,
     half* __restrict__ output, int seq_new, int past_len, int num_heads, int num_kv_heads,
     float scale_log2, int window, int cache_slots, int bidir_begin, int bidir_end) {
     using Sh = FwShape<HD, BM, BN>;
@@ -350,6 +420,7 @@ __global__ __launch_bounds__(FW_THREADS, MINB) void attention_prefill_flash_wide
     half* sK = reinterpret_cast<half*>(fw_smem);
     half* sV = sK + BN * HD;
     float4* sS = reinterpret_cast<float4*>(sV + BN * HD);  // [row group][warp][n-tile][lane]
+    half* v_stage = Tile::STAGE ? reinterpret_cast<half*>(fw_smem + Sh::SMEM) : sV;
 
     const int tile = gridDim.x - 1 - blockIdx.x;
     const int g = blockIdx.y;
@@ -358,7 +429,8 @@ __global__ __launch_bounds__(FW_THREADS, MINB) void attention_prefill_flash_wide
     const int total_rows = seq_new * group;
     const int warp = threadIdx.x / 32, lane = threadIdx.x % 32;
     const int wr = warp / WPR, wn = warp % WPR;
-    const size_t q_ld = size_t(num_heads) * HD, kv_ld = size_t(num_kv_heads) * HD;
+    const size_t q_ld = size_t(num_heads) * HD;
+    const int kv_values = num_kv_heads * HD;
     const int kv_end = past_len + seq_new;
 
     const int q_first = past_len + row0 / group;
@@ -385,16 +457,8 @@ __global__ __launch_bounds__(FW_THREADS, MINB) void attention_prefill_flash_wide
         ldmatrix_x4(qf[ks], sK + fw_swz<HD>(wr * 16 + (lane % 16), (wn * ON) / 8 + 2 * ks + lane / 16));
     __syncthreads();
 
-    auto load_kv = [&](half* dst, const half* src, int t0) {
-        for (int i = threadIdx.x; i < BN * CH; i += FW_THREADS) {
-            const int r = i / CH, c = i % CH, p = t0 + r;
-            const bool ok = p <= hi;
-            const int slot = ok ? p % cache_slots : 0;
-            cp_async16(dst + fw_swz<HD>(r, c), src + size_t(slot) * kv_ld + size_t(g) * HD + c * 8, ok);
-        }
-    };
-    load_kv(sK, K, lo);
-    cp_async_commit();
+    Tile tk, tv;
+    tk.begin(sK, K, lo, hi, cache_slots, kv_values, g * HD);
 
     int qpos[2];
     bool row_ok[2], in_block[2];
@@ -418,10 +482,9 @@ __global__ __launch_bounds__(FW_THREADS, MINB) void attention_prefill_flash_wide
     const float4* group_s = sS + (wr * WPR * NT) * 32 + lane;
 
     for (int t0 = lo; t0 <= hi; t0 += BN) {
-        cp_async_wait<0>();
+        tk.finish(sK, sK, false);
         __syncthreads();  // K(t0) landed; V and the partial scores of the last tile are free
-        load_kv(sV, V, t0);
-        cp_async_commit();
+        tv.begin(v_stage, V, t0, hi, cache_slots, kv_values, g * HD);
 
         float sa[NT][4];
         #pragma unroll
@@ -440,10 +503,7 @@ __global__ __launch_bounds__(FW_THREADS, MINB) void attention_prefill_flash_wide
         for (int n = 0; n < NT; ++n) mine[n * 32] = make_float4(sa[n][0], sa[n][1], sa[n][2], sa[n][3]);
         __syncthreads();  // partial scores visible, K buffer free
         const bool more = t0 + BN <= hi;
-        if (more) {
-            load_kv(sK, K, t0 + BN);
-            cp_async_commit();
-        }
+        if (more) tk.begin(sK, K, t0 + BN, hi, cache_slots, kv_values, g * HD);
 
         float s[NT][4];
         float tmax[2] = {-INFINITY, -INFINITY};
@@ -488,7 +548,7 @@ __global__ __launch_bounds__(FW_THREADS, MINB) void attention_prefill_flash_wide
                 l_row[r] += p;
             }
         }
-        if (more) cp_async_wait<1>(); else cp_async_wait<0>();
+        tv.finish(sV, v_stage, more);
         __syncthreads();  // V(t0) landed
 
         // O += P V: P from the S accumulators (C layout == A layout pairwise).
@@ -526,21 +586,21 @@ __global__ __launch_bounds__(FW_THREADS, MINB) void attention_prefill_flash_wide
     }
 }
 
-template <int HD, int BM, int BN, int MINB>
-bool launch_flash_wide(const half* q, const half* k_cache, const half* v_cache, half* output,
+template <int HD, int BM, int BN, int MINB, class Tile = FwTileFp16<HD, BN>>
+bool launch_flash_wide(const half* q, const typename Tile::Cache* k_cache, const typename Tile::Cache* v_cache, half* output,
                          int seq_new, int past_len, int num_heads, int num_kv_heads, float scale,
                          int window_size, int cache_slots, int bidir_begin, int bidir_end,
                          cudaStream_t stream) {
     using Sh = FwShape<HD, BM, BN>;
-    const auto kernel = attention_prefill_flash_wide_kernel<HD, BM, BN, MINB>;
-    if (cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, int(Sh::SMEM)) !=
+    const auto kernel = attention_prefill_flash_wide_kernel<HD, BM, BN, MINB, Tile>;
+    if (cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, int(Sh::SMEM + Tile::STAGE)) !=
         cudaSuccess) {
         cudaGetLastError();
         return false;
     }
     const int rows = seq_new * (num_heads / num_kv_heads);
     const dim3 grid((rows + BM - 1) / BM, num_kv_heads);
-    kernel<<<grid, FW_THREADS, Sh::SMEM, stream>>>(
+    kernel<<<grid, FW_THREADS, Sh::SMEM + Tile::STAGE, stream>>>(
         q, k_cache, v_cache, output, seq_new, past_len, num_heads, num_kv_heads,
         scale * 1.4426950408889634f, window_size, cache_slots, bidir_begin, bidir_end);
     return cudaGetLastError() == cudaSuccess;
@@ -589,6 +649,22 @@ bool launch_attention_prefill_flash_fp16(
         q, k_cache, v_cache, output, seq_new, past_len, num_heads, num_kv_heads,
         scale * 1.4426950408889634f);
     return cudaGetLastError() == cudaSuccess;
+}
+
+bool launch_attention_prefill_flash_kv8(
+    const half* q, const uint8_t* k_cache, const uint8_t* v_cache, half* output, int seq_new, int past_len, int num_heads,
+    int num_kv_heads, int head_dim, float scale, int window_size, cudaStream_t stream, int cache_slots, int bidir_begin,
+    int bidir_end) {
+    if (seq_new <= 0 || !device_has_m16n8k16()) return false;
+    if (bidir_end > bidir_begin && (bidir_begin < past_len || bidir_end > past_len + seq_new)) return false;
+    if (head_dim == 256)
+        return launch_flash_wide<256, 64, 32, 2, FwTileKv8<256, 32>>(q, k_cache, v_cache, output, seq_new, past_len, num_heads,
+            num_kv_heads, scale, window_size, cache_slots, bidir_begin, bidir_end, stream);
+    // The same limit as the FP16 cache: with more keys the GEMMs win.
+    if (head_dim == 512 && std::min(past_len + seq_new, cache_slots) <= 2048)
+        return launch_flash_wide<512, 32, 16, 2, FwTileKv8<512, 16>>(q, k_cache, v_cache, output, seq_new, past_len, num_heads,
+            num_kv_heads, scale, window_size, cache_slots, bidir_begin, bidir_end, stream);
+    return false;
 }
 
 // Atención cruzada sin máscara: el kernel FULL recorre las claves hasta past_len + seq_new y no usa

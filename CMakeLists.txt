@@ -225,6 +225,8 @@ set(KERNEL_SOURCES
     kernels/attention/qsa.cu
     kernels/attention/kv_cache.cu
     kernels/attention/kv_round.cu
+    kernels/attention/kv8.cu
+    kernels/attention/attention_flash_decode_kv8.cu
     kernels/attention/attention_flash_decode.cu
     kernels/attention/attention_global_grouped.cu
     kernels/attention/attention_prefill_gemm.cu

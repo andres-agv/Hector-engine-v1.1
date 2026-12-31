@@ -153,13 +153,14 @@ private:
         c.head_dim = m_.model_config.head_dim();
         c.max_batch_size = 1;
         c.max_seq_len = max_seq_len_;
+        c.format = kv_format_for(c.num_kv_heads, c.head_dim);
         if (!cache.allocate(c)) return false;
         for (uint32_t slot = 0; slot < c.num_layers; slot++) {
             TensorInfo k_info;
             k_info.ptr = cache.k_cache(slot);
             k_info.shape = {c.max_batch_size, c.max_seq_len, c.num_kv_heads, c.head_dim};
-            k_info.dtype = dtype::FP16();
-            k_info.size_bytes = (size_t)c.max_batch_size * c.max_seq_len * c.num_kv_heads * c.head_dim * sizeof(half);
+            k_info.dtype = c.format == KvFormat::Kv8 ? dtype::KV8() : dtype::FP16();
+            k_info.size_bytes = c.bytes_per_layer() / 2;
             k_info.owns_memory = false;
             TensorInfo v_info = k_info;
             v_info.ptr = cache.v_cache(slot);

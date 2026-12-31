@@ -5,6 +5,7 @@
 #include "model_family.hpp"
 #include "auto_window.hpp"
 #include "expert_memory.hpp"
+#include "kv_format.hpp"
 #include "gemma4_validator.hpp"
 #include "qsa_state.hpp"
 #include "qwen35_vision_adapter.hpp"
@@ -196,7 +197,8 @@ public:
         // fijo, ya reservado (3 de cada 4 capas en el 9B).
         uint64_t cached = 0;
         for (uint32_t l = 0; l < s.arch.num_layers; ++l) cached += s.arch.is_linear(l) ? 0 : 1;
-        return 2ull * cached * s.model_config.num_key_value_heads() * s.model_config.head_dim() * n * sizeof(half) +
+        const uint32_t heads = s.model_config.num_key_value_heads(), dim = s.model_config.head_dim();
+        return 2ull * cached * kv_row_bytes(kv_format_for(heads, dim), heads, dim) * n +
                QsaState::bytes_per_token(s.arch) * n;   // el indexador QSA del Qwen4
     }
 

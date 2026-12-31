@@ -1,5 +1,6 @@
 // src/gemma4/gemma4_split.cpp
 #include "gemma4_split.hpp"
+#include "kv_format.hpp"
 #include "qsa_state.hpp"
 #include "vram_budget.hpp"
 
@@ -199,7 +200,8 @@ Gemma4Placement gemma4_placement(const HnfLoader& loader, uint32_t max_seq, uint
         const uint64_t qsa_ratio = uint64_t(std::max<int64_t>(1, config.get<int64_t>("indexer_compress_ratio", 1)));
         const uint64_t qsa = config.get<int64_t>("indexer_budget", 0) > 0
             ? uint64_t(max_seq) * QsaState::key_bytes_per_token(qsa_dim, qsa_ratio) : 0;
-        const uint64_t cache = 2 * sizeof(uint16_t) * uint64_t(max_seq) * config.num_key_value_heads() * config.head_dim() + qsa;
+        const uint32_t kv_heads = config.num_key_value_heads(), head_dim = config.head_dim();
+        const uint64_t cache = 2 * uint64_t(max_seq) * kv_row_bytes(kv_format_for(kv_heads, head_dim), kv_heads, head_dim) + qsa;
         const uint64_t value_heads = uint64_t(config.get<int64_t>("linear_num_value_heads", 0));
         const uint64_t key_heads = uint64_t(config.get<int64_t>("linear_num_key_heads", 0));
         const uint64_t key_dim = uint64_t(config.get<int64_t>("linear_key_head_dim", 0));

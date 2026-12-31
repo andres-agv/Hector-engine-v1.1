@@ -119,6 +119,9 @@ helios_test(HeadLoraTest test_head_lora tests/test_head_lora.cu)
 # El redondeo del KV (kernels/attention/kv_round.cu) contra el HQ8 del conversor hecho en la CPU, sin modelo.
 helios_test(KvRoundTest test_kv_round tests/test_kv_round.cu)
 
+# El KV en 8 bits (kernels/attention/kv8.cu) contra la CPU y contra los mismos kernels en FP16, sin modelo.
+helios_test(Kv8Test test_kv8 tests/test_kv8.cu)
+
 # ============================================================================
 # Gemma 4
 # ============================================================================
