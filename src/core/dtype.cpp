@@ -171,6 +171,9 @@ void DTypeRegistry::register_builtins() {
     info.is_signed = true;
     info.calc_size = [](size_t n) -> size_t { return ((n + 255) / 256) * 272; };
     register_dtype(info);
+    // kv8: the 8-bit KV cache (kv_format.hpp), same size with an FP16 step per 32 values.
+    info.name = "kv8";
+    register_dtype(info);
     // Por bloques de 32, para tablas que se leen fila a fila (kernels/models/hyper_conn.cu):
     // q8_b32 es Q8_0 (d FP16 y 32 códigos i8) e iq4nl_b32, IQ4_NL (d FP16 y 32 nibbles).
     for (const auto& [name, bits, bytes] : {std::tuple<const char*, size_t, size_t>{"q8_b32", 8, 34},

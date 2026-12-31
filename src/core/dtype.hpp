@@ -164,6 +164,8 @@ namespace dtype {
 
     inline DTypeID HQ44() { return DTypeRegistry::instance().get_id("hq44"); }
     inline DTypeID HQ8() { return DTypeRegistry::instance().get_id("hq8"); }
+    // El KV en 8 bits (kv_format.hpp). No sale en los HNF.
+    inline DTypeID KV8() { return DTypeRegistry::instance().get_id("kv8"); }
     // Bloques de 32 para tablas que se leen fila a fila (la de n-gramas del Qwen4): Q8_0 e IQ4_NL.
     inline DTypeID Q8B32() { return DTypeRegistry::instance().get_id("q8_b32"); }
     inline DTypeID IQ4NLB32() { return DTypeRegistry::instance().get_id("iq4nl_b32"); }

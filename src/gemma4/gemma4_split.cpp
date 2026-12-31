@@ -1,5 +1,7 @@
 // src/gemma4/gemma4_split.cpp
 #include "gemma4_split.hpp"
+#include "gemma4_kv_cache.hpp"
+#include "kv_format.hpp"
 #include "qsa_state.hpp"
 #include "vram_budget.hpp"
 
@@ -199,7 +201,9 @@ Gemma4Placement gemma4_placement(const HnfLoader& loader, uint32_t max_seq, uint
         const uint64_t qsa_ratio = uint64_t(std::max<int64_t>(1, config.get<int64_t>("indexer_compress_ratio", 1)));
         const uint64_t qsa = config.get<int64_t>("indexer_budget", 0) > 0
             ? uint64_t(max_seq) * QsaState::key_bytes_per_token(qsa_dim, qsa_ratio) : 0;
-        const uint64_t cache = 2 * sizeof(uint16_t) * uint64_t(max_seq) * config.num_key_value_heads() * config.head_dim() + qsa;
+        const uint32_t kv_heads = config.num_key_value_heads(), head_dim = config.head_dim();
+        const uint64_t cache = 2 * uint64_t(max_seq) * 
+            kv_row_bytes(kv_format_for(kv_heads, head_dim, requested_kv_format()), kv_heads, head_dim) + qsa;
         const uint64_t value_heads = uint64_t(config.get<int64_t>("linear_num_value_heads", 0));
         const uint64_t key_heads = uint64_t(config.get<int64_t>("linear_num_key_heads", 0));
         const uint64_t key_dim = uint64_t(config.get<int64_t>("linear_key_head_dim", 0));
@@ -301,19 +305,13 @@ Gemma4Placement gemma4_placement(const HnfLoader& loader, uint32_t max_seq, uint
             if (loader.tensor_lives_in_host_ram(tensor)) continue;   // en RAM mapeada: no gasta VRAM
             (layer < 0 ? common_bytes : layer_bytes[size_t(layer)]) += tensor.size;
         }
-        // Las capas con KV compartido no tienen KV propio: leen el de una capa anterior.
-        const size_t first_shared = gemma.num_kv_shared_layers < layer_bytes.size()
-            ? layer_bytes.size() - gemma.num_kv_shared_layers : layer_bytes.size();
-        for (size_t i = 0; i < first_shared; ++i) {
-            const Gemma4LayerConfig& layer = gemma.layers[i];
-            // Las mismas ranuras que reserva la sesión (Gemma4KVCache::ranuras): el anillo de
-            // una capa deslizante es ventana + la tanda más grande, sin pasar del contexto.
-            // Antes aquí se contaba siempre una tanda de texto, y con la torre que mete la
-            // imagen entera (6144) el plan daba por bueno un KV que luego no cabía.
-            const bool whole = layer.is_global_attention() || layer.sliding_window == 0;
-            const uint64_t kv_slots = whole ? max_seq
-                : std::min<uint64_t>(uint64_t(layer.sliding_window) + scratch_tokens, max_seq);
-            layer_bytes[i] += 2 * sizeof(uint16_t) * kv_slots * layer.kv_heads_or(config.num_key_value_heads()) * layer.head_dim;
+        // La misma descripción de la caché que usa la sesión: el anillo de una capa con ventana es la ventana y
+        // la tanda más grande (6144 con la torre que mete la imagen entera), y las compartidas no tienen la suya.
+        const std::vector<KvLayer> kv = Gemma4KVCache::describe(gemma, config.num_key_value_heads(), uint32_t(max_seq),
+                                                                uint32_t(scratch_tokens), 0, uint32_t(layer_bytes.size()),
+                                                                requested_kv_format());
+        for (size_t i = 0; i < std::min(kv.size(), layer_bytes.size()); ++i) {
+            if (kv[i].source == KvLayer::OWN) layer_bytes[i] += 2 * kv[i].bytes();
         }
         Gemma4Placement out = plan_gemma4_placement(layer_bytes, common_bytes, vision_vram_bytes(loader),
                                                     primary_free, secondary_free, gemma.num_kv_shared_layers == 0);

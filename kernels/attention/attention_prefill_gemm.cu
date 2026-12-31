@@ -8,6 +8,7 @@
 // Keys are taken in slot order; each slot's absolute position is recovered
 // from the ring, so sliding windows and wrapped caches need no reordering.
 #include "kernels.hpp"
+#include "kv8.cuh"
 #include "cublas_context.hpp"
 #include "per_device.hpp"
 #include <cuda_fp16.h>
@@ -26,6 +27,8 @@ struct Workspace {
     float* scores = nullptr; half* probs = nullptr; float* block_out = nullptr;
     float* acc = nullptr; float* stats = nullptr;
     size_t score_elems = 0, out_elems = 0, stat_elems = 0;
+    half* expanded = nullptr;   // the key block of an 8-bit cache in FP16: K, then V
+    size_t expanded_elems = 0;
 };
 PerDevice<Workspace> g_workspaces;
 
@@ -60,6 +63,17 @@ bool ensure_workspace(size_t score_elems, size_t out_elems, size_t stat_elems) {
     size_t have_stats = g_ws.stat_elems;
     if (!ensure(g_ws.stats, have_stats, 4 * stat_elems)) return false;
     g_ws.stat_elems = have_stats;
+    return true;
+}
+
+bool ensure_expanded(size_t elems) {
+    Workspace& g_ws = g_workspaces.current();
+    if (elems <= g_ws.expanded_elems) return true;
+    if (g_ws.expanded) cudaFree(g_ws.expanded);
+    g_ws.expanded = nullptr;
+    g_ws.expanded_elems = 0;
+    if (cudaMalloc(&g_ws.expanded, elems * sizeof(half)) != cudaSuccess) { g_ws.expanded = nullptr; return false; }
+    g_ws.expanded_elems = elems;
     return true;
 }
 
@@ -165,10 +179,9 @@ __global__ __launch_bounds__(PG_THREADS) void prefill_finalize_kernel(
         out[d] = __float2half(acc[row * head_dim + d] * inv);
 }
 
-}  // namespace
-
-bool launch_attention_prefill_gemm_fp16(
-    const half* q, const half* k_cache, const half* v_cache, half* output,
+// The cache in FP16 (`k_cache`, `v_cache`) or in 8 bits (`k8`, `v8`), which is expanded block by block.
+bool prefill_gemm(
+    const half* q, const half* k_cache, const half* v_cache, const uint8_t* k8, const uint8_t* v8, half* output,
     int seq_new, int past_len, int num_heads, int num_kv_heads, int head_dim,
     int max_seq_len, float scale, int window_size, cudaStream_t stream, int cache_slots,
     int bidir_begin, int bidir_end, const uint32_t* qsa_mask, int qsa_words, int qsa_ratio) {
@@ -195,14 +208,22 @@ bool launch_attention_prefill_gemm_fp16(
     float* run_sum = g_ws.stats + 3 * rows;
     const int kv_ld = num_kv_heads * head_dim, q_ld = num_heads * head_dim;
     const float one = 1.0f, zero = 0.0f;
+    if (k8 && !ensure_expanded(2 * size_t(block) * kv_ld)) return false;
     const dim3 grid(seq_new, num_heads);
 
     for (int key_base = 0; key_base < nkeys_total; key_base += block) {
         const int nk = std::min(block, nkeys_total - key_base);
+        const half* keys = k8 ? g_ws.expanded : k_cache + size_t(key_base) * kv_ld;
+        const half* values = k8 ? g_ws.expanded + size_t(block) * kv_ld : v_cache + size_t(key_base) * kv_ld;
+        if (k8) {
+            const size_t at = size_t(key_base) * kv8::row_bytes(kv_ld);
+            launch_kv8_expand(k8 + at, g_ws.expanded, nk, kv_ld, stream);
+            launch_kv8_expand(v8 + at, g_ws.expanded + size_t(block) * kv_ld, nk, kv_ld, stream);
+        }
         for (int j = 0; j < group; ++j) {
             // S[h] (keys x queries, col-major) = K_g^T Q_h for h = g*group + j.
             if (cublasGemmStridedBatchedEx(handle, CUBLAS_OP_T, CUBLAS_OP_N, nk, seq_new, head_dim, &scale,
-                    k_cache + size_t(key_base) * kv_ld, CUDA_R_16F, kv_ld, head_dim,
+                    keys, CUDA_R_16F, kv_ld, head_dim,
                     q + size_t(j) * head_dim, CUDA_R_16F, q_ld, int64_t(group) * head_dim, &zero,
                     g_ws.scores + size_t(j) * seq_new * block, CUDA_R_32F, block, int64_t(group) * seq_new * block,
                     num_kv_heads, CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT) != CUBLAS_STATUS_SUCCESS)
@@ -214,7 +235,7 @@ bool launch_attention_prefill_gemm_fp16(
         for (int j = 0; j < group; ++j) {
             // O_b[h] (head_dim x queries, col-major) = V_g P_h.
             if (cublasGemmStridedBatchedEx(handle, CUBLAS_OP_N, CUBLAS_OP_N, head_dim, seq_new, nk, &one,
-                    v_cache + size_t(key_base) * kv_ld, CUDA_R_16F, kv_ld, head_dim,
+                    values, CUDA_R_16F, kv_ld, head_dim,
                     g_ws.probs + size_t(j) * seq_new * block, CUDA_R_16F, block, int64_t(group) * seq_new * block,
                     &zero, g_ws.block_out + size_t(j) * seq_new * head_dim, CUDA_R_32F, head_dim,
                     int64_t(group) * seq_new * head_dim, num_kv_heads, CUBLAS_COMPUTE_32F,
@@ -228,6 +249,28 @@ bool launch_attention_prefill_gemm_fp16(
     prefill_finalize_kernel<<<grid, PG_THREADS, 0, stream>>>(g_ws.acc, run_sum, output, seq_new,
                                                              num_heads, head_dim);
     return cudaGetLastError() == cudaSuccess;
+}
+
+}  // namespace
+
+bool launch_attention_prefill_gemm_fp16(
+    const half* q, const half* k_cache, const half* v_cache, half* output,
+    int seq_new, int past_len, int num_heads, int num_kv_heads, int head_dim,
+    int max_seq_len, float scale, int window_size, cudaStream_t stream, int cache_slots,
+    int bidir_begin, int bidir_end, const uint32_t* qsa_mask, int qsa_words, int qsa_ratio) {
+    return prefill_gemm(q, k_cache, v_cache, nullptr, nullptr, output, seq_new, past_len, num_heads, num_kv_heads, head_dim,
+                        max_seq_len, scale, window_size, stream, cache_slots, bidir_begin, bidir_end, qsa_mask, qsa_words,
+                        qsa_ratio);
+}
+
+bool launch_attention_prefill_gemm_kv8(
+    const half* q, const uint8_t* k_cache, const uint8_t* v_cache, half* output,
+    int seq_new, int past_len, int num_heads, int num_kv_heads, int head_dim,
+    int max_seq_len, float scale, int window_size, cudaStream_t stream, int cache_slots,
+    int bidir_begin, int bidir_end, const uint32_t* qsa_mask, int qsa_words, int qsa_ratio) {
+    return prefill_gemm(q, nullptr, nullptr, k_cache, v_cache, output, seq_new, past_len, num_heads, num_kv_heads, head_dim,
+                        max_seq_len, scale, window_size, stream, cache_slots, bidir_begin, bidir_end, qsa_mask, qsa_words,
+                        qsa_ratio);
 }
 
 }  // namespace kernels

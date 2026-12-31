@@ -2,6 +2,7 @@
 #include "graph_builder.hpp"
 #include "kernels.hpp"
 
+#include <algorithm>
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
 
@@ -112,18 +113,21 @@ void test_layout_and_aliases() {
     const auto gemma = synthetic_gemma();
     helios::Gemma4KVCache cache;
     require(cache.allocate(gemma, 1, 1, 8), "allocate heterogeneous KV cache");
-    require(cache.num_layers() == 35 && cache.physical_slots() == 15,
+    const auto owns = [&](uint32_t i) { return cache.layer(i).source == helios::KvLayer::OWN; };
+    require(cache.num_layers() == 35 &&
+                std::count_if(gemma.layers.begin(), gemma.layers.end(),
+                              [&](const auto& l) { return owns(uint32_t(&l - gemma.layers.data())); }) == 15,
             "only the first 15 layers own physical KV slots");
-    require(cache.source_layer(13) == 13 && cache.source_layer(14) == 14,
+    require(owns(13) && owns(14),
             "source layers own their slots");
-    require(cache.source_layer(15) == 13 && cache.source_layer(18) == 13,
+    require(cache.layer(15).source == 13 && cache.layer(18).source == 13,
             "shared local layers reuse layer 13");
-    require(cache.source_layer(19) == 14 && cache.source_layer(34) == 14,
+    require(cache.layer(19).source == 14 && cache.layer(34).source == 14,
             "shared global layers reuse layer 14");
     require(cache.k_cache(15) == cache.k_cache(13) &&
             cache.v_cache(19) == cache.v_cache(14),
             "shared layers are true pointer aliases");
-    require(cache.head_dim(13) == 256 && cache.head_dim(14) == 512,
+    require(cache.layer(13).head_dim == 256 && cache.layer(14).head_dim == 512,
             "local/global slot dimensions remain heterogeneous");
     require(cache.total_bytes() == 147456,
             "heterogeneous KV byte budget for 8 positions");
@@ -536,7 +540,7 @@ void test_ring_rewind_validity() {
     }
     helios::Gemma4KVCache cache;
     require(cache.allocate(gemma, 1, 1, 32, 2), "allocate short ring");
-    require(cache.slots(0) == 6, "window plus prefill capacity");
+    require(cache.layer(0).slots == 6, "window plus prefill capacity");
     cache.advance(12); // ring contains logical positions 6..11
     require(cache.can_rewind_to(9), "query 9 needs 6..8, still resident");
     require(!cache.can_rewind_to(8), "query 8 would need overwritten position 5");
@@ -580,7 +584,7 @@ void test_borrowed_rings() {
     require(!different.borrows_rings(), "a different ring is never borrowed");
 
     const uint32_t local = 0;
-    const size_t count = (size_t)owner.slots(local) * owner.num_kv_heads(local) * owner.head_dim(local);
+    const size_t count = (size_t)owner.layer(local).bytes() / sizeof(half);
     std::vector<half> original(count), read(count), scribble(count, __float2half(9.0f));
     for (size_t i = 0; i < count; ++i) original[i] = __float2half(float(i % 1000));
     cuda_require(cudaMemcpy(owner.k_cache(local), original.data(), count * sizeof(half),

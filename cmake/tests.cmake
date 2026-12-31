@@ -119,6 +119,12 @@ helios_test(HyperConnTest test_hyper_conn tests/test_hyper_conn.cu)
 # La LoRA de la cabeza (kernels/matmul/head_lora.cu) contra la CPU, sin modelo.
 helios_test(HeadLoraTest test_head_lora tests/test_head_lora.cu)
 
+# El KV en 8 bits (kernels/attention/kv8.cu) contra la CPU y contra los mismos kernels en FP16, sin modelo.
+helios_test(Kv8Test test_kv8 tests/test_kv8.cu)
+
+# La caché K/V descrita capa a capa: formatos y anillos mezclados, sin modelo.
+helios_test(KvCacheTest test_kv_cache tests/test_kv_cache.cu)
+
 # ============================================================================
 # Gemma 4
 # ============================================================================

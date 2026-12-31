@@ -215,8 +215,7 @@ struct InferenceSession::Impl {
     std::optional<int32_t> think_open, think_close;
 
     // --- lo que de verdad es de esta conversacion ---
-    // Solo max_seq_len: la caché de cada familia la lleva `state`.
-    KVCacheConfig kv_config;
+    uint32_t max_seq_len = 0;
     // El KV, los anillos o el estado lineal, según el modelo, y su paso del grafo
     // (session_state.hpp). Se crea en attach.
     std::unique_ptr<SessionState> state;
@@ -269,9 +268,9 @@ struct InferenceSession::Impl {
     // como `context_full`; esto es la última barrera: sin ella el KV recorta la posición en
     // silencio, las escrituras dan la vuelta y pisan el principio de la conversación.
     void require_room(size_t n) const {
-        if (position() + n > kv_config.max_seq_len) {
+        if (position() + n > max_seq_len) {
             throw std::runtime_error("el contexto se desborda: " + std::to_string(position()) + " + " +
-                                     std::to_string(n) + " de " + std::to_string(kv_config.max_seq_len));
+                                     std::to_string(n) + " de " + std::to_string(max_seq_len));
         }
     }
     void advance(uint32_t n) {

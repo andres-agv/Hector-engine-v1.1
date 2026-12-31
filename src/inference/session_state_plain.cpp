@@ -22,12 +22,8 @@ public:
         // Con capas lineales la caché es solo de las capas de atención. Con el modelo
         // repartido, la de cada capa vive en la GPU de esa capa.
         const uint32_t boundary = m_.split ? m_.split_boundary : m_.arch.num_layers;
-        std::vector<uint32_t> cached, secondary_cached;
-        for (uint32_t l = 0; l < m_.arch.num_layers; ++l) {
-            if (!m_.arch.is_linear(l)) (l < boundary ? cached : secondary_cached).push_back(l);
-        }
         // La posición de la sesión la lleva la caché de la principal.
-        if (!reserve(kv_cache_, m_.engine, cached)) {
+        if (!reserve(kv_cache_, m_.engine, 0, boundary)) {
             *error = "no pude reservar el KV";
             return false;
         }
@@ -36,7 +32,9 @@ public:
         if (m_.split) {
             bool reserved = true;
             on_secondary([&](Engine& second) {
-                reserved = secondary_cached.empty() || reserve(secondary_cache_, second, secondary_cached);
+                bool attention = false;
+                for (uint32_t l = boundary; l < m_.arch.num_layers; ++l) attention |= !m_.arch.is_linear(l);
+                reserved = !attention || reserve(secondary_cache_, second, boundary, m_.arch.num_layers);
                 if (reserved) {
                     secondary_linear_.allocate(second, prefix_, m_.arch, boundary, m_.arch.num_layers);
                     secondary_qsa_.allocate(second, prefix_, m_.arch, max_seq_len_, scratch_rows(second), boundary,
@@ -66,9 +64,7 @@ public:
         // sus nombres no son correlativos.
         for (uint32_t l = 0; l < m_.arch.num_layers; ++l) {
             Engine& owner = m_.split && l >= m_.split_boundary ? *m_.secondary_engine : m_.engine;
-            const std::string base = prefix_ + ".layer" + std::to_string(l);
-            owner.tensors().remove(base + ".k");
-            owner.tensors().remove(base + ".v");
+            KVCache::remove_tensors(owner, prefix_, l);
         }
     }
 
@@ -144,29 +140,14 @@ private:
         return uint32_t(normed->size_bytes / dtype_size(normed->dtype, normed->shape.back()));
     }
 
-    // Nombres y forma EXACTOS del oráculo: el grafo los busca por "<prefijo>.layerN.k" y con
-    // esta disposición concreta.
-    bool reserve(KVCache& cache, Engine& owner, const std::vector<uint32_t>& layers) {
-        KVCacheConfig c;
-        c.num_layers = static_cast<uint32_t>(layers.size());
-        c.num_kv_heads = m_.model_config.num_key_value_heads();
-        c.head_dim = m_.model_config.head_dim();
-        c.max_batch_size = 1;
-        c.max_seq_len = max_seq_len_;
-        if (!cache.allocate(c)) return false;
-        for (uint32_t slot = 0; slot < c.num_layers; slot++) {
-            TensorInfo k_info;
-            k_info.ptr = cache.k_cache(slot);
-            k_info.shape = {c.max_batch_size, c.max_seq_len, c.num_kv_heads, c.head_dim};
-            k_info.dtype = dtype::FP16();
-            k_info.size_bytes = (size_t)c.max_batch_size * c.max_seq_len * c.num_kv_heads * c.head_dim * sizeof(half);
-            k_info.owns_memory = false;
-            TensorInfo v_info = k_info;
-            v_info.ptr = cache.v_cache(slot);
-            const std::string base = prefix_ + ".layer" + std::to_string(layers[slot]);
-            owner.tensors().register_tensor(base + ".k", k_info);
-            owner.tensors().register_tensor(base + ".v", v_info);
-        }
+    // Las capas de atención de [first, end); las lineales no llevan caché.
+    bool reserve(KVCache& cache, Engine& owner, uint32_t first, uint32_t end) {
+        const uint32_t kv_heads = m_.model_config.num_key_value_heads(), head_dim = m_.model_config.head_dim();
+        std::vector<KvLayer> layers = KVCache::uniform(m_.arch.num_layers, kv_heads, head_dim, max_seq_len_,
+                                                       kv_format_for(kv_heads, head_dim, requested_kv_format()));
+        for (uint32_t l = 0; l < m_.arch.num_layers; ++l) layers[l].hosted = l >= first && l < end && !m_.arch.is_linear(l);
+        if (!cache.allocate(std::move(layers), max_seq_len_)) return false;
+        cache.register_tensors(owner, prefix_);
         return true;
     }
 

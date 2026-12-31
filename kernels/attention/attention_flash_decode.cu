@@ -12,59 +12,17 @@
 //
 // With QSA (Qwen4) the keys are only those of the groups the indexer chose plus
 // the incomplete group (qsa.cu's list), so the cost no longer grows with the context.
-#include "kernels.hpp"
-#include <cuda_fp16.h>
+#include "flash_decode_common.cuh"
 
 namespace helios {
 namespace kernels {
 
 namespace {
 
-constexpr int FD_THREADS = 128;
-constexpr int FD_WARPS = FD_THREADS / 32;
 constexpr int FD_ILP = 4;            // keys per warp in flight during QK
 constexpr int FD_VILP = 8;           // V rows per thread in flight during PV
-constexpr int FD_TILE = 256;         // keys per shared-memory tile
 constexpr int FD_MAX_HD2 = 256;      // head_dim 512 in half2 units
 constexpr int FD_MAX_DPT = (FD_MAX_HD2 + FD_THREADS - 1) / FD_THREADS;
-
-// The keys the query looks at, in order: [first, seq_len), or with QSA the groups in
-// qsa.cu's list ([G, n, groups...]) followed by the incomplete group from G * ratio on.
-struct FdKeys {
-    const int* groups;
-    int ratio, picked, first, count;
-    __device__ int position(int i) const {
-        return i < picked * ratio ? groups[i / ratio] * ratio + i % ratio : first + i - picked * ratio;
-    }
-};
-
-__device__ __forceinline__ FdKeys fd_keys(int seq_len, int window, const int* qsa_list, int qsa_ratio) {
-    FdKeys k{nullptr, 1, 0, window > 0 ? max(0, seq_len - window) : 0, 0};
-    if (qsa_list && qsa_list[0] > 0) k = FdKeys{qsa_list + 2, qsa_ratio, qsa_list[1], qsa_list[0] * qsa_ratio, 0};
-    k.count = k.picked * k.ratio + seq_len - k.first;
-    return k;
-}
-
-__device__ __forceinline__ void fd_split_range(int count, int splits, int min_chunk, int& chunk, int& active_splits) {
-    chunk = max(min_chunk, (count + splits - 1) / splits);
-    active_splits = (count + chunk - 1) / chunk;
-}
-
-__device__ __forceinline__ float fd_block_reduce(float v, float* scratch, bool is_max) {
-    #pragma unroll
-    for (int o = 16; o > 0; o >>= 1) {
-        const float other = __shfl_xor_sync(0xffffffff, v, o);
-        v = is_max ? fmaxf(v, other) : v + other;
-    }
-    const int warp = threadIdx.x / 32, lane = threadIdx.x % 32;
-    __syncthreads();
-    if (lane == 0) scratch[warp] = v;
-    __syncthreads();
-    float r = scratch[0];
-    #pragma unroll
-    for (int w = 1; w < FD_WARPS; ++w) r = is_max ? fmaxf(r, scratch[w]) : r + scratch[w];
-    return r;
-}
 
 __global__ __launch_bounds__(FD_THREADS) void flash_decode_partial_kernel(
     const half* __restrict__ Q, const half* __restrict__ K, const half* __restrict__ V,
@@ -266,6 +224,12 @@ __global__ __launch_bounds__(FD_THREADS) void flash_decode_merge_kernel(
 
 }  // namespace
 
+void launch_flash_decode_merge(const float* partials, half* output, const int32_t* d_seq_len, int num_heads, int head_dim,
+                               int window, int splits, int min_chunk, const int* qsa_list, int qsa_ratio, cudaStream_t stream) {
+    flash_decode_merge_kernel<<<num_heads, FD_THREADS, 0, stream>>>(partials, output, d_seq_len, head_dim, window, splits,
+                                                                    min_chunk, qsa_list, qsa_ratio);
+}
+
 // Reuse the existing FP32 partial merge for the specialized global kernel.
 void launch_attention_flash_decode_merge_dp(const float* partials, half* output, const int32_t* seq,
                                             int splits, int min_chunk, cudaStream_t stream) {
@@ -285,8 +249,8 @@ void launch_attention_flash_decode_dp(
     flash_decode_partial_kernel<<<dim3(num_heads, splits), FD_THREADS, 0, stream>>>(
         q, k_cache, v_cache, partials, d_seq_len, num_heads, num_kv_heads, head_dim,
         scale, window_size, cache_slots, splits, min_chunk, qsa_list, qsa_ratio);
-    flash_decode_merge_kernel<<<num_heads, FD_THREADS, 0, stream>>>(
-        partials, output, d_seq_len, head_dim, window_size, splits, min_chunk, qsa_list, qsa_ratio);
+    launch_flash_decode_merge(partials, output, d_seq_len, num_heads, head_dim, window_size, splits, min_chunk, qsa_list,
+                              qsa_ratio, stream);
 }
 
 }  // namespace kernels

@@ -58,31 +58,6 @@ static bool stdin_ready(int timeout_ms) {
 using namespace helios;
 
 // ============================================================================
-// KV CACHE REGISTRATION (igual que test_generate_kv)
-// ============================================================================
-
-static void register_kv_cache(Engine& engine, KVCache& cache, const std::string& prefix) {
-    const auto& cfg = cache.config();
-    for (uint32_t layer = 0; layer < cfg.num_layers; layer++) {
-        std::string k_name = prefix + ".layer" + std::to_string(layer) + ".k";
-        std::string v_name = prefix + ".layer" + std::to_string(layer) + ".v";
-
-        TensorInfo k_info;
-        k_info.ptr = cache.k_cache(layer);
-        k_info.shape = {cfg.max_batch_size, cfg.max_seq_len, cfg.num_kv_heads, cfg.head_dim};
-        k_info.dtype = dtype::FP16();
-        k_info.size_bytes = cfg.max_batch_size * cfg.max_seq_len * cfg.num_kv_heads * cfg.head_dim * sizeof(half);
-        k_info.owns_memory = false;
-
-        TensorInfo v_info = k_info;
-        v_info.ptr = cache.v_cache(layer);
-
-        engine.tensors().register_tensor(k_name, k_info);
-        engine.tensors().register_tensor(v_name, v_info);
-    }
-}
-
-// ============================================================================
 // MEMORIA EPISÓDICA — nivel 1: destilar al cierre, recordar al arrancar
 // ============================================================================
 // Al /salir, el propio modelo resume la sesión y se guarda con fecha.
@@ -530,15 +505,10 @@ int main(int argc, char** argv) {
         };
 
         // --- KV cache ---
-        KVCacheConfig kv_config;
-        kv_config.num_layers = model_config.num_hidden_layers();
-        kv_config.num_kv_heads = model_config.num_key_value_heads();
-        kv_config.head_dim = model_config.head_dim();
-        kv_config.max_batch_size = 1;
         // HELIOS_CTX permite ajustarlo al modelo: un 8B deja menos VRAM libre
         // para el cache. Con compactación en caliente, un contexto menor solo
         // significa que la conversación respira más a menudo, no que muera.
-        kv_config.max_seq_len = (uint32_t)std::max(512,
+        const uint32_t kv_seq_len = (uint32_t)std::max(512,
             (getenv("HELIOS_CTX") ? atoi(getenv("HELIOS_CTX")) : 4096));
         KVCache kv_cache;
         Gemma4KVCache gemma_kv_cache;
@@ -546,15 +516,17 @@ int main(int argc, char** argv) {
         if (is_gemma4) {
             if (!gemma_kv_cache.allocate(loader.gemma4_config(),
                                           model_config.num_key_value_heads(), 1,
-                                          kv_config.max_seq_len)) {
+                                          kv_seq_len)) {
                 throw std::runtime_error("Gemma 4 heterogeneous KV alloc failed");
             }
             gemma_kv_cache.register_tensors(engine, kv_prefix);
         } else {
-            if (!kv_cache.allocate(kv_config)) {
+            if (!kv_cache.allocate(KVCache::uniform(model_config.num_hidden_layers(),
+                                                    model_config.num_key_value_heads(),
+                                                    model_config.head_dim(), kv_seq_len), kv_seq_len)) {
                 throw std::runtime_error("KV alloc failed");
             }
-            register_kv_cache(engine, kv_cache, kv_prefix);
+            kv_cache.register_tensors(engine, kv_prefix);
         }
 
         auto cache_position = [&]() -> uint32_t {
@@ -574,7 +546,7 @@ int main(int argc, char** argv) {
         };
         auto cache_total_bytes = [&]() -> size_t {
             return is_gemma4 ? gemma_kv_cache.total_bytes()
-                             : kv_config.total_bytes();
+                             : kv_cache.total_bytes();
         };
 
         GraphBuilder gb;
@@ -689,7 +661,7 @@ int main(int argc, char** argv) {
             if (!cb_built) {
                 if (is_gemma4) {
                     const KVCacheParams params{
-                        kv_prefix, position, kv_config.max_seq_len};
+                        kv_prefix, position, kv_seq_len};
                     cb = gb.gemma4().build_forward_cached(
                         engine, model_config, loader.gemma4_config(), arch,
                         "input_tokens", 1, 1, params);
@@ -697,7 +669,7 @@ int main(int argc, char** argv) {
                     cb = gb.build_forward_cached(engine, model_config, arch,
                                                  "input_tokens", 1, 1,
                                                  kv_prefix, position,
-                                                 kv_config.max_seq_len);
+                                                 kv_seq_len);
                 }
                 cb_built = true;
                 engine.execute(cb);
@@ -742,7 +714,7 @@ int main(int argc, char** argv) {
                 CommandBuffer pcb;
                 if (is_gemma4) {
                     const KVCacheParams params{
-                        kv_prefix, position, kv_config.max_seq_len};
+                        kv_prefix, position, kv_seq_len};
                     pcb = gb.gemma4().build_forward_cached(
                         engine, model_config, loader.gemma4_config(), arch,
                         "input_tokens", 1, static_cast<uint32_t>(n), params);
@@ -750,7 +722,7 @@ int main(int argc, char** argv) {
                     pcb = gb.build_forward_cached(
                         engine, model_config, arch, "input_tokens", 1,
                         static_cast<uint32_t>(n), kv_prefix, position,
-                        kv_config.max_seq_len);
+                        kv_seq_len);
                 }
                 engine.execute(pcb);
                 engine.sync();
@@ -839,7 +811,7 @@ int main(int argc, char** argv) {
             // → compactaba en cada turno y la conversación no avanzaba nunca.
             // Tope: ~1/4 del contexto (≈3 caracteres por token).
             std::string memories = load_memories(
-                std::min<size_t>(3000, (size_t)kv_config.max_seq_len * 3 / 4));
+                std::min<size_t>(3000, (size_t)kv_seq_len * 3 / 4));
             if (!memories.empty()) {
                 sys_text += "\n\nMEMORIA DE ESTA RELACIÓN. Son registros sobre "
                             "la persona actual y sesiones compartidas con " + person +
@@ -924,7 +896,7 @@ int main(int argc, char** argv) {
         // mecanismo "reflexión a coste cero" del CK v4. ---
         auto reflect_and_capture = [&](const std::string& user_msg,
                                        const std::string& reply) {
-            if (cache_position() + 300 >= kv_config.max_seq_len) return;
+            if (cache_position() + 300 >= kv_seq_len) return;
             const uint32_t saved_pos = cache_position();
 
             std::vector<int32_t> r_ids;
@@ -978,7 +950,7 @@ int main(int argc, char** argv) {
                 if (rthink && ((think_close && rx == *think_close) ||
                                piece.find("</think>") != std::string::npos)) rthink = false;
                 rx = forward_one(rx);
-                if (cache_position() >= kv_config.max_seq_len - 2) break;
+                if (cache_position() >= kv_seq_len - 2) break;
             }
 
             cache_rewind(saved_pos);  // la reflexión no existió
@@ -1088,7 +1060,7 @@ int main(int argc, char** argv) {
                                piece.find("</think>") != std::string::npos)) dthink = false;
                 dcount++;
                 nx = forward_one(nx);
-                if (cache_position() >= kv_config.max_seq_len - 2) break;
+                if (cache_position() >= kv_seq_len - 2) break;
             }
             while (!summary.empty() &&
                    (summary.front() == '\n' || summary.front() == ' '))
@@ -1200,7 +1172,7 @@ int main(int argc, char** argv) {
 
         std::cout << "\nComandos: /fast · /colega · /trabajo · /normal · /memoria · /recuerda <nota> · /lee <archivo> · /pegar · /salir" << std::endl;
         std::cout << "          (\"guarda en memoria: X\" también escribe a disco de verdad)" << std::endl;
-        std::cout << "Contexto: " << kv_config.max_seq_len << " posiciones\n" << std::endl;
+        std::cout << "Contexto: " << kv_seq_len << " posiciones\n" << std::endl;
 
         const bool interactive = platform::stdin_is_tty();
         std::string line;
@@ -1227,7 +1199,7 @@ int main(int argc, char** argv) {
                     if (!more.empty() && more[0] == '/') { pending_cmd = more; break; }
                     line += "\n" + more;
                     joined++;
-                    if (line.size() > (size_t)kv_config.max_seq_len * 2) {
+                    if (line.size() > (size_t)kv_seq_len * 2) {
                         std::cout << "\033[33m(pegote truncado al tamaño del contexto)\033[0m\n";
                         break;
                     }
@@ -1377,7 +1349,7 @@ int main(int argc, char** argv) {
                 std::string doc = dss.str();
                 // Proporcional al contexto (~3 chars/token, dejando sitio a
                 // prefijo y respuesta): con ctx 2048, 9000 chars no caben.
-                const size_t DOC_MAX = (size_t)kv_config.max_seq_len * 2;
+                const size_t DOC_MAX = (size_t)kv_seq_len * 2;
                 if (doc.size() > DOC_MAX) {
                     doc = doc.substr(0, DOC_MAX);
                     std::cout << "\033[33m(documento truncado a " << DOC_MAX
@@ -1400,7 +1372,7 @@ int main(int argc, char** argv) {
                     pasted += pl + "\n";
                 }
                 if (pasted.empty()) { std::cout << "(nada pegado)\n" << std::endl; continue; }
-                const size_t PASTE_MAX = (size_t)kv_config.max_seq_len * 2;
+                const size_t PASTE_MAX = (size_t)kv_seq_len * 2;
                 if (pasted.size() > PASTE_MAX) {
                     pasted = pasted.substr(0, PASTE_MAX);
                     std::cout << "\033[33m(texto truncado a " << PASTE_MAX << " caracteres)\033[0m\n";
@@ -1441,8 +1413,8 @@ int main(int argc, char** argv) {
             // CADA turno (el prefijo ya ocupa ~850) — la conversación no
             // avanzaba nunca y el modelo repetía su respuesta anterior.
             const uint32_t compact_margin =
-                std::min<uint32_t>(1200, kv_config.max_seq_len / 3);
-            if (cache_position() + compact_margin > kv_config.max_seq_len) {
+                std::min<uint32_t>(1200, kv_seq_len / 3);
+            if (cache_position() + compact_margin > kv_seq_len) {
                 std::cout << "\033[90m(reorganizando recuerdos..." << std::flush;
                 // Orden nuevo: la destilación resetea el KV y trabaja sobre la
                 // transcripción en RAM, así que siempre tiene sitio.
@@ -1467,7 +1439,7 @@ int main(int argc, char** argv) {
                 }
                 prefill_prefix(notes, exch, false);
                 std::cout << " hecho — contexto " << cache_position()
-                          << "/" << kv_config.max_seq_len << ")\033[0m" << std::endl;
+                          << "/" << kv_seq_len << ")\033[0m" << std::endl;
             }
 
             // --- REGISTRO: histéresis de dos señales seguidas ---
@@ -1581,8 +1553,8 @@ int main(int argc, char** argv) {
             // basura. La compactación previa no basta — mira la posición
             // ANTES del turno, no su tamaño.
             const uint32_t RESERVE_GEN = 320;   // hueco mínimo para responder
-            uint32_t room = (kv_config.max_seq_len > cache_position() + RESERVE_GEN)
-                          ? kv_config.max_seq_len - cache_position() - RESERVE_GEN
+            uint32_t room = (kv_seq_len > cache_position() + RESERVE_GEN)
+                          ? kv_seq_len - cache_position() - RESERVE_GEN
                           : 0;
             size_t required_turn_tokens = turn_ids.size();
             if (turn_has_attachment && loader.has_gemma4_vision_config()) {
@@ -1598,8 +1570,8 @@ int main(int argc, char** argv) {
                 cache_reset();
                 sampler.clear_context();
                 prefill_prefix(notes, "", false);
-                room = (kv_config.max_seq_len > cache_position() + RESERVE_GEN)
-                     ? kv_config.max_seq_len - cache_position() - RESERVE_GEN
+                room = (kv_seq_len > cache_position() + RESERVE_GEN)
+                     ? kv_seq_len - cache_position() - RESERVE_GEN
                      : 0;
             }
             if (turn_has_attachment && required_turn_tokens > room) {
@@ -1635,7 +1607,7 @@ int main(int argc, char** argv) {
                 if (!multimodal_adapter ||
                     !multimodal_adapter->prefill(
                         multimodal_turn,
-                        {kv_prefix, position, kv_config.max_seq_len},
+                        {kv_prefix, position, kv_seq_len},
                         prefill_result, &prefill_error)) {
                     std::cout << "\033[33m(no pude procesar la imagen: "
                               << prefill_error << ")\033[0m\n";
@@ -1858,7 +1830,7 @@ int main(int argc, char** argv) {
                 gen_count++;
                 if (contract_stop) break;
                 next = forward_one(next);
-                if (cache_position() >= kv_config.max_seq_len - 2) break;
+                if (cache_position() >= kv_seq_len - 2) break;
             }
 
             // CERRAR EL TURNO: el token terminal muestreado todavía no ha
@@ -1895,7 +1867,7 @@ int main(int argc, char** argv) {
                       << (think_cut ? " · pensamiento cortado" : "")
                       << " · prefill " << (int)prefill_ms << "ms"
                       << " · " << (gen_s > 0 ? (int)(gen_count / gen_s) : 0) << " tok/s"
-                      << " · ctx " << cache_position() << "/" << kv_config.max_seq_len
+                      << " · ctx " << cache_position() << "/" << kv_seq_len
                       << "]\033[0m" << std::endl;
 
             // Transcripción en RAM: sobrevive a cualquier reset del KV
@@ -1909,7 +1881,7 @@ int main(int argc, char** argv) {
                 // Ring de los últimos intercambios (sobreviven a la compactación)
                 recent_turns.push_back({clean, last_reply});
                 const size_t KEEP_TURNS =
-                    kv_config.max_seq_len >= 3072 ? 3 : 2;
+                    kv_seq_len >= 3072 ? 3 : 2;
                 while (recent_turns.size() > KEEP_TURNS)
                     recent_turns.erase(recent_turns.begin());
                 const size_t MAXTR = 8000;

@@ -5,6 +5,7 @@
 #include "model_family.hpp"
 #include "auto_window.hpp"
 #include "expert_memory.hpp"
+#include "kv_format.hpp"
 #include "gemma4_validator.hpp"
 #include "qsa_state.hpp"
 #include "qwen35_vision_adapter.hpp"
@@ -196,7 +197,8 @@ public:
         // fijo, ya reservado (3 de cada 4 capas en el 9B).
         uint64_t cached = 0;
         for (uint32_t l = 0; l < s.arch.num_layers; ++l) cached += s.arch.is_linear(l) ? 0 : 1;
-        return 2ull * cached * s.model_config.num_key_value_heads() * s.model_config.head_dim() * n * sizeof(half) +
+        const uint32_t heads = s.model_config.num_key_value_heads(), dim = s.model_config.head_dim();
+        return 2ull * cached * kv_row_bytes(kv_format_for(heads, dim, requested_kv_format()), heads, dim) * n +
                QsaState::bytes_per_token(s.arch) * n;   // el indexador QSA del Qwen4
     }
 
@@ -280,7 +282,7 @@ public:
 
     uint64_t session_bytes(const ModelState& s, uint32_t n) const override {
         return Gemma4KVCache::bytes_required(s.loader.gemma4_config(), s.model_config.num_key_value_heads(), 1, n,
-                                             max_prefill_tanda(s.loader, true));
+                                             max_prefill_tanda(s.loader, true), requested_kv_format());
     }
 
     std::unique_ptr<SessionState> make_session_state(const SessionModel& model) const override {

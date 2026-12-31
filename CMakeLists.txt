@@ -225,10 +225,13 @@ set(KERNEL_SOURCES
     kernels/attention/attention_decode.cu
     kernels/attention/qsa.cu
     kernels/attention/kv_cache.cu
+    kernels/attention/kv8.cu
+    kernels/attention/attention_flash_decode_kv8.cu
     kernels/attention/attention_flash_decode.cu
     kernels/attention/attention_global_grouped.cu
     kernels/attention/attention_prefill_gemm.cu
     kernels/attention/attention_prefill_flash.cu
+    kernels/attention/attention_prefill_flash_hd128.cu
     # kernels/moe/
     kernels/moe/moe.cu
     kernels/moe/moe_split.cu

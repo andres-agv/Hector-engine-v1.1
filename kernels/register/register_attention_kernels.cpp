@@ -192,6 +192,23 @@ void register_attention_kernels(Engine& engine) {
                 if (!v || !kc || !vc) {
                     throw std::runtime_error("QK_NORM_ROPE: missing kv cache tensors");
                 }
+                if (kc->dtype == dtype::KV8()) {
+                    // En 8 bits la K se guarda entera después de rotarla: dos lanzamientos.
+                    const int32_t* d_position = dev_pos ? engine.device_cache_pos() : nullptr;
+                    if (d_position) {
+                        launch_qk_norm_rope_fp16_dp(as_fp16(q), as_fp16(k), as_fp16_const(qw), as_fp16_const(kw), 1, seq_len, H,
+                                                    KVH, HD, rotary_dim, d_position, eps, theta, scaling_factor, ctx.stream,
+                                                    positions3, axes3_limit);
+                    } else {
+                        launch_qk_norm_rope_fp16(as_fp16(q), as_fp16(k), as_fp16_const(qw), as_fp16_const(kw), 1, seq_len, H,
+                                                 KVH, HD, rotary_dim, offset, eps, theta, scaling_factor, ctx.stream,
+                                                 positions3, axes3_limit);
+                    }
+                    launch_kv8_store(as_fp16_const(k), as_fp16_const(v), static_cast<uint8_t*>(kc->ptr),
+                                     static_cast<uint8_t*>(vc->ptr), int(seq_len), int(KVH), int(HD),
+                                     int(cmd.get<uint32_t>("max_seq_len", 4096)), int(offset), d_position, ctx.stream);
+                    return;
+                }
                 launch_qk_norm_rope_kv_fp16(
                     as_fp16(q), as_fp16(k), as_fp16_const(v),
                     as_fp16_const(qw), as_fp16_const(kw),
@@ -244,6 +261,10 @@ void register_attention_kernels(Engine& engine) {
             (!cmd.get<uint32_t>("flash_splits", 0) || !cmd.get<uint32_t>("device_pos", 0) || !engine.has_device_cache_pos())) {
             throw std::runtime_error("ATTENTION_CACHED: QSA needs the flash decode");
         }
+        const bool kv8 = k_cache->dtype == dtype::KV8();
+        if (kv8 && (!cmd.get<uint32_t>("flash_splits", 0) || !cmd.get<uint32_t>("device_pos", 0) || !engine.has_device_cache_pos())) {
+            throw std::runtime_error("ATTENTION_CACHED: the 8-bit KV needs the flash decode");
+        }
         // device_pos: total_seq leído de device (permite CUDA Graph capture-once)
         if (cmd.get<uint32_t>("device_pos", 0) && engine.has_device_cache_pos()) {
             if (const uint32_t splits = cmd.get<uint32_t>("flash_splits", 0)) {
@@ -255,7 +276,7 @@ void register_attention_kernels(Engine& engine) {
                 // Grouped decode uses a linear cache; retain the generic path
                 // for other geometries or an explicitly smaller ring allocation.
                 const uint32_t slots = cache_slots ? cache_slots : max_seq_len;
-                if (cmd.get<uint32_t>("flash_grouped", 0) && !cmd.get<uint32_t>("qsa_ratio", 0) && device_has_m16n8k16() &&
+                if (!kv8 && cmd.get<uint32_t>("flash_grouped", 0) && !cmd.get<uint32_t>("qsa_ratio", 0) && device_has_m16n8k16() &&
                     num_heads == 16 && num_kv_heads == 1 && head_dim == 512 && window_size == 0 &&
                     slots >= max_seq_len) {
                     launch_attention_global_grouped_dp(
@@ -270,6 +291,17 @@ void register_attention_kernels(Engine& engine) {
                 TensorInfo* qsa = qsa_ratio ? ctx.in(4) : nullptr;
                 if (qsa_ratio && (!qsa || qsa->dtype != dtype::INT32())) {
                     throw std::runtime_error("ATTENTION_CACHED: missing QSA list");
+                }
+                if (kv8) {
+                    if (!launch_attention_flash_decode_kv8_dp(
+                            as_fp16_const(q), static_cast<const uint8_t*>(k_cache->ptr), static_cast<const uint8_t*>(v_cache->ptr),
+                            as_fp16(output), static_cast<float*>(partials->ptr), engine.device_total_seq(), num_heads,
+                            num_kv_heads, head_dim, scale, window_size, int(slots), static_cast<int>(splits),
+                            static_cast<int>(cmd.get<uint32_t>("flash_min_chunk", 64)), ctx.stream,
+                            qsa ? static_cast<const int*>(qsa->ptr) : nullptr, int(qsa_ratio ? qsa_ratio : 4))) {
+                        throw std::runtime_error("ATTENTION_CACHED: unsupported head geometry for the 8-bit KV");
+                    }
+                    return;
                 }
                 launch_attention_flash_decode_dp(
                     as_fp16_const(q), as_fp16_const(k_cache), as_fp16_const(v_cache),
@@ -338,6 +370,30 @@ void register_attention_kernels(Engine& engine) {
             uint32_t cache_slots = cmd.get<uint32_t>("cache_slots", 0);
             const uint32_t bidir_begin = cmd.get<uint32_t>("bidir_begin", 0);
             const uint32_t bidir_end = cmd.get<uint32_t>("bidir_end", 0);
+            if (k_cache->dtype == dtype::KV8()) {
+                const uint32_t ratio = cmd.get<uint32_t>("qsa_ratio", 0);
+                TensorInfo* mask = ratio ? ctx.in(3) : nullptr;
+                if (cmd.get<uint32_t>("key_limit", 0) || (ratio && (!mask || mask->dtype != dtype::INT32() ||
+                    mask->numel() < size_t(seq_new) * mask->shape.back()))) {
+                    throw std::runtime_error("ATTENTION_PREFILL_CACHED: 8-bit KV with a key limit or without its QSA mask");
+                }
+                const uint8_t* k8 = static_cast<const uint8_t*>(k_cache->ptr);
+                const uint8_t* v8 = static_cast<const uint8_t*>(v_cache->ptr);
+                const int slots = int(cache_slots ? cache_slots : max_seq_len);
+                if (!ratio && engine.config().attention.flash_prefill &&
+                    launch_attention_prefill_flash_kv8(as_fp16_const(q), k8, v8, as_fp16(output), int(seq_new), int(past_len),
+                        int(num_heads), int(num_kv_heads), int(head_dim), scale, int(window_size), ctx.stream, slots,
+                        int(bidir_begin), int(bidir_end))) {
+                    return;
+                }
+                if (!launch_attention_prefill_gemm_kv8(as_fp16_const(q), k8, v8, as_fp16(output), int(seq_new), int(past_len),
+                        int(num_heads), int(num_kv_heads), int(head_dim), int(max_seq_len), scale, int(window_size), ctx.stream,
+                        slots, int(bidir_begin), int(bidir_end), mask ? static_cast<const uint32_t*>(mask->ptr) : nullptr,
+                        mask ? int(mask->shape.back()) : 0, int(ratio ? ratio : 4))) {
+                    throw std::runtime_error("ATTENTION_PREFILL_CACHED: the 8-bit KV needs the GEMM prefill");
+                }
+                return;
+            }
             // QSA del Qwen4 (qsa.cu): la máscara de grupos de cada fila, cuarta entrada. Solo la
             // entiende el prefill por GEMM.
             if (const uint32_t ratio = cmd.get<uint32_t>("qsa_ratio", 0)) {
@@ -468,6 +524,14 @@ void register_attention_kernels(Engine& engine) {
             if (k_new->shape.size() >= 3) batch = k_new->shape[0];
         }
         
+        if (k_cache->dtype == dtype::KV8()) {
+            if (batch != 1) throw std::runtime_error("KV_CACHE_UPDATE: the 8-bit KV has no batches");
+            const bool dev_pos = cmd.get<uint32_t>("device_pos", 0) && engine.has_device_cache_pos();
+            launch_kv8_store(as_fp16_const(k_new), as_fp16_const(v_new), static_cast<uint8_t*>(k_cache->ptr),
+                             static_cast<uint8_t*>(v_cache->ptr), seq_len, int(kv_heads), int(head_dim), int(max_seq_len),
+                             int(position), dev_pos ? engine.device_cache_pos() : nullptr, ctx.stream);
+            return;
+        }
         // device_pos: position leído de device (permite CUDA Graph capture-once)
         if (cmd.get<uint32_t>("device_pos", 0) && engine.has_device_cache_pos()) {
             launch_kv_cache_update_dp(

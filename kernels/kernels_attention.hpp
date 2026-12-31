@@ -172,5 +172,26 @@ void launch_attention_flash_decode_dp(
     int head_dim, float scale, int window_size, int cache_slots, int splits,
     int min_chunk, cudaStream_t stream, const int* qsa_list = nullptr, int qsa_ratio = 4);
 
+// El KV en 8 bits (kv8.cuh, src/core/kv_format.hpp): las filas de `kv_heads * head_dim` valores son múltiplo de 256.
+// Guardar filas FP16 nuevas (anillo; la posición, de `d_position` si no es nulo) y devolver filas a FP16.
+void launch_kv8_store(const half* new_k, const half* new_v, uint8_t* k_cache, uint8_t* v_cache, int rows, int kv_heads,
+                      int head_dim, int slots, int position, const int32_t* d_position, cudaStream_t stream);
+void launch_kv8_expand(const uint8_t* cache, half* out, int rows, int row_values, cudaStream_t stream);
+// Los mismos kernels de arriba leyendo de esa caché. false: geometría o GPU que no llevan (el GEMM las lleva todas).
+bool launch_attention_flash_decode_kv8_dp(
+    const half* q, const uint8_t* k_cache, const uint8_t* v_cache, half* output, float* partials,
+    const int32_t* d_seq_len, int num_heads, int num_kv_heads, int head_dim, float scale, int window_size,
+    int cache_slots, int splits, int min_chunk, cudaStream_t stream, const int* qsa_list = nullptr, int qsa_ratio = 4);
+bool launch_attention_prefill_flash_kv8(
+    const half* q, const uint8_t* k_cache, const uint8_t* v_cache, half* output, int seq_new, int past_len, int num_heads,
+    int num_kv_heads, int head_dim, float scale, int window_size, cudaStream_t stream, int cache_slots,
+    int bidir_begin = 0, int bidir_end = 0);
+bool launch_attention_prefill_gemm_kv8(
+    const half* q, const uint8_t* k_cache, const uint8_t* v_cache, half* output,
+    int seq_new, int past_len, int num_heads, int num_kv_heads, int head_dim,
+    int max_seq_len, float scale, int window_size, cudaStream_t stream, int cache_slots,
+    int bidir_begin = 0, int bidir_end = 0,
+    const uint32_t* qsa_mask = nullptr, int qsa_words = 0, int qsa_ratio = 4);
+
 } // namespace kernels
 } // namespace helios
