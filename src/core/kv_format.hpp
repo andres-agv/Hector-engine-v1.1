@@ -15,12 +15,12 @@ namespace helios {
 
 enum class KvFormat { Fp16, Kv8 };
 
-// HELIOS_KV=fp16|kv8.
+// HELIOS_KV=fp16|kv8. Sin nada, 8 bits: la calidad es la de FP16 (medida en cinco modelos, 2026-12-31).
 inline KvFormat requested_kv_format() {
     const char* value = std::getenv("HELIOS_KV");
     const std::string name = value ? value : "";
-    if (name.empty() || name == "fp16") return KvFormat::Fp16;
-    if (name == "kv8") return KvFormat::Kv8;
+    if (name == "fp16") return KvFormat::Fp16;
+    if (name.empty() || name == "kv8") return KvFormat::Kv8;
     throw std::runtime_error("HELIOS_KV solo admite fp16 o kv8, no '" + name + "'");
 }
 

@@ -81,6 +81,10 @@ def main():
         if extra:
             extra["CUDA_VISIBLE_DEVICES"] = os.environ.get("CUDA_VISIBLE_DEVICES", "0").split(",")[0]
         reference, error, _ = run(exe, model, slots, "reserva", **extra)
+        # Un modelo de verdad elige más expertos por token que el sintético: se dobla hasta que cargue.
+        while error and "más huecos de caché" in error and int(slots) < 96:
+            slots = str(int(slots) * 2)
+            reference, error, _ = run(exe, model, slots, "reserva", **extra)
         if error or len(reference) != len(PROMPTS):
             raise AssertionError(f"{name}, reserva: {error}")
         ram = {"HELIOS_RAM_RESERVA_MB": "0", "HELIOS_RAM_DISPONIBLE_MB": "1", "HELIOS_PLE_TABLA": "directa"}
