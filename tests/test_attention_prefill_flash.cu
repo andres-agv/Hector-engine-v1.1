@@ -19,10 +19,11 @@ static float rnd(uint32_t& s) { s = 1664525u * s + 1013904223u; return float((s 
 struct Geometry { const char* name; int heads, kvh, hd, window, slots; };
 
 int main(int argc, char** argv) {
-    if (!helios::kernels::device_has_m16n8k16()) {
-        printf("SKIP: esta GPU no tiene mma m16n8k16\n");
+    if (!device_has_mma_turing()) {
+        printf("SKIP: esta GPU no tiene mma\n");
         return 0;
     }
+    const bool wide = device_has_m16n8k16();   // Turing only has the head_dim 128 kernel
     const bool bench = argc > 1 && std::string(argv[1]) == "bench";
     const Geometry geometries[] = {
         {"qwen3-8b", 32, 8, 128, 0, 16896},
@@ -44,6 +45,7 @@ int main(int argc, char** argv) {
     bool ok = true;
     cudaStream_t st; ck(cudaStreamCreate(&st));
     for (const auto& g : geometries) for (const auto& c : cases) {
+        if (g.hd != 128 && !wide) continue;
         if (g.window == 0 && c.past + c.seq > g.slots) continue;
         if (g.window > 0 && g.window + c.seq > g.slots) continue;  // the ring could not hold the chunk
         const size_t qn = size_t(c.seq) * g.heads * g.hd, kn = size_t(g.slots) * g.kvh * g.hd;
@@ -126,6 +128,7 @@ int main(int argc, char** argv) {
         {"gemma12b-global", 16, 1, 512, 0, 16896, 100, 300, 110, 390},
     };
     for (const auto& c : blocks) {
+        if (!wide) break;
         const size_t qn = size_t(c.seq) * c.heads * c.hd, kn = size_t(c.slots) * c.kvh * c.hd;
         std::vector<half> q(qn), k(kn), v(kn), o(qn);
         uint32_t seed = 11 + c.hd + c.past;
