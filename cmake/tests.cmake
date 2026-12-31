@@ -60,6 +60,9 @@ add_test(NAME mini_json COMMAND test_mini_json)
 # HQ3.1 additive dtype/layout and CUDA GEMV
 helios_test(HQ31Test test_hq31 tests/test_hq31.cu)
 
+# FQ4 (fq4_g256, Muse Glimmer): the INT8 rows and the product against a CPU version
+helios_test(FQ4MatmulTest test_fq4 tests/test_fq4.cu)
+
 # HQ3.1 with groups of 16 (hq31_g16): dequantization, GEMV and cuBLAS against a CPU decoder
 helios_test(HQ31G16Test test_hq31_g16 tests/test_hq31_g16.cu)
 helios_test(HQ31OrdenTest test_hq31_orden tests/test_hq31_orden.cu)

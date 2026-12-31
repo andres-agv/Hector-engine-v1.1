@@ -209,6 +209,7 @@ set(KERNEL_SOURCES
     kernels/matmul/linear.cu
     kernels/matmul/gemv_fp16.cu
     kernels/matmul/head_lora.cu
+    kernels/matmul/matmul_fq4.cu
     kernels/matmul/matmul_hq31.cu
     kernels/matmul/hqs_tune.cu
     kernels/matmul/matmul_hq41_hq51.cu

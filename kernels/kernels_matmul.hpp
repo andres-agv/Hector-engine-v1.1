@@ -86,6 +86,13 @@ void launch_embedding_hqs_v3(const int32_t*, const uint8_t*, half*, int batch, i
 void launch_dequant_hqs_v3(const uint8_t*, half*, int K, int N,
                            int bits, int group, cudaStream_t stream = nullptr);
 
+// FQ4 (fq4_g256): los 4 bits publicados de Muse Glimmer, 132 B por 256 pesos, con la entrada en INT8 por fila.
+// Primero se cuantiza la entrada, una vez para todas las matrices que la comparten, y luego se multiplica. N,
+// múltiplo de 8; K, de 256.
+size_t fq4_input_bytes(int M, int K);
+void launch_quantize_fq4_input(const half* x, void* input, int M, int K, cudaStream_t stream = nullptr);
+void launch_matmul_fq4(const void* input, const uint8_t* weights, half* out, int M, int K, int N, cudaStream_t stream = nullptr);
+
 // HQS v4 (hq44): affine 4-bit with 5-bit group scales and mins, 152 B per 256 weights.
 void launch_matmul_hq44(const half*, const uint8_t*, half*, int M, int K, int N, cudaStream_t stream = nullptr);
 void launch_dequant_hq44(const uint8_t*, half*, int K, int N, cudaStream_t stream = nullptr);
