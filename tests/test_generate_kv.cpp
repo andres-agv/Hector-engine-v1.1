@@ -17,29 +17,6 @@
 
 using namespace helios;
 
-// Registrar KV cache como tensores en el engine
-void register_kv_cache(Engine& engine, KVCache& cache, const std::string& prefix) {
-    auto& cfg = cache.config();
-    
-    for (uint32_t layer = 0; layer < cfg.num_layers; layer++) {
-        std::string k_name = prefix + ".layer" + std::to_string(layer) + ".k";
-        std::string v_name = prefix + ".layer" + std::to_string(layer) + ".v";
-        
-        TensorInfo k_info;
-        k_info.ptr = cache.k_cache(layer);
-        k_info.shape = {cfg.max_batch_size, cfg.max_seq_len, cfg.num_kv_heads, cfg.head_dim};
-        k_info.dtype = dtype::FP16();
-        k_info.size_bytes = cfg.max_batch_size * cfg.max_seq_len * cfg.num_kv_heads * cfg.head_dim * sizeof(half);
-        k_info.owns_memory = false;  // KVCache owns it
-        
-        TensorInfo v_info = k_info;
-        v_info.ptr = cache.v_cache(layer);
-        
-        engine.tensors().register_tensor(k_name, k_info);
-        engine.tensors().register_tensor(v_name, v_info);
-    }
-}
-
 int main(int argc, char** argv) {
     if (argc < 2) {
         std::cerr << "Usage: " << argv[0] << " <model.hnf> [prompt] [max_tokens] [temperature]" << std::endl;
@@ -99,28 +76,26 @@ int main(int argc, char** argv) {
         
         // 3. Setup KV cache
         std::cout << ">>> Allocating KV cache..." << std::endl;
-        KVCacheConfig kv_config;
-        kv_config.num_layers = model_config.num_hidden_layers();
-        kv_config.num_kv_heads = model_config.num_key_value_heads();
-        kv_config.head_dim = model_config.head_dim();
-        kv_config.max_batch_size = 1;
-        kv_config.max_seq_len = 4096;  // 576 MB de KV para Qwen3-4B (36L × 8KVH × 128HD)
-        
+        const uint32_t kv_seq_len = 4096;  // 576 MB de KV para Qwen3-4B (36L × 8KVH × 128HD)
+        const std::vector<KvLayer> kv_layers = KVCache::uniform(model_config.num_hidden_layers(),
+            model_config.num_key_value_heads(), model_config.head_dim(), kv_seq_len);
+        const uint64_t kv_bytes = KVCache::bytes_required(kv_layers);
+
         KVCache kv_cache;
-        if (!kv_cache.allocate(kv_config)) {
+        if (!kv_cache.allocate(kv_layers, kv_seq_len)) {
             size_t free_mem, total_mem;
             cudaMemGetInfo(&free_mem, &total_mem);
             std::cerr << "KV cache allocation failed" << std::endl;
-            std::cerr << "  Requested: " << kv_config.total_bytes() / 1024 / 1024 << " MB" << std::endl;
+            std::cerr << "  Requested: " << kv_bytes / 1024 / 1024 << " MB" << std::endl;
             std::cerr << "  Free VRAM: " << free_mem / 1024 / 1024 << " MB" << std::endl;
             throw std::runtime_error("Failed to allocate KV cache");
         }
         
-        std::cout << "  KV cache: " << kv_config.total_bytes() / 1024 / 1024 << " MB" << std::endl;
+        std::cout << "  KV cache: " << kv_bytes / 1024 / 1024 << " MB" << std::endl;
         
         // Register KV cache tensors in engine
         std::string kv_prefix = "_kv";
-        register_kv_cache(engine, kv_cache, kv_prefix);
+        kv_cache.register_tensors(engine, kv_prefix);
         
         // 4. Setup
         GraphBuilder gb;
@@ -190,7 +165,7 @@ int main(int argc, char** argv) {
             std::cout << ">>> HEXOS detectado — publicando telemetria" << std::endl;
             hexos.update_vram_budgets(
                 4096 /* aprox modelo MB; TODO: tamaño real del bloque */,
-                (uint32_t)(kv_config.total_bytes() / 1024 / 1024),
+                (uint32_t)(kv_bytes / 1024 / 1024),
                 0);
         }
         uint64_t hexos_total_tokens = 0;
@@ -217,7 +192,7 @@ int main(int argc, char** argv) {
                 cb = gb.build_forward_cached(
                     engine, model_config, arch,
                     "input_tokens", 1, 1,
-                    kv_prefix, position, kv_config.max_seq_len
+                    kv_prefix, position, kv_seq_len
                 );
                 cb_built = true;
                 engine.execute(cb);

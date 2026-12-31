@@ -50,9 +50,7 @@ public:
     void release() override {
         for (uint32_t l = 0; l < m_.arch.num_layers; ++l) {
             Engine& owner = m_.split && l >= m_.split_boundary ? *m_.secondary_engine : m_.engine;
-            const std::string base = prefix_ + ".layer" + std::to_string(l);
-            owner.tensors().remove(base + ".k");
-            owner.tensors().remove(base + ".v");
+            KVCache::remove_tensors(owner, prefix_, l);
         }
     }
 

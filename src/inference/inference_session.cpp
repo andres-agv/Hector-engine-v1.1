@@ -118,7 +118,7 @@ bool InferenceSession::attach(std::shared_ptr<Model> model, std::string* error,
             : (M.sesiones == 0 ? "_kv" : "_kv_s" + std::to_string(M.sesiones));
         M.sesiones++;
 
-        s.kv_config.max_seq_len = max_seq_len ? std::min(max_seq_len, M.max_seq_len)
+        s.max_seq_len = max_seq_len ? std::min(max_seq_len, M.max_seq_len)
                                               : M.max_seq_len;
         // El estado de la familia del modelo: KV con anillos (Gemma 4) o KV normal y capas
         // lineales (los demás). Es lo único que la sesión elige según el modelo.
@@ -126,7 +126,7 @@ bool InferenceSession::attach(std::shared_ptr<Model> model, std::string* error,
         s.state = M.family->make_session_state(view);
         SessionState::Init init;
         init.prefix = s.kv_prefix;
-        init.max_seq_len = s.kv_config.max_seq_len;
+        init.max_seq_len = s.max_seq_len;
         init.ring_owner = ring_owner ? ring_owner->impl_->state.get() : nullptr;
         if (!s.state->allocate(init, error)) return false;
 
@@ -137,7 +137,7 @@ bool InferenceSession::attach(std::shared_ptr<Model> model, std::string* error,
         s.sampler.set_banned_tokens(M.prompt_only_tokens);
         if (M.seed) s.sampler.set_seed(static_cast<uint64_t>(M.seed));
         s.sample_config = s.build_sampling(-1.0f);
-        s.info.max_seq_len = s.kv_config.max_seq_len;
+        s.info.max_seq_len = s.max_seq_len;
         return true;
     } catch (const std::exception& e) {
         *error = e.what();

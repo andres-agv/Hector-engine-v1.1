@@ -36,19 +36,11 @@ int main(int argc, char** argv) {
     LinearState linear;
     if(arch.has_linear()) linear.allocate(engine,"_kv",arch);
     QsaState qsa; qsa.allocate(engine,"_kv",arch,S+8,1);   // el indexador QSA del Qwen4
-    KVCacheConfig kc;
-    kc.num_layers=config.num_hidden_layers(); kc.num_kv_heads=config.num_key_value_heads();
-    kc.head_dim=config.head_dim(); kc.max_batch_size=1; kc.max_seq_len=S+8;
-    KVCache kv; if(!kv.allocate(kc)){printf("kv fallo\n");return 1;}
-    for(uint32_t l=0;l<kc.num_layers;l++){
-        TensorInfo ki; ki.ptr=kv.k_cache(l);
-        ki.shape={kc.max_batch_size,kc.max_seq_len,kc.num_kv_heads,kc.head_dim};
-        ki.dtype=dtype::FP16(); ki.owns_memory=false;
-        ki.size_bytes=(size_t)kc.max_batch_size*kc.max_seq_len*kc.num_kv_heads*kc.head_dim*2;
-        TensorInfo vi=ki; vi.ptr=kv.v_cache(l);
-        engine.tensors().register_tensor("_kv.layer"+std::to_string(l)+".k",ki);
-        engine.tensors().register_tensor("_kv.layer"+std::to_string(l)+".v",vi);
+    KVCache kv;
+    if(!kv.allocate(KVCache::uniform(config.num_hidden_layers(),config.num_key_value_heads(),config.head_dim(),S+8),S+8)){
+        printf("kv fallo\n");return 1;
     }
+    kv.register_tensors(engine,"_kv");
     const uint32_t V=config.vocab_size();
     void* tk=engine.tensors().allocate_and_register("t",{1,1},dtype::INT32());
     std::vector<int32_t> am(S); std::vector<half> h(V);
@@ -60,7 +52,7 @@ int main(int argc, char** argv) {
             const int32_t row[3]={(int32_t)p,(int32_t)p,(int32_t)p};
             cudaMemcpy(engine.tensors().get("_s.rope3")->ptr,row,sizeof(row),cudaMemcpyHostToDevice);
         }
-        engine.execute(b.build_forward_cached(engine,config,arch,"t",1,1,"_kv",p,kc.max_seq_len));
+        engine.execute(b.build_forward_cached(engine,config,arch,"t",1,1,"_kv",p,S+8));
         engine.sync();
         auto* lg=b.get_logits(engine);
         cudaMemcpy(h.data(),lg->ptr,(size_t)V*2,cudaMemcpyDeviceToHost);

@@ -190,7 +190,7 @@ bool InferenceSession::run_turn(const std::vector<ChatMessage>& messages,
     s.snapshot(true);
     stats->cache_position_before = base;
     stats->cache_position = base;
-    if (base + ids.size() + 8 >= s.kv_config.max_seq_len) {
+    if (base + ids.size() + 8 >= s.max_seq_len) {
         *error_code = "context_full";
         *error = "el turno no cabe en el contexto restante";
         return false;
@@ -264,7 +264,7 @@ bool InferenceSession::run_turn(const std::vector<ChatMessage>& messages,
             // ocupa cientos de puestos: lo que queda por alimentar se vuelve a medir antes de
             // cada trozo de texto, con la posición ya avanzada por los adjuntos.
             const auto no_room = [&](size_t tokens) {
-                if (s.position() + tokens + 8 < s.kv_config.max_seq_len) return false;
+                if (s.position() + tokens + 8 < s.max_seq_len) return false;
                 *error_code = "context_full";
                 *error = "el turno no cabe en el contexto restante";
                 if (s.position() != base) s.rewind(base);
@@ -324,7 +324,7 @@ bool InferenceSession::run_turn(const std::vector<ChatMessage>& messages,
                     break;
                 }
                 if (!s.multimodal->prefill(turn, {s.kv_prefix, s.position(),
-                                                  s.kv_config.max_seq_len},
+                                                  s.max_seq_len},
                                            pr, &verr)) {
                     *error_code = "attachment_prefill_failed";
                     *error = verr;
@@ -459,7 +459,7 @@ bool InferenceSession::run_turn(const std::vector<ChatMessage>& messages,
             const bool may_cut = s.think_close && (in_think || inline_think ||
                                                    (s.think_open && next == *s.think_open));
             const size_t cut_room = may_cut ? wrap_up.size() + s.M.think_cut_tail.size() + 2 : 0;
-            if (s.position() + 4 + cut_room >= s.kv_config.max_seq_len) {
+            if (s.position() + 4 + cut_room >= s.max_seq_len) {
                 *reason = FinishReason::ContextFull;
                 break;
             }
@@ -566,10 +566,10 @@ bool InferenceSession::run_turn(const std::vector<ChatMessage>& messages,
         // pone él el cierre.
         const bool forzado = (*reason != FinishReason::Eos) || think_cut;
         if (gen.close_turn && (natural_stop || forzado)) {
-            if (s.position() + 2 < s.kv_config.max_seq_len) {
+            if (s.position() + 2 < s.max_seq_len) {
                 (void)s.forward_one(s.turn_end, stream);
                 for (int32_t t : s.tokenizer->encode(s.M.chat.turn_separator, false, false)) {
-                    if (s.position() + 2 >= s.kv_config.max_seq_len) break;
+                    if (s.position() + 2 >= s.max_seq_len) break;
                     (void)s.forward_one(t, stream);
                 }
             }
