@@ -26,7 +26,7 @@ public:
         // El anillo de las capas deslizantes guarda ventana + la tanda más grande que esta sesión
         // va a empujar de una vez: la misma que dimensionó la memoria de trabajo del modelo.
         if (!cache_.allocate(gemma, heads, 1, max_seq_len_, m_.max_prefill, owner ? &owner->cache_ : nullptr, 0,
-                             m_.split ? m_.split_boundary : std::numeric_limits<uint32_t>::max())) {
+                             m_.split ? m_.split_boundary : std::numeric_limits<uint32_t>::max(), requested_kv_format())) {
             *error = "no pude reservar el KV heterogeneo de Gemma 4";
             return false;
         }
@@ -36,7 +36,7 @@ public:
             on_secondary([&](Engine& second) {
                 allocated = secondary_cache_.allocate(gemma, heads, 1, max_seq_len_, m_.max_prefill,
                                                       owner ? &owner->secondary_cache_ : nullptr, m_.split_boundary,
-                                                      m_.arch.num_layers);
+                                                      m_.arch.num_layers, requested_kv_format());
                 if (allocated) secondary_cache_.register_tensors(second, prefix_);
             });
             if (!allocated) {

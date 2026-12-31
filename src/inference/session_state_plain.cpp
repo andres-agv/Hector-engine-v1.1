@@ -144,7 +144,7 @@ private:
     bool reserve(KVCache& cache, Engine& owner, uint32_t first, uint32_t end) {
         const uint32_t kv_heads = m_.model_config.num_key_value_heads(), head_dim = m_.model_config.head_dim();
         std::vector<KvLayer> layers = KVCache::uniform(m_.arch.num_layers, kv_heads, head_dim, max_seq_len_,
-                                                       kv_format_for(kv_heads, head_dim));
+                                                       kv_format_for(kv_heads, head_dim, requested_kv_format()));
         for (uint32_t l = 0; l < m_.arch.num_layers; ++l) layers[l].hosted = l >= first && l < end && !m_.arch.is_linear(l);
         if (!cache.allocate(std::move(layers), max_seq_len_)) return false;
         cache.register_tensors(owner, prefix_);

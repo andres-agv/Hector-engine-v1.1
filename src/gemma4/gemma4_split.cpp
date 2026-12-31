@@ -202,7 +202,8 @@ Gemma4Placement gemma4_placement(const HnfLoader& loader, uint32_t max_seq, uint
         const uint64_t qsa = config.get<int64_t>("indexer_budget", 0) > 0
             ? uint64_t(max_seq) * QsaState::key_bytes_per_token(qsa_dim, qsa_ratio) : 0;
         const uint32_t kv_heads = config.num_key_value_heads(), head_dim = config.head_dim();
-        const uint64_t cache = 2 * uint64_t(max_seq) * kv_row_bytes(kv_format_for(kv_heads, head_dim), kv_heads, head_dim) + qsa;
+        const uint64_t cache = 2 * uint64_t(max_seq) * 
+            kv_row_bytes(kv_format_for(kv_heads, head_dim, requested_kv_format()), kv_heads, head_dim) + qsa;
         const uint64_t value_heads = uint64_t(config.get<int64_t>("linear_num_value_heads", 0));
         const uint64_t key_heads = uint64_t(config.get<int64_t>("linear_num_key_heads", 0));
         const uint64_t key_dim = uint64_t(config.get<int64_t>("linear_key_head_dim", 0));
@@ -307,7 +308,8 @@ Gemma4Placement gemma4_placement(const HnfLoader& loader, uint32_t max_seq, uint
         // La misma descripción de la caché que usa la sesión: el anillo de una capa con ventana es la ventana y
         // la tanda más grande (6144 con la torre que mete la imagen entera), y las compartidas no tienen la suya.
         const std::vector<KvLayer> kv = Gemma4KVCache::describe(gemma, config.num_key_value_heads(), uint32_t(max_seq),
-                                                                uint32_t(scratch_tokens));
+                                                                uint32_t(scratch_tokens), 0, uint32_t(layer_bytes.size()),
+                                                                requested_kv_format());
         for (size_t i = 0; i < std::min(kv.size(), layer_bytes.size()); ++i) {
             if (kv[i].source == KvLayer::OWN) layer_bytes[i] += 2 * kv[i].bytes();
         }

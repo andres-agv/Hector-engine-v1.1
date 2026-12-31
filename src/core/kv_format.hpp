@@ -24,11 +24,11 @@ inline KvFormat requested_kv_format() {
     throw std::runtime_error("HELIOS_KV solo admite fp16 o kv8, no '" + name + "'");
 }
 
-// El de una capa con esa geometría: kv8 pide filas (todas las cabezas de una posición) de bloques enteros
-// de 256 y las cabezas que conocen sus kernels.
-inline KvFormat kv_format_for(uint32_t kv_heads, uint32_t head_dim) {
+// El que se pide, si vale para una capa con esa geometría; si no, FP16. kv8 pide filas (todas las cabezas de una
+// posición) de bloques enteros de 256 y las cabezas que conocen sus kernels.
+inline KvFormat kv_format_for(uint32_t kv_heads, uint32_t head_dim, KvFormat wanted) {
     const bool fits = (head_dim == 128 || head_dim == 256 || head_dim == 512) && kv_heads * head_dim % 256 == 0;
-    return fits ? requested_kv_format() : KvFormat::Fp16;
+    return fits ? wanted : KvFormat::Fp16;
 }
 
 // Lo que ocupa la K (o la V) de una posición.

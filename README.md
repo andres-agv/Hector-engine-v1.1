@@ -469,10 +469,14 @@ Python; su lanzador está en `hexos-core/runtime/run-helios-native`.
   existir en modo reserva, así que no hay un momento en que se junten las dos.
 
   `HELIOS_KV=kv8` guarda el KV en 8 bits (53 % de lo que ocupa en FP16, que es lo que va si no se
-  pide): cabe casi el doble de contexto o más expertos. Vale para los modelos con caché normal
-  (Qwen, MiniCPM5); Gemma 4 e Inkling 2 siguen en FP16. Cada capa dice su formato en el tipo de sus
-  tensores `.k` y `.v` (`src/core/kv_format.hpp`) y cada operación elige su kernel por él: un formato
-  nuevo se añade ahí, en `kernels/attention/` y en `register_attention_kernels.cpp`, sin tocar el grafo.
+  pide): cabe casi el doble de contexto o más expertos. Vale para Qwen, MiniCPM5 y las capas
+  globales de Gemma 4 (las de ventana no crecen con el contexto); Inkling 2 sigue en FP16.
+
+  La caché se describe capa a capa (`KvLayer`, `src/inference/kv_cache.hpp`): cabezas, puestos (un
+  anillo si mira por una ventana), formato y, si no es suya, de qué capa la lee. El formato va en el
+  tipo de los tensores `.k` y `.v` y cada operación elige su kernel por él: uno nuevo se añade en
+  `src/core/kv_format.hpp`, `KVCache::register_tensors`, `kernels/attention/` y
+  `register_attention_kernels.cpp`, sin tocar el grafo.
 
   Con la copia completa, un modelo que no va en CUDA Graph puede pedir que los
   expertos que faltaron suban en segundo plano mientras se calcula el token
