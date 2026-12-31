@@ -3,7 +3,6 @@
 // KV CACHE — escritura de K/V nuevas en la caché (anillo)
 // ============================================================================
 
-#include "kernels.hpp"
 #include <cuda_runtime.h>
 #include <cuda_fp16.h>
 #include <cstdint>
@@ -61,7 +60,6 @@ void launch_kv_cache_update(
     kv_cache_update_kernel<<<num_blocks, block_size, 0, stream>>>(
         new_v, v_cache, batch_size, seq_len, kv_heads, head_dim, max_seq_len, position
     );
-    launch_kv_round(k_cache, v_cache, seq_len, kv_heads, head_dim, max_seq_len, position, nullptr, stream);
 }
 
 // Device-pointer version: reads position from device memory
@@ -117,7 +115,6 @@ void launch_kv_cache_update_dp(
     kv_cache_update_kernel_dp<<<num_blocks, block_size, 0, stream>>>(
         new_v, v_cache, batch_size, seq_len, kv_heads, head_dim, max_seq_len, d_position
     );
-    launch_kv_round(k_cache, v_cache, seq_len, kv_heads, head_dim, max_seq_len, 0, d_position, stream);
 }
 
 } // namespace kernels
