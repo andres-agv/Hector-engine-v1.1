@@ -1113,7 +1113,7 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
     tokens): con otro alfabeto, 3 sin la LoRA y 0 con ella; mediana de 42,7 y 42,8 tok/s y la misma ventana, 32.768. Van bien las
     llamadas a herramientas, razonar y un prompt de 13.633 tokens. Con `HELIOS_LORA=no`, el mismo texto que el motor 2026.12.29,
     que abre el fichero y la pasa por alto. Sin probar: con foto, y si dentro del razonamiento aparece otro alfabeto.
-- **Muse Glimmer 1.5 30B, en curso** (empezado el 2026-12-31, rama `glimmer` en motor y conversor): el checkpoint INT4 de
+- **Muse Glimmer 1.5 30B, en curso** (empezado el 2026-12-31, en `main` de motor y conversor desde ese día; aún sin release): el checkpoint INT4 de
   Meta en `Nuevo vol/Muse-Glimmer-1.5-30B-INT4` y el HNF en `Nuevo vol/hnf/muse-glimmer-1.5-30b-int4-vision.v10.hnf`. Hecho el
   texto, el borrador y las imágenes; falta la K/V de 4 bits (sobre la pieza común que hace la instancia de Windows).
   - Motor: `src/glimmer/glimmer_model.*`, `kernels/matmul/matmul_fq4.cu` (`fq4_g256` tal cual lo publica Meta),
@@ -1123,8 +1123,11 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
     un fallo que la capa 0 ya se aparte un 1,4 %: la referencia con solo las matrices redondeadas a FP16 se aparta igual, porque
     un redondeo mínimo cambia códigos INT8 de la entrada. Con la entrada forzada, 1-3,8 % por capa.
   - La K/V es la `KVCache` común (`GlimmerShape::kv_layers`): anillos en FP16 y, en las capas globales, el formato de `HELIOS_KV`.
-    Con 2.600 tokens forzados, `kv8` da KL 0,0241 y 92,7 % frente a 0,0238 y 93,2 % en FP16, dentro del ruido; con 32k ocupa 494 MiB en
-    vez de 689. `fq4` en la atención no lo ha empezado nadie: avisar a la instancia de Windows antes de ponerse.
+    Desde `76031ef` de `main` son 8 bits si no se pide otra cosa; las medidas de aquí anteriores a la unión son en FP16. Repetidas las dos el
+    2026-12-31, KL y mismo token contra la referencia, FP16 y 8 bits: técnico (2.600 tokens) 0,0238/93,2 % y 0,0241/92,7 %, código 0,0521/92,1 %
+    y 0,0522/92,9 %, explicación 0,0894/87,2 % y 0,0876/86,9 %, tras una foto 0,0221/97,1 % y 0,0198/95,0 % (133 de 140). Con 65.536 tokens
+    la K/V baja de 1.105 a 715 MiB; misma velocidad con el borrador (código 98 y 95 tok/s, explicación 48 y 48, 15.075 tokens de prompt en 12 s).
+    `fq4` en la atención no lo ha empezado nadie: avisar a la instancia de Windows antes de ponerse.
   - Velocidad en 4070 Ti + 2080 Ti: 32 tok/s y 15.075 tokens de prompt en 11,3 s (15,5 antes del prefill flash de cabezas de 128). Las
     matrices van por cuBLAS desde 160 filas; `HELIOS_FQ4_GEMM=N` cambia el corte. En el prefill las dos tarjetas trabajan una detrás de otra: solaparlas está por hacer.
   - Las respuestas son mensajes con destinatario (`message_channels.hpp`); las marcas salen de las propiedades `channel_*` del
@@ -1161,11 +1164,11 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
     bit a bit porque el prefill suma por puesto: la prueba lo compara con lo que cambia una ventana con un token menos.
   - Sin probar: Windows, series 30 y 50 y una sola tarjeta de 16 GB o más.
   - Suite en Linux (2026-12-31, con el borrador y la visión, 4070 Ti + 2080 Ti, 104 pruebas; con el E4B, FLUX.2, Wan I2V y los sintéticos de Glimmer, Qwen4 y
-    MiniCPM5): falla `RuntimeMiniCPM5Test`, la de siempre (repartido en una GPU, otro texto; igual con el motor del 2026-12-29).
+    MiniCPM5): con `main` (`76031ef`) unido, 89 pasan, 15 se saltan y no falla ninguna.
     `RuntimeCancellationTest` fallaba con «invalid device ordinal» en la visión de Gemma por la compilación, no por el motor: con CUDA 12.2 y
     13.1 instalados se compilaba con el 13 y se enlazaba con las bibliotecas del 12 (`/usr/lib`), y `cudaMemAdvise` cambió de firma. Ahora
     `CMakeLists.txt` las toma del CUDA del compilador; las carpetas `build` de antes hay que reconfigurarlas con `cmake --fresh`. El motor publicado
-    2026.12.26 llevaba ya las del 13. Con el cambio se han repetido las de Gemma, Glimmer y MiniCPM5, no la batería entera.
+    2026.12.26 llevaba ya las del 13.
     El Qwen4 35B da el mismo texto que antes y a la misma velocidad.
 - **MiniCPM5 MoE, en curso** (empezado el 2026-12-10, rama `minicpm5` en motor y conversor):
   `openbmb/MiniCPM5-15B-A2.5B`, Apache 2.0, solo texto (no hay visión sobre esta base; si hace falta,

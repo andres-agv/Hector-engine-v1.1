@@ -236,8 +236,11 @@ int main(int argc, char** argv) {
             require(c.ok && c.mode == ExpertMemory::Fichero, "sin RAM ni para una capa, el fichero");
             // Sin HMM (Windows): el mapeo mientras la caché de disco dé para los que no están en VRAM.
             mapped.can_map = false;
-            c = choose_expert_memory(mapped, avail, total, margin, -1, limit);
+            c = choose_expert_memory(mapped, avail, total, margin, -1, 12000 * MiB);
             require(c.ok && c.mode == ExpertMemory::Mapeo, "con sitio en la caché de disco, el mapeo");
+            // Si la reserva se queda fuera por poco, lo que quepa anclado y el resto del fichero.
+            c = choose_expert_memory(mapped, avail, total, margin, -1, limit);
+            require(c.ok && c.mode == ExpertMemory::Disco && c.pinned == limit, "con casi toda la reserva, el modo disco");
             c = choose_expert_memory(mapped, 10240 * MiB, total, margin, -1, limit);
             require(c.ok && c.mode == ExpertMemory::Disco, "sin sitio en la caché de disco, el modo disco");
             c = choose_expert_memory(mapped, 10240 * MiB, total, margin, int(ExpertMemory::Mapeo), limit);

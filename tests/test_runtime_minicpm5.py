@@ -206,7 +206,14 @@ def main():
             finally:
                 rt.close()
 
-    # Los dos motores en la misma GPU: mismas cuentas que sin repartir, mismo texto en cualquier equipo.
+    # Los dos motores en la misma GPU: mismas cuentas que sin repartir, mismo texto en cualquier equipo. Sin
+    # repartir, la suma residual y la norma siguiente van en un kernel y redondean distinto que en dos: la
+    # referencia de aquí las lleva separadas, y entonces los logits son iguales bit a bit.
+    rt = Runtime(exe, model, dict(os.environ, HELIOS_FUSE_NEXT_NORM="0"))
+    try:
+        reference = rt.turn("u", follow, True)
+    finally:
+        rt.close()
     one = dict(os.environ, HELIOS_REPARTO_FORZADO="2", CUDA_VISIBLE_DEVICES=first_visible_gpu())
     rt = Runtime(exe, model, one)
     try:

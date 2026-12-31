@@ -10,7 +10,7 @@
 // GLIM_CORTE=N: las capas desde la N van en la segunda GPU (por defecto, la mitad si hay dos). GLIM_K2=<carpeta>
 // compara también la referencia con otra (por ejemplo, la de --kv4): lo que separa a dos referencias entre sí.
 // Si la referencia lleva una imagen (glimmer_ref.py --imagen), sus parches pasan por la torre del motor.
-// HELIOS_KV=kv8 guarda en 8 bits la K/V de las capas que lo miran todo, como en el motor.
+// La K/V de las capas que lo miran todo va en 8 bits, como en el motor; con HELIOS_KV=fp16, en FP16.
 #include "engine.hpp"
 #include "gemma4_split.hpp"
 #include "glimmer_model.hpp"

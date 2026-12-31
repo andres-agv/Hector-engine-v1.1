@@ -58,8 +58,8 @@ safetensors; los convierte [Hector-convert-v10](https://github.com/andres-agv/He
   capas: de cada cuatro, tres miran una ventana de 2.048 tokens con RoPE y una mira todo el contexto sin posiciones. Los
   pesos van con los 4 bits publicados, sin recuantizar (`fq4_g256`, `kernels/matmul/matmul_fq4.cu`), y la entrada de
   cada matriz se pasa a INT8 por token, como en su entrenamiento. Desde 160 filas se descomprimen a FP16 y va cuBLAS.
-  Tiene su propia clase (`src/glimmer/glimmer_model.*`). La K/V va en FP16, con un anillo en las capas de ventana:
-  1,1 GB con 65.536 tokens; con `HELIOS_KV=kv8` las capas que lo miran todo la guardan en 8 bits, sin diferencia medible. Pesa 13 GB, así que en 12 GB necesita dos tarjetas: en una 4070 Ti con una 2080 Ti, 32 tok/s,
+  Tiene su propia clase (`src/glimmer/glimmer_model.*`). La K/V de las capas de ventana va en FP16 con un
+  anillo, y la de las que lo miran todo, en 8 bits: 0,7 GB con 65.536 tokens (1,1 con `HELIOS_KV=fp16`, sin diferencia medible en calidad ni velocidad). Pesa 13 GB, así que en 12 GB necesita dos tarjetas: en una 4070 Ti con una 2080 Ti, 32 tok/s,
   29,7 con 15.000 tokens delante, y ese prompt se lee en 11,3 s. Con 2.600 tokens de texto forzado elige el mismo token
   que transformers en FP32 en el 93 % de los puestos (KL 0,024); la propia referencia con las matrices redondeadas a FP16
   se aparta de sí misma lo mismo (94 %, KL 0,024, en 300 tokens). Sus respuestas son mensajes con destinatario
@@ -480,7 +480,7 @@ Python; su lanzador está en `hexos-core/runtime/run-helios-native`.
   La copia completa solo se elige si después queda libre el margen más una quinta
   parte de la RAM del equipo (al menos 4 GiB), sin pasar esa holgura de la mitad de
   lo que ancla la copia. Si no, la reserva; si tampoco cabe,
-  el modo disco (en Windows, solo cuando la RAM libre no da para tener el fichero en la caché del sistema: si da, el mapeo), luego el
+  el modo disco (en Windows, solo cuando falta menos de una décima parte de la reserva o la RAM libre no da para tener el fichero en la caché del sistema: si no, el mapeo), luego el
   fichero (Linux) y el mapeo; si nada cabe, no se carga.
   En modo disco la RAM se llena en segundo plano nada más cargar (con
   `HELIOS_PERFIL_EXPERTOS`, empezando por los expertos más usados;
@@ -489,8 +489,8 @@ Python; su lanzador está en `hexos-core/runtime/run-helios-native`.
   fuerza un modo (y sigue negándose si no cabe). La copia completa nunca llega a
   existir en modo reserva, así que no hay un momento en que se junten las dos.
 
-  `HELIOS_KV=kv8` guarda el KV en 8 bits (53 % de lo que ocupa en FP16, que es lo que va si no se
-  pide): cabe casi el doble de contexto o más expertos. Vale para Qwen, MiniCPM5 y las capas
+  El KV se guarda en 8 bits (53 % de lo que ocupa en FP16): cabe casi el doble de contexto o más
+  expertos. `HELIOS_KV=fp16` lo deja como antes. Vale para Qwen, MiniCPM5 y las capas
   globales de Gemma 4 (las de ventana no crecen con el contexto); Inkling 2 sigue en FP16.
 
   La caché se describe capa a capa (`KvLayer`, `src/inference/kv_cache.hpp`): cabezas, puestos (un

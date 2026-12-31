@@ -12,7 +12,7 @@ comprueba la estructura y que dos caminos que tienen que dar lo mismo lo den.
   que el anillo guarda, no, y da lo mismo que desde cero.
 - El razonamiento abierto en el prompt se corta al agotar su presupuesto, con la marca de cierre en el texto.
 - Repartido entre dos motores (HELIOS_REPARTO_FORZADO, vale con una GPU), el mismo texto.
-- Con las capas globales en 8 bits (HELIOS_KV=kv8), vaciar por el anillo da lo mismo que desde cero.
+- Con las capas globales en FP16 (HELIOS_KV=fp16; sin él van en 8 bits), vaciar por el anillo da lo mismo que desde cero.
 - Con el borrador (si el HNF lo lleva), unas propuestas se aceptan y otras no, repetir un turno da el mismo texto, otra
   sesión de por medio no lo cambia y el turno llega hasta el último puesto del contexto. Con HELIOS_BORRADOR=no no se usa.
 - Con visión: una foto ocupa sus tokens y dos marcas, cambia el texto, da lo mismo con el formato del motor, con el prompt
@@ -230,17 +230,17 @@ def main():
     finally:
         split.close()
 
-    small = Runtime(HELIOS_KV="kv8")
+    small = Runtime(HELIOS_KV="fp16")
     try:
         small.raw(long_prompt)
         lost = small.raw(far)
-        check(lost["usage"]["prefill_reused"] == 0, f"en 8 bits reaprovechó lo que el anillo ya había pisado: {lost['usage']}")
+        check(lost["usage"]["prefill_reused"] == 0, f"en FP16 reaprovechó lo que el anillo ya había pisado: {lost['usage']}")
         small.reset()
-        check(small.raw(far)["visible_text"] == lost["visible_text"], "en 8 bits, otro texto que desde cero")
+        check(small.raw(far)["visible_text"] == lost["visible_text"], "en FP16, otro texto que desde cero")
     finally:
         small.close()
     draft = with_draft(prompt)
-    print("ok: formato, reaprovechar, anillo, razonamiento, reparto y K/V de 8 bits" + (", fotos" if seen else "") + (" y borrador" if draft else "; el HNF no lleva borrador"))
+    print("ok: formato, reaprovechar, anillo, razonamiento, reparto y K/V en 8 bits y en FP16" + (", fotos" if seen else "") + (" y borrador" if draft else "; el HNF no lleva borrador"))
 
 
 if __name__ == "__main__":

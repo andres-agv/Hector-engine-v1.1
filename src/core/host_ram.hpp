@@ -100,7 +100,9 @@ inline uint64_t host_ram_total() {
 // Esa holgura no pasa de la mitad de lo que ancla la copia: a un modelo pequeño no se le
 // pide la de uno de 20 GB (el MiniCPM5 ancla 6,5 GB y exigía 15 libres en un equipo de 32).
 // Si no, la reserva; si tampoco cabe, el disco (en Windows, solo si los que no están en VRAM no
-// entran en la caché de disco, donde el mapeo va bien); luego el fichero (Linux); luego el mapeo; si nada cabe,
+// entran en la caché de disco, donde el mapeo va bien, o si falta menos de una décima parte de la reserva:
+// Qwen4 hq3-hq8 con 40k en una RTX 5070 Laptop, 2026-12-31, a 104 MiB de lo que Windows deja anclar, lee a 735
+// tok/s contra 420 del mapeo y escribe a 37 contra 32; con el 80 % escriben igual); luego el fichero (Linux); luego el mapeo; si nada cabe,
 // no se carga. El fichero va antes que el mapeo porque es lo que se ha medido en Linux;
 // en Windows no existe, así que allí el mapeo es lo que queda cuando la reserva no entra.
 //
@@ -273,7 +275,9 @@ inline ExpertMemoryChoice choose_expert_memory(const ExpertMemoryNeeds& needs, u
         return take(ExpertMemory::Completa, complete);
     }
     if (needs.can_reserve && fits(reserve)) return take(ExpertMemory::Reserva, reserve);
-    if (needs.disk_min && fits(disk) && (needs.can_map || !cpu_fits)) return take(ExpertMemory::Disco, disk);
+    // Con casi todos en la RAM anclada, el disco gana al mapeo aunque el fichero quepa en la caché del sistema.
+    const bool disk_nearly_reserve = disk >= needs.base + needs.reserve / 10 * 9;
+    if (needs.disk_min && fits(disk) && (needs.can_map || !cpu_fits || disk_nearly_reserve)) return take(ExpertMemory::Disco, disk);
     if (needs.can_map && fits(needs.base)) return take(ExpertMemory::Fichero, needs.base);
     if (needs.can_ring && fits(ring)) {
         out.cpu = cpu == ExpertCpuRequest::SiFalta && needs.can_cpu && cpu_fits && needs.cpu_pays;
