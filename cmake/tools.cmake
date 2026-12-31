@@ -104,6 +104,7 @@ foreach(bench
         tools/quant_bench/audit_matmul_dtypes.cu
         tools/quant_bench/dump_hidden_gemma4.cu
         tools/quant_bench/logprob_secuencias.cu
+        tools/quant_bench/kv_redondeo.cpp
         tools/quant_bench/prefill_logits_gemma4.cu
         tools/quant_bench/tok_codec.cpp)
     get_filename_component(bench_name ${bench} NAME_WE)

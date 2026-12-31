@@ -7,6 +7,7 @@
 // GPU para los CUDA Graphs, y el QK-norm + RoPE fusionado de Qwen3.
 //
 
+#include "kernels.hpp"
 #include <cuda_runtime.h>
 #include <cuda_fp16.h>
 #include <cstdint>
@@ -344,6 +345,7 @@ void launch_qk_norm_rope_kv_fp16(
             position_offset, nullptr, eps, theta, scaling_factor,
             v, k_cache, v_cache, max_seq_len, positions3, axes3_limit);
     }
+    launch_kv_round(k_cache, v_cache, seq_len, num_kv_heads, head_dim, max_seq_len, position_offset, d_position_offset, stream);
 }
 
 

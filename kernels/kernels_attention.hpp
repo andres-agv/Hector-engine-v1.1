@@ -66,6 +66,15 @@ void launch_kv_cache_update_dp(
     cudaStream_t stream
 );
 
+// Prueba de calidad del KV cuantizado (kv_round.cu; HELIOS_KV_PRUEBA=hq8|fila8|hq4): las dos escrituras del
+// KV redondean lo que acaban de escribir, que sigue en FP16. Apagada no lanza nada.
+enum class KvRound { Off, Hq8, Row8, Hq4 };
+KvRound kv_round_mode(const char* name);
+// Para medir varios modos con el modelo ya cargado; un grafo de CUDA capturado se queda con el suyo.
+void set_kv_round(KvRound mode);
+void launch_kv_round(half* k_cache, half* v_cache, int seq_len, int kv_heads, int head_dim, int slots, int position,
+                     const int32_t* d_position, cudaStream_t stream);
+
 // Attention with KV cache (autoregressive)
 void launch_attention_cached_fp16(
     const half* q,          // [batch, 1, heads, head_dim] - single query

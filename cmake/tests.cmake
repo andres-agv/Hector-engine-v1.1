@@ -116,6 +116,9 @@ helios_test(HyperConnTest test_hyper_conn tests/test_hyper_conn.cu)
 # La LoRA de la cabeza (kernels/matmul/head_lora.cu) contra la CPU, sin modelo.
 helios_test(HeadLoraTest test_head_lora tests/test_head_lora.cu)
 
+# El redondeo del KV (kernels/attention/kv_round.cu) contra el HQ8 del conversor hecho en la CPU, sin modelo.
+helios_test(KvRoundTest test_kv_round tests/test_kv_round.cu)
+
 # ============================================================================
 # Gemma 4
 # ============================================================================
