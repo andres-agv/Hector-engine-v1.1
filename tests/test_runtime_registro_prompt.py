@@ -37,6 +37,7 @@ def run(exe, model, turns, **extra):
 
 
 def main():
+    sys.stdout.reconfigure(encoding="utf-8")   # las líneas llevan un emoji y la consola de Windows va en cp1252
     exe, model = sys.argv[1:3]
     turns = [("primero", prompt("mesa, web, lector")),
              ("igual", prompt("mesa, web, lector")),              # solo cambia la respuesta

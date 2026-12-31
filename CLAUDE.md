@@ -1171,7 +1171,9 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
     - Sin hacer: vídeo.
   - Pruebas con el sintético (`glimmer_sintetico.py`, 150 MB, con borrador): `GlimmerRingTest`, `GlimmerAheadTest` y `RuntimeGlimmerTest`. El anillo no da los logits
     bit a bit porque el prefill suma por puesto: la prueba lo compara con lo que cambia una ventana con un token menos.
-  - Sin probar: Windows, series 30 y 50 y una sola tarjeta de 16 GB o más.
+  - Windows (2026-12-31, RTX 5070 Laptop de 8 GB, CUDA 13.5): compila desde cero y las siete pruebas de Glimmer pasan, con el sintético. El modelo
+    real no se ha cargado allí.
+  - Sin probar: serie 30 y una sola tarjeta de 16 GB o más.
   - Suite en Linux (2026-12-31, con el borrador y la visión, 4070 Ti + 2080 Ti, 104 pruebas; con el E4B, FLUX.2, Wan I2V y los sintéticos de Glimmer, Qwen4 y
     MiniCPM5): con `main` (`76031ef`) unido, 89 pasan, 15 se saltan y no falla ninguna. Con la atención de pocas filas (105 pruebas): 90 pasan, 15 se saltan y no falla ninguna.
     `RuntimeCancellationTest` fallaba con «invalid device ordinal» en la visión de Gemma por la compilación, no por el motor: con CUDA 12.2 y
