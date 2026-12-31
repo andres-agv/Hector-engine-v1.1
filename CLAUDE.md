@@ -1161,10 +1161,12 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
     bit a bit porque el prefill suma por puesto: la prueba lo compara con lo que cambia una ventana con un token menos.
   - Sin probar: Windows, series 30 y 50 y una sola tarjeta de 16 GB o más.
   - Suite en Linux (2026-12-31, con el borrador y la visión, 4070 Ti + 2080 Ti, 104 pruebas; con el E4B, FLUX.2, Wan I2V y los sintéticos de Glimmer, Qwen4 y
-    MiniCPM5): fallan dos, y las dos igual con el motor del 2026-12-29. `RuntimeMiniCPM5Test`, la de siempre (repartido en una GPU,
-    otro texto), y `RuntimeCancellationTest`, porque la visión de Gemma no carga en este equipo: `cudaMemAdvise` sobre el fichero
-    mapeado da «invalid device ordinal» (`src/hnf/hnf_loader_vision.cpp`), en las dos tarjetas y en los dos discos. Sin mirar la
-    causa. El Qwen4 35B da el mismo texto que antes y a la misma velocidad.
+    MiniCPM5): falla `RuntimeMiniCPM5Test`, la de siempre (repartido en una GPU, otro texto; igual con el motor del 2026-12-29).
+    `RuntimeCancellationTest` fallaba con «invalid device ordinal» en la visión de Gemma por la compilación, no por el motor: con CUDA 12.2 y
+    13.1 instalados se compilaba con el 13 y se enlazaba con las bibliotecas del 12 (`/usr/lib`), y `cudaMemAdvise` cambió de firma. Ahora
+    `CMakeLists.txt` las toma del CUDA del compilador; las carpetas `build` de antes hay que reconfigurarlas con `cmake --fresh`. El motor publicado
+    2026.12.26 llevaba ya las del 13. Con el cambio se han repetido las de Gemma, Glimmer y MiniCPM5, no la batería entera.
+    El Qwen4 35B da el mismo texto que antes y a la misma velocidad.
 - **MiniCPM5 MoE, en curso** (empezado el 2026-12-10, rama `minicpm5` en motor y conversor):
   `openbmb/MiniCPM5-15B-A2.5B`, Apache 2.0, solo texto (no hay visión sobre esta base; si hace falta,
   Hex la cubre con otro modelo que describa la imagen). Checkpoint en `Nuevo vol/MiniCPM5-15B-A2.5B`.

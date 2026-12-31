@@ -308,6 +308,11 @@ endforeach()
 # Find CUDA Toolkit
 # ============================================================================
 
+# Las bibliotecas, del mismo CUDA que el compilador. Con dos versiones instaladas se compilaba con una y se enlazaba con
+# otra: cudaMemAdvise cambió de firma en CUDA 13 y con la biblioteca del 12 daba «invalid device ordinal» (2026-12-31).
+if(NOT DEFINED CUDAToolkit_ROOT AND NOT DEFINED ENV{CUDAToolkit_ROOT} AND CMAKE_CUDA_COMPILER_TOOLKIT_ROOT)
+    set(CUDAToolkit_ROOT "${CMAKE_CUDA_COMPILER_TOOLKIT_ROOT}")
+endif()
 find_package(CUDAToolkit REQUIRED)
 
 # Preferir lo que reporta find_package: funciona con cualquier version y
