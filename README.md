@@ -70,6 +70,8 @@ safetensors; los convierte [Hector-convert-v10](https://github.com/andres-agv/He
   explicación de 32 a 48 y un cuento de 32 a 42, con la misma fidelidad (KL frente a FP32 en código: 0,052 con él y 0,054 sin él). A
   temperatura 0 el texto puede no ser el mismo, porque calcular 16 puestos a la vez redondea distinto. Ocupa 1,8 GB en la
   tarjeta principal; si no cabe se queda fuera, y `HELIOS_BORRADOR=no` lo apaga.
+  Con unos 21.000 tokens de conversación, un cuento va a 38 tok/s y el código a 119: la atención de esos pasos reparte las claves por
+  toda la tarjeta (`kernels/models/glimmer_attention.cu`), y si el borrador acierta poco se comprueban 8 tokens en vez de 16.
   Ve imágenes (`src/glimmer/glimmer_vision.*`): 50 capas de atención por ventanas y global, hasta 4.096 tokens por imagen, uno
   por cada 28×28 píxeles. Los pesos se leen del fichero capa a capa y ocupa como mucho unos 650 MB, solo mientras mira. En la 4070 Ti,
   0,5 s una foto de 640×420 y 1,3 s una captura de 1900×1000; con el prompt leído, 1,4 y 3,6 s. Los vectores se apartan un

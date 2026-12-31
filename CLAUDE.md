@@ -1142,6 +1142,15 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
     - A temperatura 0 el texto no es idéntico al de sin él: 16 filas redondean distinto que una. No pierde fidelidad: por la sesión y
       contra la referencia FP32, KL 0,052 con él y 0,054 sin él en código, y 0,088 y 0,091 en la explicación. La referencia en FP16
       se aparta de la de FP32 tanto como el motor (KL 0,023 y 0,022 en el texto técnico).
+    - Contexto largo (2026-12-31): con 21.000 tokens cada paso subía de 45 a 61 ms, porque el kernel de prefill da un CTA por cabeza a las 16
+      filas y recorre con él todas las claves. `kernels/models/glimmer_attention.cu` las parte en trozos (hasta 32) y las une después; va en los
+      pasos de 2 a 16 filas del modelo y en el borrador. Por capa global con 21.000 claves: 0,86 a 0,19 ms en la 4070 Ti y 1,50 a 0,35 en la 2080 Ti.
+      `HELIOS_GLIMMER_ATENCION_PREFILL=1` vuelve al kernel de prefill en el modelo.
+    - Si viene acertando poco (media de menos de 3,5 tokens por paso) comprueba 8 en vez de 16: un 10 % menos por paso y los mismos aciertos en prosa.
+    - tok/s con las dos cosas, motor 2026.12.31 y ahora, a temperatura 0. Con ~21.000 tokens delante: cuento 25 y 38, charla 28 y 42, resumen 39 y 59,
+      código 79 y 119. Con pocos: cuento 38 y 40, código 140 y 135. KL y mismo token contra la referencia, sin el kernel nuevo y con él: código
+      0,0536/92,1 % y 0,0529/91,7 %, explicación 0,0868/86,9 % y 0,0895/86,9 %, técnico 0,0235/93,8 % y 0,0240/93,0 %.
+    - `GlimmerAttentionTest` (sin modelo) compara la atención con la CPU; con `bench`, sus tiempos con los del kernel de prefill.
     - `completed.draft` cuenta los pasos y los tokens que salieron de más.
     - Pruebas: `GlimmerDraftKernelsTest` (sin modelo) y `GlimmerAheadTest` (los logits de cada puesto con y sin él; con el código roto
       a propósito de dos maneras, falla).
@@ -1164,7 +1173,7 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
     bit a bit porque el prefill suma por puesto: la prueba lo compara con lo que cambia una ventana con un token menos.
   - Sin probar: Windows, series 30 y 50 y una sola tarjeta de 16 GB o más.
   - Suite en Linux (2026-12-31, con el borrador y la visión, 4070 Ti + 2080 Ti, 104 pruebas; con el E4B, FLUX.2, Wan I2V y los sintéticos de Glimmer, Qwen4 y
-    MiniCPM5): con `main` (`76031ef`) unido, 89 pasan, 15 se saltan y no falla ninguna.
+    MiniCPM5): con `main` (`76031ef`) unido, 89 pasan, 15 se saltan y no falla ninguna. Con la atención de pocas filas (105 pruebas): 90 pasan, 15 se saltan y no falla ninguna.
     `RuntimeCancellationTest` fallaba con «invalid device ordinal» en la visión de Gemma por la compilación, no por el motor: con CUDA 12.2 y
     13.1 instalados se compilaba con el 13 y se enlazaba con las bibliotecas del 12 (`/usr/lib`), y `cudaMemAdvise` cambió de firma. Ahora
     `CMakeLists.txt` las toma del CUDA del compilador; las carpetas `build` de antes hay que reconfigurarlas con `cmake --fresh`. El motor publicado

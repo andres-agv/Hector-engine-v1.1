@@ -3,9 +3,11 @@
 #include "glimmer_draft.hpp"
 
 #include "kernels.hpp"
+#include "kernels_glimmer.hpp"
 #include "optype.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <sstream>
 #include <stdexcept>
 
@@ -61,6 +63,10 @@ GlimmerDraft::~GlimmerDraft() {
     if (host_) cudaFreeHost(host_);
 }
 
+bool GlimmerDraft::few_rows() const {
+    return kernels::glimmer_few_rows_fits(int(shape_.block), int(shape_.heads), int(shape_.kv_heads), int(shape_.head_dim));
+}
+
 uint64_t GlimmerDraft::session_bytes() const {
     return uint64_t(shape_.layers) * 2 * (shape_.window + shape_.block) * shape_.kv_heads * shape_.head_dim * sizeof(uint16_t);
 }
@@ -69,7 +75,8 @@ uint64_t GlimmerDraft::working_bytes(uint32_t max_rows) const {
     // Lo capturado de una tanda de prefill, su trozo en INT8, las filas del bloque y sus logits.
     const uint64_t H = text_.hidden, wide = H * shape_.targets.size(), T = shape_.block, S = kSlice;
     return max_rows * wide * 2 + kernels::fq4_input_bytes(int(S), int(wide)) + S * (H + 2 * shape_.kv_heads * shape_.head_dim) * 2 +
-           T * (H * 8 + 2 * shape_.heads * shape_.head_dim * 2 + shape_.inner * 4 + text_.vocab * 2 + 4 * H);
+           T * (H * 8 + 2 * shape_.heads * shape_.head_dim * 2 + shape_.inner * 4 + text_.vocab * 2 + 4 * H) +
+           (few_rows() ? kernels::glimmer_few_rows_workspace_bytes(int(shape_.heads)) : 0);
 }
 
 void GlimmerDraft::prepare(Engine& engine, Engine* secondary, uint32_t boundary) {
@@ -94,6 +101,7 @@ void GlimmerDraft::prepare(Engine& engine, Engine* secondary, uint32_t boundary)
     alloc("q", {T, Q}, dtype::FP16());
     alloc("attn", {T, Q}, dtype::FP16());
     alloc("gate", {T, shape_.inner}, dtype::FP16());
+    if (few_rows()) alloc("few", {uint32_t(kernels::glimmer_few_rows_workspace_bytes(int(shape_.heads)))}, dtype::INT8());
     alloc("up", {T, shape_.inner}, dtype::FP16());
     alloc("logits", {P, text_.vocab}, dtype::FP16());
     alloc("cand", {P, shape_.top_k}, dtype::INT32());
@@ -252,7 +260,11 @@ CommandBuffer GlimmerDraft::block_layer(uint32_t l, uint32_t position, const std
     // El bloque va detrás de lo que hay en el anillo: todo lo que se ve queda seguido.
     const uint32_t seen = std::min(position, s.window);
     write_kv(cb, s, l, s.block, position, seen, s.window + s.block, prefix);
-    cb.add_op(op_id("draft_attention"), S("attn")).in({S("q"), ring(prefix, l, "k"), ring(prefix, l, "v")}).set("keys", seen + s.block);
+    if (few_rows())
+        cb.add_op(op_id("glim_attention"), S("attn")).in({S("q"), ring(prefix, l, "k"), ring(prefix, l, "v"), S("few")}).set("past_len", seen)
+            .set("scale", 1.0f / std::sqrt(float(s.head_dim))).set("full", 1u);
+    else
+        cb.add_op(op_id("draft_attention"), S("attn")).in({S("q"), ring(prefix, l, "k"), ring(prefix, l, "v")}).set("keys", seen + s.block);
     quantize("attn");
     matmul("o", "attn.o_proj.weight");
     conv("attn_conv", 1, "o", kHidden);

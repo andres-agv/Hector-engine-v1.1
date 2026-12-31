@@ -77,6 +77,7 @@ public:
     static constexpr const char* kProposed = "_draft.proposed"; // [15] INT32
 
 private:
+    bool few_rows() const;
     void view(const std::string& name, uint32_t rows);
     void bring_captured(uint32_t first, uint32_t rows);
 

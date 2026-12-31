@@ -64,6 +64,8 @@ helios_test(HQ31Test test_hq31 tests/test_hq31.cu)
 helios_test(FQ4MatmulTest test_fq4 tests/test_fq4.cu)
 # Muse Glimmer: el borrador (convolución, los mejores de cada fila y el recorrido) contra la CPU
 helios_test(GlimmerDraftKernelsTest test_glimmer_draft tests/test_glimmer_draft.cu)
+# La atención de unas pocas filas con las claves partidas: anillo, ventana y K/V en FP16 y en 8 bits, contra la CPU
+helios_test(GlimmerAttentionTest test_glimmer_attention tests/test_glimmer_attention.cu)
 # Y su visión: pesos, normas, cabezas con RoPE, orden de los parches y rejillas
 helios_test(GlimmerVisionKernelsTest test_glimmer_vision tests/test_glimmer_vision.cu)
 

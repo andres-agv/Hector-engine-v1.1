@@ -5,8 +5,8 @@
 // Las capas de ventana guardan un anillo (GlimmerShape::kv_layers). Se puede volver a un puesto mientras el anillo
 // conserve la ventana que mira ese puesto; más atrás hay que releer la conversación.
 //
-// Con el borrador (glimmer_draft.hpp), un token sale de un paso de 16: él y los 15 que se proponen detrás, que dejan los
-// logits de todos los puestos. El muestreo es el de siempre, puesto a puesto; mientras lo que elige coincida con lo
+// Con el borrador (glimmer_draft.hpp), un token sale de un paso de 16: él y los 15 que se proponen detrás (de 8 si viene
+// acertando poco), que dejan los logits de todos los puestos. El muestreo es el de siempre, puesto a puesto; mientras lo que elige coincida con lo
 // propuesto, los tokens siguientes no calculan nada, y en cuanto se aparta se vuelve ahí con otra propuesta. Lo escrito
 // de más en la K/V lo pisa el paso siguiente.
 
@@ -74,7 +74,8 @@ public:
             return;
         }
         if (!draft_) return decode(pos);
-        const uint32_t block = draft_->shape().block;
+        if (ahead_rows_ > 0) yield_ += 0.2f * (float(row_ + 1) - yield_);
+        const uint32_t block = draft_->shape().block, rows = yield_ < kFewYield ? std::min(kFewRows, block) : block;
         draft_->flush();
         if (pos + block > max_seq_len_) {   // al final del contexto ya no cabe un bloque
             ahead_rows_ = row_ = 0;
@@ -84,12 +85,12 @@ public:
         }
         draft_->propose(prefix_, pos, token, proposed_.data());
         TensorInfo& input = m_.engine.tensors().at("input_tokens");
-        input.shape = {1, block};
+        input.shape = {1, rows};
         if (cudaMemcpy(static_cast<int32_t*>(input.ptr) + 1, proposed_.data(), proposed_.size() * sizeof(int32_t), cudaMemcpyHostToDevice) != cudaSuccess)
             throw std::runtime_error("Glimmer: no pude escribir las propuestas");
-        prefill(pos, block);
+        prefill(pos, rows);
         ahead_from_ = pos;
-        ahead_rows_ = block;
+        ahead_rows_ = rows;
         row_ = 0;
         ++stats_.rounds;
     }
@@ -104,6 +105,7 @@ public:
     void invalidate_graphs() override {
         GraphSessionState::invalidate_graphs();
         ahead_rows_ = 0;
+        yield_ = kFewYield;
     }
 
     TensorInfo* logits() override {
@@ -145,6 +147,11 @@ private:
     }
     GlimmerModel::Cache cache() const { return {prefix_, max_seq_len_}; }
 
+    // Comprobar 8 cuesta un 10 % menos que 16, y con pocos aciertos salen los mismos tokens (en 4070 Ti + 2080 Ti, prosa: 1,65 por
+    // paso con los dos; código: 4,9 y 6,4). Se decide con la media reciente de tokens por paso, que empieza de cero en cada turno.
+    static constexpr uint32_t kFewRows = 8;
+    static constexpr float kFewYield = 3.5f;
+
     const GlimmerModel& model_;
     KVCache cache_, secondary_cache_;
 
@@ -152,6 +159,7 @@ private:
     std::vector<int32_t> proposed_;                // los que siguen al token de ahead_from_
     uint32_t ahead_from_ = 0, ahead_rows_ = 0;     // el último paso de varios tokens, mientras valga
     uint32_t row_ = 0;                             // la fila de los logits que toca muestrear
+    float yield_ = kFewYield;                      // media de tokens por paso
     TensorInfo row_logits_;
 };
 

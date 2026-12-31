@@ -193,6 +193,7 @@ void OpTypeRegistry::register_builtins() {
             {"glim_norm", 2},       // residuo FP32, peso; salida FP16
             {"glim_add_norm", 2},   // la salida es el residuo; y FP16, peso
             // El borrador de Glimmer (glimmer_draft.hpp).
+            {"glim_attention", 4},  // q, K, V y memoria de trabajo: hasta 16 filas
             {"glim_capture", 1},    // residuo FP32; a sus columnas de lo capturado
             {"draft_widen", 1},     // FP16 a FP32
             {"draft_conv", 3},      // x, coeficientes del puesto, coeficientes fijos

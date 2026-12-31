@@ -78,6 +78,8 @@ public:
     static constexpr const char* kCaptured = "_glim.captured";   // [filas, capas capturadas · H] FP16
 
 private:
+    // El paso del borrador va por la atención de pocas filas (glimmer_attention.cu), que reparte las claves.
+    bool few_rows(uint32_t rows) const;
     void set_rows(Engine& engine, uint32_t rows) const;
     void layer(CommandBuffer& cb, Engine& engine, uint32_t layer, uint32_t rows, uint32_t position, const Cache& cache) const;
 

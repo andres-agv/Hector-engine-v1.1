@@ -60,6 +60,20 @@ void register_glimmer_kernels(Engine& engine) {
         });
     }
 
+    // {q [filas, cabezas·dim], K, V [1, puestos, cabezas_kv, dim], memoria de trabajo}: glimmer_attention.cu.
+    engine.register_kernel(id("glim_attention"), [](ExecContext& ctx, const Command& cmd) {
+        TensorInfo* q = ctx.in(0); TensorInfo* k = ctx.in(1); TensorInfo* v = ctx.in(2); TensorInfo* work = ctx.in(3); TensorInfo* out = ctx.output;
+        need(q && k && v && work && out && k->shape.size() == 4 && k->dtype == v->dtype && q->shape == out->shape, "GLIM_ATTENTION");
+        const int rows = int(q->shape[0]), slots = int(k->shape[1]), kv_heads = int(k->shape[2]), dim = int(k->shape[3]), heads = int(q->shape[1]) / dim;
+        need(glimmer_few_rows_fits(rows, heads, kv_heads, dim) && work->size_bytes >= glimmer_few_rows_workspace_bytes(heads), "GLIM_ATTENTION");
+        const auto run = [&](const auto* keys, const auto* values) {
+            return launch_glimmer_few_rows(as_fp16_const(q), keys, values, as_fp16(out), work->ptr, rows, int(cmd.get<uint32_t>("past_len", 0)), heads, kv_heads,
+                                           cmd.get<float>("scale", 1.0f), int(cmd.get<uint32_t>("window", 0)), slots, cmd.get<uint32_t>("full", 0) != 0, ctx.stream);
+        };
+        if (!(k->dtype == dtype::FP16() ? run(as_fp16_const(k), as_fp16_const(v)) : run(static_cast<const uint8_t*>(k->ptr), static_cast<const uint8_t*>(v->ptr))))
+            throw std::runtime_error("GLIM_ATTENTION: esta GPU no puede");
+    });
+
     // El borrador (src/glimmer/glimmer_draft.hpp).
     // residuo FP32 [filas, H] → columnas [slot·H, (slot+1)·H) de las capas capturadas [filas, n·H] FP16.
     engine.register_kernel(id("glim_capture"), [](ExecContext& ctx, const Command& cmd) {

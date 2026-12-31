@@ -2,9 +2,11 @@
 
 #include "glimmer_model.hpp"
 #include "kernels.hpp"
+#include "kernels_glimmer.hpp"
 #include "optype.hpp"
 
 #include <cmath>
+#include <cstdlib>
 #include <stdexcept>
 #include <utility>
 
@@ -73,7 +75,14 @@ void GlimmerModel::prepare(Engine& engine, uint32_t max_rows, uint32_t logit_row
     if (!captured_.empty()) alloc(S("captured@"), {R, H * uint32_t(captured_.size())}, dtype::FP16());
     alloc(S("flash"), {uint32_t(kernels::attention_flash_decode_workspace_bytes(int(shape_.heads), int(shape_.head_dim), int(kFlashSplits)) / sizeof(float))},
           dtype::FP32());
+    if (few_rows(std::min(max_rows, 2u)))
+        alloc(S("few"), {uint32_t(kernels::glimmer_few_rows_workspace_bytes(int(shape_.heads)))}, dtype::INT8());
     set_rows(engine, max_rows);
+}
+
+bool GlimmerModel::few_rows(uint32_t rows) const {
+    static const bool off = std::getenv("HELIOS_GLIMMER_ATENCION_PREFILL") != nullptr;   // para comparar
+    return !off && rows > 1 && kernels::glimmer_few_rows_fits(int(rows), int(shape_.heads), int(shape_.kv_heads), int(shape_.head_dim));
 }
 
 // Los kernels sacan las filas de la forma: cada paso ve los búferes con las suyas.
@@ -150,6 +159,8 @@ void GlimmerModel::layer(CommandBuffer& cb, Engine& engine, uint32_t l, uint32_t
         auto& a = cb.commands().back();
         a.set("scale", scale).set("device_pos", 1u).set("cache_slots", slots);
         if (engine.config().attention.flash_decode) a.in(S("flash")).set("flash_splits", kFlashSplits);
+    } else if (few_rows(rows)) {
+        cb.add_op(glim_op("glim_attention"), S("attn")).in({S("q"), k, v, S("few")}).set("past_len", position).set("scale", scale).set("window", window);
     } else {
         cb.add_op(op::ATTENTION_PREFILL_CACHED(), S("attn")).in({S("q"), k, v}).set("num_heads", s.heads)
             .set("num_kv_heads", s.kv_heads).set("head_dim", s.head_dim).set("scale", scale).set("seq_len", rows)

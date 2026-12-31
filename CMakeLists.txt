@@ -261,6 +261,7 @@ set(KERNEL_SOURCES
     kernels/models/inkling2.cu
     kernels/models/inkling2_vision.cu
     kernels/models/glimmer.cu
+    kernels/models/glimmer_attention.cu
     kernels/models/glimmer_draft.cu
     kernels/models/glimmer_vision.cu
     # kernels/register/
