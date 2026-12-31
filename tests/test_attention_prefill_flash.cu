@@ -29,6 +29,8 @@ int main(int argc, char** argv) {
         {"qwen2.5-7b", 28, 4, 128, 0, 16896},
         {"mha-hd128", 8, 8, 128, 0, 4608},
         {"mqa-hd128", 16, 1, 128, 0, 8704},
+        {"glimmer-local", 32, 2, 128, 2048, 3072},
+        {"window-hd128", 8, 8, 128, 100, 1200},
         {"gemma12b-local", 16, 8, 256, 1024, 1536},
         {"gemma12b-global", 16, 1, 512, 0, 16896},
         {"e4b-local", 8, 2, 256, 512, 1024},
@@ -37,7 +39,7 @@ int main(int argc, char** argv) {
         {"odd-group-hd256", 12, 4, 256, 0, 4608},
     };
     struct Case { int past, seq; };
-    const Case cases[] = {{0, 1}, {0, 12}, {0, 33}, {0, 512}, {3, 97}, {500, 12}, {1536, 512}, {4096, 512}, {7000, 300},
+    const Case cases[] = {{0, 1}, {0, 12}, {0, 33}, {0, 512}, {3, 97}, {500, 12}, {9000, 16}, {1536, 512}, {4096, 512}, {7000, 300},
                          {14848, 1024}, {15872, 512}};
     bool ok = true;
     cudaStream_t st; ck(cudaStreamCreate(&st));

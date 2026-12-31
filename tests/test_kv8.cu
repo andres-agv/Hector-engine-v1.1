@@ -88,6 +88,46 @@ double difference(const std::vector<half>& a, const std::vector<half>& b) {
     return std::sqrt(num / den);
 }
 
+struct Geometry { const char* name; int heads, kvh, hd, window, slots; };
+
+// La fila `past` en FP64 con los valores exactos de los códigos. Es la vara del decode: el FP16 con el que se compara
+// redondea cada valor al expandirlo, y con puntuaciones grandes eso pesa más que lo que se quiere medir.
+std::vector<double> exact_row(const Geometry& g, const std::vector<half>& q, const std::vector<uint8_t>& k8,
+                              const std::vector<uint8_t>& v8, int past, double scale) {
+    const size_t row = kv8::row_bytes(g.kvh * g.hd);
+    const auto value = [&](const std::vector<uint8_t>& c, int p, int e) {
+        const uint8_t* at = &c[size_t(p % g.slots) * row];
+        return double(int(at[kv8::code_at(e)]) - 128) * __half2float(*reinterpret_cast<const half*>(at + kv8::step_at(e)));
+    };
+    std::vector<double> out(size_t(g.heads) * g.hd), s(past + 1);
+    const int first = std::max({0, past + 1 - g.slots, g.window ? past + 1 - g.window : 0});
+    for (int h = 0; h < g.heads; ++h) {
+        const int at = h / (g.heads / g.kvh) * g.hd;
+        double top = -1e300, sum = 0.0;
+        for (int p = first; p <= past; ++p) {
+            double d = 0.0;
+            for (int j = 0; j < g.hd; ++j) d += double(__half2float(q[size_t(h) * g.hd + j])) * value(k8, p, at + j);
+            top = std::max(top, s[p] = d * scale);
+        }
+        for (int p = first; p <= past; ++p) {
+            const double w = std::exp(s[p] - top);
+            sum += w;
+            for (int j = 0; j < g.hd; ++j) out[size_t(h) * g.hd + j] += w * value(v8, p, at + j);
+        }
+        for (int j = 0; j < g.hd; ++j) out[size_t(h) * g.hd + j] /= sum;
+    }
+    return out;
+}
+
+double difference(const std::vector<half>& a, const std::vector<double>& b) {
+    double num = 0.0, den = 0.0;
+    for (size_t i = 0; i < a.size(); ++i) {
+        const double d = __half2float(a[i]) - b[i];
+        num += d * d; den += b[i] * b[i];
+    }
+    return std::sqrt(num / den);
+}
+
 double time_us(const std::function<void()>& f) {
     std::vector<double> t;
     for (int i = 0; i < 40; ++i) {
@@ -100,8 +140,6 @@ double time_us(const std::function<void()>& f) {
     std::nth_element(t.begin(), t.begin() + t.size() / 2, t.end());
     return t[t.size() / 2];
 }
-
-struct Geometry { const char* name; int heads, kvh, hd, window, slots; };
 
 void test_readers(const Geometry& g, int past, int seq, bool bench) {
     const int values = g.kvh * g.hd;
@@ -118,16 +156,24 @@ void test_readers(const Geometry& g, int past, int seq, bool bench) {
         const bool r16 = fp16(), r8 = kv8();
         if (!r16 && !r8) return;
         ck(cudaDeviceSynchronize());
-        const double d = r16 && r8 ? difference(b.host(), a.host()) : INFINITY;
+        double d = r16 && r8 ? difference(b.host(), a.host()) : INFINITY;
         char line[200];
+        std::string text;
+        if (seq == 1) {
+            const std::vector<double> exact = exact_row(g, q, k8.host(), v8.host(), past, scale);
+            const double d16 = difference(a.host(), exact);
+            d = difference(b.host(), exact);
+            std::snprintf(line, sizeof line, " de lo exacto (en FP16, %.1e)", d16);
+            text = line;
+        }
         std::snprintf(line, sizeof line, "%-10s %-15s %5d + %3d: diferencia %.1e", name, g.name, past, seq, d);
-        std::string text = line;
+        text = line + text;
         if (bench) {
             const double t16 = time_us([&] { fp16(); }), t8 = time_us([&] { kv8(); });
             std::snprintf(line, sizeof line, " | FP16 %.1f us, 8 bits %.1f us (%.2fx)", t16, t8, t16 / t8);
             text += line;
         }
-        check(d < 1e-3, text);
+        check(d < 5e-4, text);
     };
     if (seq == 1) {
         constexpr int splits = 32;
@@ -139,7 +185,7 @@ void test_readers(const Geometry& g, int past, int seq, bool bench) {
                                                                   scale, g.window, g.slots, splits, 64, nullptr); });
         return;
     }
-    if (g.hd != 128) {
+    {
         compare("flash", [&] { return launch_attention_prefill_flash_fp16(dq.p, dk.p, dv.p, a.p, seq, past, g.heads, g.kvh, g.hd,
                                                                           g.slots, scale, g.window, nullptr, g.slots); },
                 [&] { return launch_attention_prefill_flash_kv8(dq.p, k8.p, v8.p, b.p, seq, past, g.heads, g.kvh, g.hd, scale,
@@ -164,9 +210,10 @@ int main(int argc, char** argv) {
     const Geometry geometries[] = {
         {"qwen3.5-9b", 16, 4, 256, 0, 16896}, {"qwen3-8b", 32, 8, 128, 0, 16896}, {"e4b-global", 8, 2, 512, 0, 16896},
         {"e4b-local", 8, 2, 256, 512, 1536}, {"12b-global", 16, 1, 512, 0, 16896},
+        {"glimmer", 32, 2, 128, 0, 16896}, {"glimmer-ventana", 32, 2, 128, 2048, 3072},
     };
     for (const Geometry& g : geometries) {
-        for (const auto& [past, seq] : {std::pair<int, int>{0, 1}, {77, 1}, {900, 1}, {16000, 1}, {0, 12}, {3, 97}, {700, 512}, {15872, 512}}) {
+        for (const auto& [past, seq] : {std::pair<int, int>{0, 1}, {77, 1}, {900, 1}, {16000, 1}, {0, 12}, {3, 97}, {15900, 16}, {700, 512}, {15872, 512}}) {
             if (bench && past < 900 && !(past == 700)) continue;
             test_readers(g, past, seq, bench);
         }

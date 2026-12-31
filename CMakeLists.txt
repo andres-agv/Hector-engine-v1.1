@@ -230,6 +230,7 @@ set(KERNEL_SOURCES
     kernels/attention/attention_global_grouped.cu
     kernels/attention/attention_prefill_gemm.cu
     kernels/attention/attention_prefill_flash.cu
+    kernels/attention/attention_prefill_flash_hd128.cu
     # kernels/moe/
     kernels/moe/moe.cu
     kernels/moe/moe_split.cu
