@@ -36,6 +36,7 @@
 #include "gemma4_split.hpp"
 #include "hnf_loader.hpp"
 #include "inkling2_model.hpp"
+#include "glimmer_draft.hpp"
 #include "glimmer_model.hpp"
 #include "htf_tokenizer.hpp"
 #include "kv_cache.hpp"
@@ -129,6 +130,8 @@ struct Model::Impl {
     // Inkling 2: su paso, en vez del grafo del GraphBuilder (inference_model_inkling2.cpp).
     std::unique_ptr<Inkling2Model> inkling;
     std::unique_ptr<GlimmerModel> glimmer;   // Muse Glimmer, igual (inference_model_glimmer.cpp)
+    std::unique_ptr<GlimmerDraft> draft;     // su borrador, si el HNF lo trae y cabe
+    bool use_draft = false;                  // lo decide el plan
     // Before `multimodal`: the unified adapter reads this loader's hints and
     // must be destroyed first.
     HnfLoader modality_loader;

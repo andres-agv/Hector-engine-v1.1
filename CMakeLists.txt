@@ -175,6 +175,7 @@ set(ENGINE_SOURCES
     src/inkling2/inkling2_vision_adapter.cpp
     # src/glimmer/
     src/glimmer/glimmer_model.cpp
+    src/glimmer/glimmer_draft.cpp
     # src/diffusion/: imagen y vídeo
     src/diffusion/video_h264.cpp
     src/diffusion/png_write.cpp
@@ -258,6 +259,7 @@ set(KERNEL_SOURCES
     kernels/models/inkling2.cu
     kernels/models/inkling2_vision.cu
     kernels/models/glimmer.cu
+    kernels/models/glimmer_draft.cu
     # kernels/register/
     kernels/register/register_kernels.cpp
     kernels/register/register_memory_kernels.cpp

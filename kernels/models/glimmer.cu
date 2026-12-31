@@ -26,12 +26,13 @@ __device__ __forceinline__ float inverse_rms(const T* row, int width, float eps,
     return rsqrtf(sum / width + eps);
 }
 
-__global__ void norm_kernel(const float* __restrict__ x, const half* __restrict__ weight, half* __restrict__ out, int width,
+template <typename T>
+__global__ void norm_kernel(const T* x, const half* __restrict__ weight, half* out, int width,
                             float eps, float offset) {
     __shared__ float shared[THREADS / 32];
     const size_t at = size_t(blockIdx.x) * width;
     const float inv = inverse_rms(x + at, width, eps, shared);
-    for (int c = threadIdx.x; c < width; c += THREADS) out[at + c] = __float2half_rn(x[at + c] * inv * (offset + __half2float(weight[c])));
+    for (int c = threadIdx.x; c < width; c += THREADS) out[at + c] = __float2half_rn(value(x[at + c]) * inv * (offset + __half2float(weight[c])));
 }
 
 __global__ void add_norm_kernel(const half* __restrict__ y, const half* __restrict__ weight, float* __restrict__ residual,
@@ -46,6 +47,11 @@ __global__ void add_norm_kernel(const half* __restrict__ y, const half* __restri
 }  // namespace
 
 void launch_glimmer_norm(const float* x, const half* weight, half* out, int rows, int width, float eps, float offset,
+                         cudaStream_t stream) {
+    norm_kernel<<<rows, THREADS, 0, stream>>>(x, weight, out, width, eps, offset);
+}
+
+void launch_glimmer_norm(const half* x, const half* weight, half* out, int rows, int width, float eps, float offset,
                          cudaStream_t stream) {
     norm_kernel<<<rows, THREADS, 0, stream>>>(x, weight, out, width, eps, offset);
 }

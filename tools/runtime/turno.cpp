@@ -204,7 +204,9 @@ void atender_turno(const Peticion& p, const std::string& sid, InferenceSession& 
          ",\"tokens_per_second\":" +
          std::to_string(st.decode_ms > 0
              ? st.generated_tokens * 1000.0 / st.decode_ms : 0.0) +
-         "}," + state_json(st.cache_position_before, st.cache_position,
+         "}" + (st.draft_rounds ? ",\"draft\":{\"steps\":" + std::to_string(st.draft_rounds) +
+                                      ",\"ahead\":" + std::to_string(st.draft_ahead) + "}" : std::string()) +
+         "," + state_json(st.cache_position_before, st.cache_position,
                            session_capacity) + "," + vram_json() + "}");
 
     // AHORA sí está pausada: run_turn ha vuelto y su terminal ya salió.

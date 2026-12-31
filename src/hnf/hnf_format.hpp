@@ -36,7 +36,7 @@ enum BlockID : uint32_t {
     BLOCK_EXEC_HINTS_BIN  = 0xB,   // Binario (preferido) ← NUEVO
     BLOCK_TOOLS           = 0xC,
     BLOCK_EXPERT_ROUTER   = 0xD,
-    BLOCK_RESERVED_0      = 0xE,
+    BLOCK_DRAFT           = 0xE,   // borrador especulativo (`draft.*`)
     BLOCK_RESERVED_1      = 0xF,
 };
 
@@ -45,7 +45,7 @@ inline const char* block_name(uint32_t id) {
         "text_model", "vision", "audio", "video",
         "spatial_3d", "diffusion", "autoencoder", "cortex",
         "code_exec", "tokenizer", "execution_hints", "exec_hints_bin",
-        "tools", "expert_router", "reserved_0", "reserved_1"
+        "tools", "expert_router", "draft", "reserved_1"
     };
     return (id < 16) ? names[id] : "unknown";
 }

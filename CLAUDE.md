@@ -1115,7 +1115,7 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
     que abre el fichero y la pasa por alto. Sin probar: con foto, y si dentro del razonamiento aparece otro alfabeto.
 - **Muse Glimmer 1.5 30B, en curso** (empezado el 2026-12-31, rama `glimmer` en motor y conversor): el checkpoint INT4 de
   Meta en `Nuevo vol/Muse-Glimmer-1.5-30B-INT4` y el HNF en `Nuevo vol/hnf/muse-glimmer-1.5-30b-int4-vision.v10.hnf`. Hecho el
-  texto; faltan la K/V de 4 bits (sobre la pieza común que hace la instancia de Windows), el borrador y las imágenes.
+  texto y el borrador; faltan la K/V de 4 bits (sobre la pieza común que hace la instancia de Windows) y las imágenes.
   - Motor: `src/glimmer/glimmer_model.*`, `kernels/matmul/matmul_fq4.cu` (`fq4_g256` tal cual lo publica Meta),
     `kernels/models/glimmer.cu`, la carga en `src/inference/inference_model_glimmer.cpp` y la sesión en
     `session_state_glimmer.cpp`. Las capas de ventana guardan un anillo de 7.168 puestos: ventana, tanda y 4.096 para rebobinar.
@@ -1129,10 +1129,23 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
     matrices van por cuBLAS desde 160 filas; `HELIOS_FQ4_GEMM=N` cambia el corte. En el prefill las dos tarjetas trabajan una detrás de otra: solaparlas está por hacer.
   - Las respuestas son mensajes con destinatario (`message_channels.hpp`); las marcas salen de las propiedades `channel_*` del
     HNF. Las etiquetas de las llamadas a herramientas (`atem_xml`) son texto, no tokens.
-  - Pruebas con el sintético (`glimmer_sintetico.py`, 120 MB): `GlimmerRingTest` y `RuntimeGlimmerTest`. El anillo no da los logits
+  - Borrador (DFlash-2, el que publica Meta; `src/glimmer/glimmer_draft.*`, `kernels/models/glimmer_draft.cu`): cinco capas que, con
+    las salidas de cinco capas del modelo, proponen de golpe los 15 tokens siguientes. El modelo calcula los 16 en un paso, se
+    muestrea puesto a puesto como siempre (`step` en `session_state_glimmer.cpp`) y se sigue sin calcular mientras lo elegido
+    coincida con lo propuesto. Va en la tarjeta principal y ocupa 1,8 GB. Si no cabe se queda fuera y el registro lo dice;
+    `HELIOS_BORRADOR=no` lo apaga.
+    - 4070 Ti + 2080 Ti, tok/s sin y con él: código 32 y 100, explicación 32 y 48, cuento 32 y 42, con 14.000 tokens delante 30 y 54.
+      Cada paso cuesta 44 ms, 36 de ellos en las matrices del modelo.
+    - A temperatura 0 el texto no es idéntico al de sin él: 16 filas redondean distinto que una. No pierde fidelidad: por la sesión y
+      contra la referencia FP32, KL 0,052 con él y 0,054 sin él en código, y 0,088 y 0,091 en la explicación. La referencia en FP16
+      se aparta de la de FP32 tanto como el motor (KL 0,023 y 0,022 en el texto técnico).
+    - `completed.draft` cuenta los pasos y los tokens que salieron de más.
+    - Pruebas: `GlimmerDraftKernelsTest` (sin modelo) y `GlimmerAheadTest` (los logits de cada puesto con y sin él; con el código roto
+      a propósito de dos maneras, falla).
+  - Pruebas con el sintético (`glimmer_sintetico.py`, 150 MB, con borrador): `GlimmerRingTest`, `GlimmerAheadTest` y `RuntimeGlimmerTest`. El anillo no da los logits
     bit a bit porque el prefill suma por puesto: la prueba lo compara con lo que cambia una ventana con un token menos.
   - Sin probar: Windows, series 30 y 50 y una sola tarjeta de 16 GB o más.
-  - Suite en Linux (2026-12-31, 4070 Ti + 2080 Ti, 99 pruebas; con el E4B, FLUX.2, Wan I2V y los sintéticos de Glimmer, Qwen4 y
+  - Suite en Linux (2026-12-31, con el borrador, 4070 Ti + 2080 Ti, 103 pruebas; con el E4B, FLUX.2, Wan I2V y los sintéticos de Glimmer, Qwen4 y
     MiniCPM5): fallan dos, y las dos igual con el motor del 2026-12-29. `RuntimeMiniCPM5Test`, la de siempre (repartido en una GPU,
     otro texto), y `RuntimeCancellationTest`, porque la visión de Gemma no carga en este equipo: `cudaMemAdvise` sobre el fichero
     mapeado da «invalid device ordinal» (`src/hnf/hnf_loader_vision.cpp`), en las dos tarjetas y en los dos discos. Sin mirar la

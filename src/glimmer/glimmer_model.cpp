@@ -70,6 +70,7 @@ void GlimmerModel::prepare(Engine& engine, uint32_t max_rows, uint32_t logit_row
     // Lo compartido por las matrices de una subcapa, y la salida de la atención o de la MLP antes de su última matriz.
     alloc(S("in"), {uint32_t(kernels::fq4_input_bytes(int(R), int(std::max({H, Q, shape_.inner}))))}, dtype::INT8());
     alloc(S("logits@"), {logit_rows_, shape_.vocab}, dtype::FP16());
+    if (!captured_.empty()) alloc(S("captured@"), {R, H * uint32_t(captured_.size())}, dtype::FP16());
     alloc(S("flash"), {uint32_t(kernels::attention_flash_decode_workspace_bytes(int(shape_.heads), int(shape_.head_dim), int(kFlashSplits)) / sizeof(float))},
           dtype::FP32());
     set_rows(engine, max_rows);
@@ -85,6 +86,7 @@ void GlimmerModel::set_rows(Engine& engine, uint32_t rows) const {
     };
     for (const char* name : kPerRow) view(S(name), rows);
     view(kLogits, std::min(rows, logit_rows_));
+    if (!captured_.empty()) view(kCaptured, rows);
 }
 
 CommandBuffer GlimmerModel::input(Engine& engine, const std::string& tokens, uint32_t rows) const {
@@ -154,6 +156,8 @@ void GlimmerModel::layer(CommandBuffer& cb, Engine& engine, uint32_t l, uint32_t
     quantize("mlp_up");
     matmul("o", "mlp.down.weight");
     add("ln_mlp_post.weight");
+    for (uint32_t slot = 0; slot < captured_.size(); ++slot)
+        if (captured_[slot] == l) cb.add_op(glim_op("glim_capture"), kCaptured).in({kHidden}).set("slot", slot);
 }
 
 CommandBuffer GlimmerModel::layers(Engine& engine, uint32_t first, uint32_t end, uint32_t rows, uint32_t position,

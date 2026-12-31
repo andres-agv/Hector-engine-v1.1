@@ -18,6 +18,7 @@ SessionModel InferenceSession::Impl::session_model() const {
     m.max_prefill = max_prefill_tanda(loader, is_gemma4);
     m.inkling = M.inkling.get();
     m.glimmer = M.glimmer.get();
+    m.draft = M.draft.get();
     return m;
 }
 

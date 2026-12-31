@@ -85,6 +85,10 @@ bool InferenceSession::run_turn(const std::vector<ChatMessage>& messages,
             stats.decode_graph_captures = session.state->graph_stats().captures;
             stats.decode_graph_replays = session.state->graph_stats().replays;
             stats.decode_graph_fallbacks = session.state->graph_stats().fallbacks;
+            stats.draft_rounds = session.state->graph_stats().rounds;
+            stats.draft_ahead = session.state->graph_stats().ahead;
+            if (stats.draft_rounds) std::cerr << "[turno] borrador: " << stats.draft_rounds + stats.draft_ahead << " tokens en "
+                                              << stats.draft_rounds << " pasos" << std::endl;
         }
     } graph_stats{s, *stats};
     stats->cache_position_before = antes;

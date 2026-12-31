@@ -4,6 +4,7 @@
 
 #include "model_family.hpp"
 #include "auto_window.hpp"
+#include "glimmer_draft.hpp"
 
 #include <algorithm>
 #include <cstdlib>
@@ -12,6 +13,9 @@
 
 namespace helios {
 namespace {
+
+// Con una ventana menor que esta, el sitio del borrador hace más falta para la conversación.
+constexpr uint32_t kDraftWindow = 16384;
 
 int layer_of(const std::string& tensor) {
     const size_t at = tensor.find(".layer");
@@ -23,19 +27,27 @@ public:
     bool plan(ModelState& s, const Model::Config& config, LoadWindow& window, std::string* error) const override {
         const GlimmerShape shape = GlimmerShape::read(s.loader.config());
         std::vector<uint64_t> weights(shape.layers, 0);
-        uint64_t common = 0;
+        uint64_t common = 0, draft_weights = 0;
         for (const TensorEntry& t : s.loader.tensors()) {
+            if (t.block == "draft") draft_weights += t.size;
             if (t.block != "text_model" || s.loader.tensor_lives_in_host_ram(t)) continue;
             const int l = layer_of(t.name);
             if (l >= int(shape.layers)) throw std::runtime_error("Glimmer: el HNF trae más capas de las que dice");
             (l < 0 ? common : weights[size_t(l)]) += t.size;
+        }
+        // El borrador va en la principal, con la cabeza. HELIOS_BORRADOR=no lo apaga.
+        const char* wanted = getenv("HELIOS_BORRADOR");
+        uint64_t draft = 0;
+        if (const auto d = draft_weights && !(wanted && std::string(wanted) == "no") ? DraftShape::read(s.loader, shape) : std::nullopt) {
+            const GlimmerDraft plan(*d, shape);
+            draft = draft_weights + plan.working_bytes(kPrefillChunk) + plan.session_bytes();
         }
         int devices = 0;
         if (cudaGetDeviceCount(&devices) != cudaSuccess) devices = 0;
         const uint64_t primary = devices >= 1 ? usable_vram(0) : 0, secondary = devices >= 2 ? usable_vram(1) : 0;
         cudaSetDevice(0);
         const char* forced = getenv("HELIOS_REPARTO_FORZADO");   // como en el camino general (gemma4_split.cpp)
-        const auto place = [&](uint32_t tokens) {
+        const auto place_with = [&](uint32_t tokens, uint64_t extra) {
             if (forced && *forced) {
                 const int cut = std::atoi(forced);
                 if (cut < 1 || cut >= int(shape.layers)) throw std::runtime_error("HELIOS_REPARTO_FORZADO fuera de rango para este modelo");
@@ -47,8 +59,13 @@ public:
             std::vector<uint64_t> bytes = weights;
             const std::vector<KvLayer> cache = shape.kv_layers(tokens, kPrefillChunk);
             for (uint32_t l = 0; l < shape.layers; ++l) bytes[l] += 2 * cache[l].bytes();
-            return plan_gemma4_placement(bytes, common, 0, primary, secondary);
+            return plan_gemma4_placement(bytes, common + extra, 0, primary, secondary);
         };
+        // Sin él se genera mucho más despacio, pero la conversación cabe: se queda fuera si con él no se llega a la ventana
+        // que se pide o, si la elige el motor, a la menor de las que busca.
+        s.use_draft = draft && place_with(window.automatic ? kDraftWindow : window.tokens, draft).fit != Gemma4Fit::NoFit;
+        if (draft && !s.use_draft) std::cerr << "[modelo] el borrador no cabe (" << (draft >> 20) << " MiB): se genera sin él" << std::endl;
+        const auto place = [&](uint32_t tokens) { return place_with(tokens, s.use_draft ? draft : 0); };
         if (window.automatic) {
             if (place(kVentanaMinima).fit == Gemma4Fit::Single) {
                 window.tokens = kVentanaMinima;   // cabe en una: se elige con los pesos ya puestos
@@ -71,7 +88,7 @@ public:
             return false;
         }
         std::cerr << "[modelo] Glimmer: pesos " << (text >> 20) << " MiB, K/V " << (KVCache::bytes_required(shape.kv_layers(window.tokens, kPrefillChunk)) >> 20)
-                  << " MiB con " << window.tokens << " tokens; libre tras la reserva " << (primary >> 20) << " + " << (secondary >> 20)
+                  << " MiB" << (s.use_draft ? ", borrador " + std::to_string(draft >> 20) + " MiB" : "") << " con " << window.tokens << " tokens; libre tras la reserva " << (primary >> 20) << " + " << (secondary >> 20)
                   << " MiB" << std::endl;
         return true;
     }
@@ -110,10 +127,17 @@ public:
         s.arch.prefix = "text";
         s.arch.num_layers = s.glimmer->shape().layers;
         s.engine->tensors().allocate_and_register("input_tokens", {1, kPrefillChunk}, dtype::INT32());
-        s.glimmer->prepare(*s.engine, kPrefillChunk);
+        if (s.use_draft) {
+            s.draft = std::make_unique<GlimmerDraft>(*DraftShape::read(s.loader, s.glimmer->shape()), s.glimmer->shape());
+            s.glimmer->capture(s.draft->shape().targets);
+            if (!s.loader.load_block(BLOCK_DRAFT, *s.engine)) throw std::runtime_error("no pude cargar el borrador: " + s.loader.last_error());
+        }
+        const uint32_t logit_rows = s.draft ? s.draft->shape().block : 1;
+        s.glimmer->prepare(*s.engine, kPrefillChunk, logit_rows);
+        if (s.draft) s.draft->prepare(*s.engine, s.split_active() ? s.secondary_engine.get() : nullptr, s.split_boundary);
         if (s.split_active()) {
             s.secondary_engine->activate();
-            s.glimmer->prepare(*s.secondary_engine, kPrefillChunk);
+            s.glimmer->prepare(*s.secondary_engine, kPrefillChunk, logit_rows);
             s.engine->activate();
             s.split = std::make_unique<Gemma4SplitForward>(*s.engine, *s.secondary_engine, GlimmerModel::kHidden);
         }
@@ -121,7 +145,7 @@ public:
     }
 
     uint64_t session_bytes(const ModelState& s, uint32_t tokens) const override {
-        return KVCache::bytes_required(s.glimmer->shape().kv_layers(tokens, kPrefillChunk));
+        return KVCache::bytes_required(s.glimmer->shape().kv_layers(tokens, kPrefillChunk)) + (s.draft ? s.draft->session_bytes() : 0);
     }
     std::unique_ptr<SessionState> make_session_state(const SessionModel& model) const override { return make_glimmer_session_state(model); }
     std::string architecture(const ModelCapabilities&) const override { return "muse_glimmer"; }

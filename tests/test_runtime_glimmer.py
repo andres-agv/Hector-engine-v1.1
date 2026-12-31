@@ -13,6 +13,8 @@ comprueba la estructura y que dos caminos que tienen que dar lo mismo lo den.
 - El razonamiento abierto en el prompt se corta al agotar su presupuesto, con la marca de cierre en el texto.
 - Repartido entre dos motores (HELIOS_REPARTO_FORZADO, vale con una GPU), el mismo texto.
 - Con las capas globales en 8 bits (HELIOS_KV=kv8), vaciar por el anillo da lo mismo que desde cero.
+- Con el borrador (si el HNF lo lleva), unas propuestas se aceptan y otras no, repetir un turno da el mismo texto, otra
+  sesión de por medio no lo cambia y el turno llega hasta el último puesto del contexto. Con HELIOS_BORRADOR=no no se usa.
 """
 import json
 import os
@@ -35,8 +37,8 @@ def check(ok, message):
 
 
 class Runtime:
-    def __init__(self, **env):
-        self.proc = subprocess.Popen([sys.argv[1], "--model", sys.argv[2], "--ctx", "8192", "--temp", "0"],
+    def __init__(self, ctx=8192, **env):
+        self.proc = subprocess.Popen([sys.argv[1], "--model", sys.argv[2], "--ctx", str(ctx), "--temp", "0"],
                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=dict(os.environ, **env))
         self.count = 0
         self.model = self.until("ready")["model"]
@@ -55,9 +57,9 @@ class Runtime:
                 return event
         raise AssertionError(f"el runtime se cerró esperando {kind}")
 
-    def turn(self, content, **generation):
+    def turn(self, content, session="0", **generation):
         self.count += 1
-        self.send({"type": "turn", "request_id": f"t{self.count}", "messages": [{"role": "user", "content": content}],
+        self.send({"type": "turn", "request_id": f"t{self.count}", "session": session, "messages": [{"role": "user", "content": content}],
                    "generation": dict({"temperature": 0, "max_visible_tokens": 12, "max_thinking_tokens": 0}, **generation)})
         return self.until("completed")
 
@@ -79,6 +81,50 @@ class Runtime:
 
 def ask(text):
     return "<|start|>user<|message|>" + text + "<|eot|>"
+
+
+def with_draft(prompt):
+    runtime = Runtime(ctx=512)
+    try:
+        first = runtime.raw(prompt, max_visible_tokens=100)
+        if "draft" not in first:
+            return False
+        draft, made = first["draft"], first["usage"]["generated_tokens"]
+        check(draft["ahead"] > 0 and draft["steps"] > 1, f"el borrador no acertó o no falló nada: {draft}")
+        check(made <= draft["steps"] + draft["ahead"] <= made + 1, f"los contadores no cuadran con los {made} tokens: {draft}")
+        # Hasta llenar el contexto: los últimos puestos ya no admiten un bloque entero.
+        runtime.reset()
+        full = runtime.raw(prompt, max_visible_tokens=2000)
+        check(full["finish_reason"] == "context_full" or full["usage"]["generated_tokens"] < 512, f"final del contexto: {full['usage']}")
+        check(full["visible_text"].startswith(first["visible_text"].rstrip("\ufffd")), "el mismo turno da otro texto")
+        runtime.reset()
+        check(runtime.raw(prompt, max_visible_tokens=100)["visible_text"] == first["visible_text"], "tras llenar el contexto, otro texto")
+        # Una conversación de dos turnos, sola y con otra sesión entre los dos.
+        follow = prompt + first["visible_text"] + "<|eot|>" + ask("sigue") + ANSWER
+        alone = runtime.raw(follow, max_visible_tokens=60)
+        runtime.reset()
+        runtime.raw(prompt, max_visible_tokens=100)
+        runtime.raw(SYSTEM + ask("otra cosa muy distinta") + ANSWER, session="1", max_visible_tokens=60)
+        mixed = runtime.raw(follow, max_visible_tokens=60)
+        check(mixed["usage"]["prefill_reused"] == alone["usage"]["prefill_reused"] > 0, f"reaprovechó otra cosa: {mixed['usage']} / {alone['usage']}")
+        check(mixed["visible_text"] == alone["visible_text"], "con otra sesión de por medio, otro texto")
+        # Cancelar a media respuesta y seguir.
+        runtime.reset()
+        runtime.send({"type": "turn", "request_id": "largo", "messages": [{"role": "user", "content": prompt}],
+                      "generation": {"temperature": 0, "max_visible_tokens": 300, "max_thinking_tokens": 0, "preformatted": True}})
+        runtime.until("text_delta")
+        runtime.send({"type": "cancel", "request_id": "para", "target": "largo"})
+        runtime.until("completed")
+        runtime.reset()
+        check(runtime.raw(prompt, max_visible_tokens=100)["visible_text"] == first["visible_text"], "tras cancelar, otro texto")
+    finally:
+        runtime.close()
+    plain = Runtime(ctx=512, HELIOS_BORRADOR="no")
+    try:
+        check("draft" not in plain.raw(prompt), "HELIOS_BORRADOR=no no apaga el borrador")
+    finally:
+        plain.close()
+    return True
 
 
 def main():
@@ -139,7 +185,8 @@ def main():
         check(small.raw(far)["visible_text"] == lost["visible_text"], "en 8 bits, otro texto que desde cero")
     finally:
         small.close()
-    print("ok: formato, reaprovechar, anillo, razonamiento, reparto y K/V de 8 bits")
+    draft = with_draft(prompt)
+    print("ok: formato, reaprovechar, anillo, razonamiento, reparto y K/V de 8 bits" + (" y borrador" if draft else "; el HNF no lleva borrador"))
 
 
 if __name__ == "__main__":

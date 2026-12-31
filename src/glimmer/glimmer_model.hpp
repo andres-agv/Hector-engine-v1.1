@@ -18,6 +18,7 @@
 
 #include <cstdint>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace helios {
@@ -50,6 +51,8 @@ class GlimmerModel {
 public:
     explicit GlimmerModel(const GlimmerShape& shape) : shape_(shape) {}
 
+    // Las capas cuya salida se guarda en cada paso, para el borrador (glimmer_draft.hpp). Antes de `prepare`.
+    void capture(std::vector<uint32_t> layers) { captured_ = std::move(layers); }
     // Los búferes de un paso de hasta `max_rows` tokens. La cabeza da los logits de los últimos `logit_rows`.
     void prepare(Engine& engine, uint32_t max_rows, uint32_t logit_rows = 1);
 
@@ -68,12 +71,15 @@ public:
     static constexpr const char* kHidden = "_glim.h";        // el residuo [filas, H] FP32
     static constexpr const char* kLogits = "_glim.logits";   // [min(filas, logit_rows), vocabulario] FP16
 
+    static constexpr const char* kCaptured = "_glim.captured";   // [filas, capas capturadas · H] FP16
+
 private:
     void set_rows(Engine& engine, uint32_t rows) const;
     void layer(CommandBuffer& cb, Engine& engine, uint32_t layer, uint32_t rows, uint32_t position, const Cache& cache) const;
 
     GlimmerShape shape_;
     uint32_t max_rows_ = 0, logit_rows_ = 1;
+    std::vector<uint32_t> captured_;
 };
 
 }  // namespace helios

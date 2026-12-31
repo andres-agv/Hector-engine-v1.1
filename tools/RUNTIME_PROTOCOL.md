@@ -255,6 +255,9 @@ texto listo para mostrar por el mero nombre del evento.
 - `usage`: `prefill_tokens`, `prefill_reused`, `generated_tokens`, `thinking_tokens`.
 - `timings`: `prefill_ms`, `queue_ms`, `first_token_ms`, `decode_ms`, `tokens_per_second`.
   `first_token_ms=-1` si no hubo fragmento; incluye espera desde la llamada.
+- `draft`: solo si el modelo genera con borrador (Muse Glimmer): `steps`, los pasos en que se comprobaron varios
+  tokens a la vez, y `ahead`, los tokens que salieron de ellos sin calcular nada más. El texto es el del
+  modelo; el borrador solo cambia la velocidad.
 - `model_state`: `cache_position_before`, `cache_position`, `max_seq_len`.
 - `vram`: la tarjeta al acabar el turno, en MiB, para saber si otro programa le ha quitado
   sitio al modelo después de cargarlo. `free_mib`, lo que no usa nadie; `others_mib`, lo que

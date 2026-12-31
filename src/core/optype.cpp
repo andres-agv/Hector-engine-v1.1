@@ -191,7 +191,14 @@ void OpTypeRegistry::register_builtins() {
             {"fq4_input", 1},       // x FP16; la salida es la entrada INT8 de las matmul_fq4 que la comparten
             {"matmul_fq4", 2},      // entrada INT8, peso
             {"glim_norm", 2},       // residuo FP32, peso; salida FP16
-            {"glim_add_norm", 2}}) {  // la salida es el residuo; y FP16, peso
+            {"glim_add_norm", 2},   // la salida es el residuo; y FP16, peso
+            // El borrador de Glimmer (glimmer_draft.hpp).
+            {"glim_capture", 1},    // residuo FP32; a sus columnas de lo capturado
+            {"draft_widen", 1},     // FP16 a FP32
+            {"draft_conv", 3},      // x, coeficientes del puesto, coeficientes fijos
+            {"draft_attention", 3}, // q, K y V con el bloque detrás del contexto
+            {"draft_topk", 1},      // logits; salen los ids
+            {"draft_select", 6}}) { // bloque, ids, valores, estado y las dos tablas del selector
         info = OpTypeInfo{}; info.name = name; info.category = "glimmer";
         info.min_inputs = inputs; info.max_inputs = inputs;
         register_op(info);

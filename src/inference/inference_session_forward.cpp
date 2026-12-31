@@ -19,7 +19,7 @@ int32_t InferenceSession::Impl::forward_one(int32_t token, cudaStream_t stream) 
     cudaMemcpy(input_info->ptr, &token, sizeof(int32_t), cudaMemcpyHostToDevice);
     const uint32_t pos = position();
     write_text_positions(pos, 1);
-    state->decode(pos);
+    state->step(pos, token);
     advance(1);
     if (M.expert_cache) {
         // Lo que este token leyó de la RAM sube a la caché antes del siguiente.

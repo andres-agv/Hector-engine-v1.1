@@ -113,6 +113,7 @@ bool HnfLoader::open_hnf10(std::ifstream& f) {
             case hnf10::AUDIO: block = BLOCK_AUDIO; block_of[c.id] = "audio"; settings_of[c.id] = BLOCK_AUDIO; break;
             case hnf10::DIFFUSION: block = BLOCK_DIFFUSION; block_of[c.id] = "diffusion"; break;
             case hnf10::AUTOENCODER: block = BLOCK_AUTOENCODER; block_of[c.id] = "autoencoder"; break;
+            case hnf10::DRAFT: block = BLOCK_DRAFT; block_of[c.id] = "draft"; break;   // sus propiedades, con las del texto
             case hnf10::TOKENIZER: block = BLOCK_TOKENIZER; break;
             case hnf10::CONFIG: block = BLOCK_EXEC_HINTS_BIN; break;
             case hnf10::TEMPLATE: {
@@ -269,6 +270,7 @@ BlockID HnfLoader::block_id_from_name(const std::string& name) const {
     if (name == "exec_hints_bin") return BLOCK_EXEC_HINTS_BIN;
     if (name == "tools") return BLOCK_TOOLS;
     if (name == "expert_router") return BLOCK_EXPERT_ROUTER;
+    if (name == "draft") return BLOCK_DRAFT;
     return BLOCK_RESERVED_1;
 }
 

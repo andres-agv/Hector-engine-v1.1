@@ -64,7 +64,12 @@ safetensors; los convierte [Hector-convert-v10](https://github.com/andres-agv/He
   que transformers en FP32 en el 93 % de los puestos (KL 0,024); la propia referencia con las matrices redondeadas a FP16
   se aparta de sí misma lo mismo (94 %, KL 0,024, en 300 tokens). Sus respuestas son mensajes con destinatario
   (`src/inference/message_channels.hpp`) y llama a herramientas con `atem_xml` (`tools/RUNTIME_PROTOCOL.md`). Faltan las
-  imágenes, el borrador especulativo y la K/V de 4 bits.
+  imágenes y la K/V de 4 bits.
+  Genera con el borrador que publica Meta (`src/glimmer/glimmer_draft.*`): propone 15 tokens de golpe, el modelo los comprueba
+  en un solo paso y se aprovechan los que habría elegido él. En esas dos tarjetas, el código pasa de 32 a unos 100 tok/s, una
+  explicación de 32 a 48 y un cuento de 32 a 42, con la misma fidelidad (KL frente a FP32 en código: 0,052 con él y 0,054 sin él). A
+  temperatura 0 el texto puede no ser el mismo, porque calcular 16 puestos a la vez redondea distinto. Ocupa 1,8 GB en la
+  tarjeta principal; si no cabe se queda fuera, y `HELIOS_BORRADOR=no` lo apaga.
 - **MiniCPM5 MoE, en curso** (`openbmb/MiniCPM5-15B-A2.5B`, Apache 2.0, solo texto). 15B con 2,5B
   activos: 28 capas de atención con puerta (la de Qwen3.5, sin normas de q y k), la primera con una MLP
   densa y las demás con 160 expertos, 16 por token más uno compartido. Va por el GraphBuilder; el
@@ -340,7 +345,7 @@ está, CTest las lista como no ejecutadas en vez de darlas por buenas:
 | `HELIOS_TEST_WAN22_HNF` | Wan 2.2 T2V-A14B con las LoRA de 4 pasos | `Wan22PipelineTest`, `Wan22TokenizerTest`, `RuntimeVideoTest` (este con Python 3) |
 | `HELIOS_TEST_INKLING2_HNF` | Inkling 2 (vale el sintético de `tools/inkling2/`) | `Inkling2CacheTest`, `Inkling2RingTest`, `RuntimeInkling2Test` |
 | `HELIOS_TEST_QWEN4_QSA_HNF` | Qwen4 sintético con presupuesto QSA de 64 (`tools/qwen4/qwen4_sintetico.py --presupuesto 64`) | `Qwen4QsaTest`, `RuntimeLoraTest` (este con Python 3) |
-| `HELIOS_TEST_GLIMMER_HNF` | Muse Glimmer sintético (`tools/glimmer/glimmer_sintetico.py`) | `GlimmerRingTest`, `RuntimeGlimmerTest` (este con Python 3) |
+| `HELIOS_TEST_GLIMMER_HNF` | Muse Glimmer sintético (`tools/glimmer/glimmer_sintetico.py`) | `GlimmerRingTest`, `GlimmerAheadTest`, `RuntimeGlimmerTest` (este con Python 3) |
 | `HELIOS_TEST_MINICPM5_HNF` | MiniCPM5 MoE (vale el sintético de `tools/minicpm5/`) | `RuntimeMiniCPM5Test`, `MiniCPM5TokenizerTest` |
 | `HELIOS_26B_VISION_HNF`, `HELIOS_26B_VISION_ORACLE` | 26B con visión y su oráculo FP32 | `Gemma4VisionRunner26BTest` |
 
@@ -632,7 +637,8 @@ rutas mantienen cada operación fusionada.
     logits de cada puesto y `--expertos-hnf` toma los expertos de un HNF para medir su cuantización) e
     `inkling2_tokens.py` escribe casos para comparar el tokenizer.
   - `tools/glimmer/`: el Muse Glimmer sintético, su referencia con transformers capa a capa en la CPU (`--fp16` y `--kv4`
-    miden lo que cambian el redondeo y la K/V de 4 bits) y `glimmer_dump`, que compara el motor con ella.
+    miden lo que cambian el redondeo y la K/V de 4 bits) y `glimmer_dump`, que compara el motor con ella. Para el borrador,
+    lo mismo con `glimmer_draft_ref.py`, que parte de esos volcados, y `glimmer_draft_dump`.
   - `tools/tokenizer/`: `unicode_categories.py` genera las tablas Unicode del troceo de tipo o200k.
   - `tools/flux2/`: referencia de FLUX.2 [klein] con diffusers y sus volcados,
     `flux2_dump`, que compara el motor con ella, y `flux2_generate`, que genera.

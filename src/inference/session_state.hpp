@@ -26,6 +26,7 @@
 namespace helios {
 
 class ExpertCache;
+class GlimmerDraft;
 class GlimmerModel;
 class Inkling2Model;
 
@@ -47,6 +48,7 @@ struct SessionModel {
     // Inkling 2: el modelo (su paso y sus búferes, compartidos por las sesiones).
     Inkling2Model* inkling = nullptr;
     const GlimmerModel* glimmer = nullptr;   // y Muse Glimmer
+    GlimmerDraft* draft = nullptr;           // su borrador, si va
 };
 
 class SessionState {
@@ -58,6 +60,7 @@ public:
     };
     struct GraphStats {
         uint32_t captures = 0, replays = 0, fallbacks = 0;
+        uint32_t rounds = 0, ahead = 0;   // con borrador: pasos de varios tokens, y tokens que salieron ya comprobados
     };
 
     virtual ~SessionState() = default;
@@ -85,6 +88,9 @@ public:
     // último en logits().
     virtual void decode(uint32_t pos) = 0;
     virtual void prefill(uint32_t pos, uint32_t n) = 0;
+    // Lo mismo que `decode`, sabiendo cuál es el token. Quien lleva un borrador comprueba varios en un paso; si el token
+    // es el que había propuesto para ese puesto, sus logits ya están y no calcula nada.
+    virtual void step(uint32_t pos, int32_t token) { (void)token; decode(pos); }
     // Los logits del último token del último paso: FP16, uno por palabra del vocabulario.
     virtual TensorInfo* logits() = 0;
     // Tras un prefill o al vaciar: el decode reconstruye sus vistas y su grafo.

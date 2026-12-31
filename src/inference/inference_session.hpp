@@ -216,6 +216,8 @@ public:
         uint32_t decode_graph_captures = 0;
         uint32_t decode_graph_replays = 0;
         uint32_t decode_graph_fallbacks = 0;
+        // Con borrador: los pasos de varios tokens y los tokens que salieron de ellos sin calcular nada más.
+        uint32_t draft_rounds = 0, draft_ahead = 0;
         double queue_ms = 0.0;
         // Desde run_turn hasta el primer fragmento visible; -1 si no lo hubo.
         double first_token_ms = -1.0;

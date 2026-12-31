@@ -67,6 +67,9 @@ helios_model_test(Inkling2RingTest test_inkling2_ring "${HELIOS_TEST_INKLING2_HN
 # Muse Glimmer con el sintético (tools/glimmer/glimmer_sintetico.py): el anillo contra la caché entera.
 helios_program(test_glimmer_ring tests/test_glimmer_ring.cpp)
 helios_model_test(GlimmerRingTest test_glimmer_ring "${HELIOS_TEST_GLIMMER_HNF}")
+# El borrador: los logits de los puestos que salen de un paso anterior, contra los de calcularlos uno a uno.
+helios_program(test_glimmer_ahead tests/test_glimmer_ahead.cpp)
+helios_model_test(GlimmerAheadTest test_glimmer_ahead "${HELIOS_TEST_GLIMMER_HNF}")
 
 # Torre visual del 26B con pesos reales contra el oráculo FP32
 # (tools/gemma4/gemma4_vision_oracle.py). Se salta si este equipo no tiene los ficheros.
