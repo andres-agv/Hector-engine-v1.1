@@ -19,8 +19,11 @@ struct ToolFormat {
     //   "minicpm_xml" <function name="nombre"><param name="clave">valor</param></function>
     //               (MiniCPM5: sin envoltorio, una llamada tras otra; un valor con <, & o saltos de
     //               línea va en <![CDATA[...]]>). Las marcas son `<function` y `</function>`.
+    //   "atem_xml"  <atem:function_calls>\n<atem:invoke name="nombre">\n<atem:parameter name="clave">valor</atem:parameter>
+    //               \n</atem:invoke>\n</atem:function_calls> (Muse Glimmer). Una llamada por mensaje; sus marcas NO son
+    //               tokens, sino texto: no valen como token de parada.
     std::string syntax;
-    // Las marcas que encierran la llamada. Son tokens del modelo.
+    // Las marcas que encierran la llamada. Son tokens del modelo, salvo en "atem_xml".
     std::string call_open;
     std::string call_close;
     // Las que encierran la respuesta de la herramienta, si la plantilla las

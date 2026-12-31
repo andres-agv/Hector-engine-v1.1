@@ -78,8 +78,35 @@ bool check(const std::vector<uint8_t>& w, int M, int K, int N, std::mt19937& rng
         }
     }
     const double relative = std::sqrt(error / total);
-    ok = ok && relative < 6e-4;       // el redondeo de la salida a FP16 es 2-3e-4
+    // El redondeo de la salida a FP16 es 2-3e-4. Las tandas largas van por cuBLAS, que acumula en FP16: 2-5e-3.
+    ok = ok && relative < (M >= 160 ? 1e-2 : 6e-4);
     std::printf("%s M=%d K=%d N=%d: error relativo %.1e\n", ok ? "ok  " : "FAIL", M, K, N, relative);
+    return ok;
+}
+
+// La tabla de embebidos: cada fila descomprimida a FP16, bit a bit.
+bool check_embedding(int V, int D, std::mt19937& rng) {
+    const std::vector<uint8_t> w = random_weights(V, D, rng);
+    const std::vector<int32_t> ids{0, V - 1, V / 2, 0, 7};
+    std::vector<half> y(ids.size() * D);
+    uint8_t* dw; int32_t* di; half* dy;
+    if (cudaMalloc(&dw, w.size()) || cudaMalloc(&di, ids.size() * 4) || cudaMalloc(&dy, y.size() * 2)) return false;
+    cudaMemcpy(dw, w.data(), w.size(), cudaMemcpyHostToDevice);
+    cudaMemcpy(di, ids.data(), ids.size() * 4, cudaMemcpyHostToDevice);
+    launch_embedding_fq4(di, dw, dy, 1, int(ids.size()), V, D);
+    bool ok = cudaMemcpy(y.data(), dy, y.size() * 2, cudaMemcpyDeviceToHost) == cudaSuccess && cudaGetLastError() == cudaSuccess;
+    cudaFree(dw); cudaFree(di); cudaFree(dy);
+    const half* pairs = reinterpret_cast<const half*>(w.data() + size_t(V) * D / 2);
+    size_t different = 0;
+    for (size_t i = 0; i < ids.size(); i++)
+        for (int d = 0; d < D; d++) {
+            const size_t row = size_t(ids[i]), pair = 2 * (row * (D / 256) + d / 256);
+            const int code = (w[row * D / 2 + d / 2] >> (4 * (d & 1))) & 15;
+            const half expected = __float2half(__half2float(pairs[pair]) * (float(code) + __half2float(pairs[pair + 1])));
+            different += std::memcmp(&expected, &y[i * D + d], 2) != 0;
+        }
+    ok = ok && different == 0;
+    std::printf("%s tabla de embebidos %dx%d: %zu valores distintos\n", ok ? "ok  " : "FAIL", V, D, different);
     return ok;
 }
 
@@ -98,7 +125,10 @@ int main(int argc, char** argv) {
         return ok ? 0 : 1;
     }
     const int shapes[][3] = {{1, 6656, 256}, {3, 4096, 6656}, {8, 6656, 4096}, {9, 6656, 256}, {16, 19968, 6656},
-                             {16, 256, 8}, {17, 1024, 24}, {21, 6656, 4096}, {32, 512, 40}};
+                             {16, 256, 8}, {17, 1024, 24}, {21, 6656, 4096}, {32, 512, 40},
+                             // Tandas largas: descomprimir y cuBLAS.
+                             {64, 6656, 4096}, {300, 4096, 6656}, {1024, 19968, 6656}, {1024, 6656, 256}};
     for (const auto& s : shapes) ok = check(random_weights(s[2], s[1], rng), s[0], s[1], s[2], rng) && ok;
+    ok = check_embedding(64, 6656, rng) && ok;
     return ok ? 0 : 1;
 }

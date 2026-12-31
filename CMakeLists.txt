@@ -130,6 +130,7 @@ set(ENGINE_SOURCES
     src/inference/inference_model.cpp
     src/inference/inference_model_graph.cpp
     src/inference/inference_model_inkling2.cpp
+    src/inference/inference_model_glimmer.cpp
     src/inference/inference_model_memory.cpp
     src/inference/inference_model_info.cpp
     src/inference/inference_session_kv.cpp
@@ -137,6 +138,7 @@ set(ENGINE_SOURCES
     src/inference/session_state_plain.cpp
     src/inference/session_state_gemma4.cpp
     src/inference/session_state_inkling2.cpp
+    src/inference/session_state_glimmer.cpp
     src/inference/inference_session_prompt.cpp
     src/inference/inference_session_forward.cpp
     src/inference/inference_session_turn.cpp
@@ -171,6 +173,8 @@ set(ENGINE_SOURCES
     # src/inkling2/
     src/inkling2/inkling2_model.cpp
     src/inkling2/inkling2_vision_adapter.cpp
+    # src/glimmer/
+    src/glimmer/glimmer_model.cpp
     # src/diffusion/: imagen y vídeo
     src/diffusion/video_h264.cpp
     src/diffusion/png_write.cpp
@@ -253,6 +257,7 @@ set(KERNEL_SOURCES
     kernels/models/wan22_vae.cu
     kernels/models/inkling2.cu
     kernels/models/inkling2_vision.cu
+    kernels/models/glimmer.cu
     # kernels/register/
     kernels/register/register_kernels.cpp
     kernels/register/register_memory_kernels.cpp
@@ -261,6 +266,7 @@ set(KERNEL_SOURCES
     kernels/register/register_flux2_kernels.cpp
     kernels/register/register_wan22_kernels.cpp
     kernels/register/register_inkling2_kernels.cpp
+    kernels/register/register_glimmer_kernels.cpp
 )
 
 # Una cabecera se incluye por su nombre, sin carpeta: #include "engine.hpp". Por eso los nombres no se
@@ -277,6 +283,7 @@ foreach(dir
         src/vision
         src/gemma4
         src/inkling2
+        src/glimmer
         src/quant
         src/diffusion
         src/diffusion/flux2

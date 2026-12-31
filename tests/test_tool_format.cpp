@@ -41,6 +41,11 @@ const std::string kMiniCpm5 =
 const std::set<std::string> kMiniCpmTokens{"<function", "</function>", "<param", "</param>", "<tool_response>",
                                            "</tool_response>", "<tools>", "</tools>"};
 
+// Muse Glimmer: las etiquetas de la llamada son texto; los tokens son los que separan los mensajes.
+const std::string kGlimmer =
+    "{%- if tools %}{{- '<atem:function_calls>\\n' }}{%- endif %}{{- '<atem:invoke name=\"' + name + '\">' }}"
+    "{{- '</atem:function_calls>' }}{{- '<|start|>' + role + '<|message|>' }}";
+
 const std::set<std::string> kGemmaTokens{"<|tool_call>", "<tool_call|>", "<|tool_response>", "<tool_response|>"};
 const std::set<std::string> kQwenTokens{"<tool_call>", "</tool_call>", "<tool_response>", "</tool_response>"};
 
@@ -66,6 +71,12 @@ int main() {
     require(f.call_open == "<function" && f.call_close == "</function>", "minicpm call marks");
     require(f.response_open == "<tool_response>" && f.response_close == "</tool_response>", "minicpm response marks");
     require(detect(kMiniCpm5, {"<tool_response>", "</tool_response>"}).syntax.empty(), "minicpm without its call tokens");
+
+    f = detect(kGlimmer, {"<|start|>", "<|message|>"});
+    require(f.syntax == "atem_xml", "glimmer syntax");
+    require(f.call_open == "<atem:function_calls>" && f.call_close == "</atem:function_calls>", "glimmer call marks");
+    require(f.response_open.empty() && f.response_close.empty(), "glimmer results go in their own message");
+    require(detect(kGlimmer, {}).syntax.empty(), "glimmer template without its message tokens");
 
     // Las marcas de la respuesta solo se anuncian si son tokens.
     f = detect(kQwenXml, {"<tool_call>", "</tool_call>"});

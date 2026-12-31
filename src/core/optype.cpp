@@ -186,6 +186,16 @@ void OpTypeRegistry::register_builtins() {
         info.min_inputs = uint8_t(low); info.max_inputs = uint8_t(high);
         register_op(info);
     }
+    // Muse Glimmer 1.5 (kernels/models/glimmer.cu, src/glimmer/glimmer_model.cpp).
+    for (const auto& [name, inputs] : std::initializer_list<std::pair<const char*, int>>{
+            {"fq4_input", 1},       // x FP16; la salida es la entrada INT8 de las matmul_fq4 que la comparten
+            {"matmul_fq4", 2},      // entrada INT8, peso
+            {"glim_norm", 2},       // residuo FP32, peso; salida FP16
+            {"glim_add_norm", 2}}) {  // la salida es el residuo; y FP16, peso
+        info = OpTypeInfo{}; info.name = name; info.category = "glimmer";
+        info.min_inputs = inputs; info.max_inputs = inputs;
+        register_op(info);
+    }
     // FLUX.2 [klein]: el transformer de difusión (kernels/models/flux2.cu, src/diffusion/flux2/flux2_dit.cpp).
     for (const auto& [name, inputs] : std::initializer_list<std::pair<const char*, int>>{
             {"flux2_ln_mod", 2},     // residuo FP32, modulación

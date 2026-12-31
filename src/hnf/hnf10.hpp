@@ -18,7 +18,8 @@ constexpr char MAGIC[8] = {'H', 'N', 'F', 'v', '1', '0', '\0', '\0'};
 
 // DIFFUSION: transformer de difusión que genera imagen (FLUX.2, `dit.*`); AUTOENCODER: el VAE
 // que pasa de latentes a píxeles y al revés (`vae.*`). LORA: la de la cabeza, un safetensors (head_lora.hpp).
-enum Kind : uint32_t { TEXT = 1, VISION = 2, AUDIO = 3, VIDEO = 4, DIFFUSION = 5, AUTOENCODER = 6,
+// DRAFT: el borrador especulativo que acompaña a un modelo de texto (Muse Glimmer 1.5); aún no se carga.
+enum Kind : uint32_t { TEXT = 1, VISION = 2, AUDIO = 3, VIDEO = 4, DIFFUSION = 5, AUTOENCODER = 6, DRAFT = 7,
                        TOKENIZER = 16, CONFIG = 17, TEMPLATE = 18, LORA = 19 };
 
 struct Component {

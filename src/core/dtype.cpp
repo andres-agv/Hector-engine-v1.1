@@ -216,6 +216,17 @@ void DTypeRegistry::register_builtins() {
         info.calc_size = [block_bytes](size_t n) -> size_t { return ((n + 31) / 32) * block_bytes; };
         register_dtype(info);
     }
+    // Muse Glimmer 1.5 (kernels/matmul/matmul_fq4.cu): códigos de 4 bits de toda la matriz y detrás, por fila
+    // y grupo de 256, escala y desplazamiento FP16. Al final, para no mover los ids.
+    info = DTypeInfo{};
+    info.name = "fq4_g256";
+    info.element_bits = 4;
+    info.block_elements = 256;
+    info.block_bytes = 132;
+    info.is_quantized = true;
+    info.is_signed = false;
+    info.calc_size = [](size_t n) -> size_t { return ((n + 255) / 256) * 132; };
+    register_dtype(info);
 }
 
 DTypeID DTypeRegistry::register_dtype(const DTypeInfo& info) {

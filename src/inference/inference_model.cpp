@@ -35,7 +35,7 @@ bool prepare_loras(ModelState& s, const Model::Config& config, std::string* erro
         return true;
     }
     if (!config.lora_paths.empty()) {
-        *error = "este modelo no admite LoRA: el motor aún no las aplica a Gemma ni a Inkling 2";
+        *error = "este modelo no admite LoRA: el motor aún no las aplica a Gemma, a Inkling 2 ni a Glimmer";
         return false;
     }
     if (s.loader.lora().size) {
@@ -129,7 +129,9 @@ bool load_modality_file(ModelState& s, const Model::Config& config, std::string*
 }  // namespace
 
 std::unique_ptr<ModelFamily> make_model_family(const HnfLoader& loader) {
-    if (loader.config().get<std::string>("text_family", "") == "inkling2") return make_inkling2_family();
+    const std::string family = loader.config().get<std::string>("text_family", "");
+    if (family == "inkling2") return make_inkling2_family();
+    if (family == "muse_glimmer") return make_glimmer_family();
     return loader.has_gemma4_config() ? make_gemma4_family() : make_plain_family();
 }
 

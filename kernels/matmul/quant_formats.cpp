@@ -65,6 +65,8 @@ std::vector<QuantFormat> build_table() {
         };
         t.push_back(f);
     }
+    // Su matmul pide la entrada ya cuantizada: va por las ops fq4_input y matmul_fq4 (register_glimmer_kernels.cpp).
+    { F f; f.id = dtype::FQ4G256(); f.embedding = HQ_EMBED(launch_embedding_fq4); t.push_back(f); }
     { F f; f.id = dtype::NVFP4(); f.moe = MoeWeights::NVFP4; t.push_back(f); }
     { F f; f.id = dtype::MXFP8(); f.moe = MoeWeights::MXFP8; t.push_back(f); }
     return t;

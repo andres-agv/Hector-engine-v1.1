@@ -464,6 +464,7 @@ void register_all_kernels(Engine& engine) {
     register_flux2_kernels(engine);
     register_wan22_kernels(engine);
     register_inkling2_kernels(engine);
+    register_glimmer_kernels(engine);
 }
 
 } // namespace kernels

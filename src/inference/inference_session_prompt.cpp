@@ -30,6 +30,11 @@ std::vector<int32_t> InferenceSession::Impl::encode(
         if (ids.empty() && error_code->empty()) *error_code = images ? "invalid_attachment" : "unsupported_role";
         return ids;
     }
+    if (M.glimmer) {
+        auto ids = encode_glimmer_chat(*tokenizer, messages, position() == 0, no_thinking, error);
+        if (ids.empty()) *error_code = "unsupported_role";
+        return ids;
+    }
     std::vector<ChatMessage> msgs = messages;
     if (marcador) {
         for (auto it = msgs.rbegin(); it != msgs.rend(); ++it) {

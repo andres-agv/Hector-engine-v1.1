@@ -36,6 +36,13 @@ uint64_t vram_reserve() {
     return custom && *custom ? uint64_t(std::strtoull(custom, nullptr, 10)) << 20 : VRAM_RESERVE;
 }
 
+int layer_index(const std::string& name) {
+    const size_t mark = name.find(".layer");
+    return mark == std::string::npos ? -1 : std::atoi(name.c_str() + mark + 6);
+}
+
+}  // namespace
+
 uint64_t usable_vram(int device) {
     check(cudaSetDevice(device), "elegir GPU");
     size_t free_bytes = 0, total = 0;
@@ -49,13 +56,6 @@ uint64_t usable_vram(int device) {
     const uint64_t reserve = vram_reserve();
     return free_bytes > reserve ? free_bytes - reserve : 0;
 }
-
-int layer_index(const std::string& name) {
-    const size_t mark = name.find(".layer");
-    return mark == std::string::npos ? -1 : std::atoi(name.c_str() + mark + 6);
-}
-
-}  // namespace
 
 std::optional<Gemma4SplitPlan> plan_gemma4_split(
     const std::vector<uint64_t>& layer_bytes, uint64_t common_bytes,
@@ -394,7 +394,7 @@ void Gemma4SplitForward::update_device_cache_pos(int32_t cache_pos, int32_t seq_
 
 void Gemma4SplitForward::cross(Engine& from, Engine& to) {
     const TensorInfo& source = from.tensors().at(hidden_);
-    const size_t bytes = source.numel() * sizeof(uint16_t);
+    const size_t bytes = dtype_size(source.dtype, source.numel());   // FP16, o FP32 en Glimmer
     if (bytes > capacity_) throw std::logic_error("Gemma 4 split: hidden exceeds its buffer");
     check(cudaMemcpyAsync(host_, source.ptr, bytes, cudaMemcpyDeviceToHost,
                           from.config().stream), "bajar hidden");

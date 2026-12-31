@@ -14,7 +14,10 @@
 // La entrada cuantizada guarda cada bloque de 256 en dos mitades, las columnas pares y las impares: así cada
 // nibble de un byte de pesos multiplica a una mitad contigua y los pesos no se recolocan.
 #include "kernels_matmul.hpp"
+#include "cublas_context.hpp"
 #include <cuda_fp16.h>
+#include <cstdlib>
+#include <stdexcept>
 
 namespace helios {
 namespace kernels {
@@ -22,6 +25,8 @@ namespace {
 
 constexpr int GROUP = 256;
 constexpr int ROWS = 16;
+// Desde tantas filas, descomprimir a FP16 y cuBLAS. HELIOS_FQ4_GEMM=N lo cambia, para medir.
+const int FQ4_GEMM_MIN_ROWS = [] { const char* v = getenv("HELIOS_FQ4_GEMM"); return v && *v ? atoi(v) : 160; }();
 
 // c += a · b, con a de 16 filas x 32 (s8) y b de 32 x 8 columnas (u8). a[0], a[2]: filas 0-7; a[1], a[3]: 8-15.
 template <bool SECOND>
@@ -134,7 +139,55 @@ __global__ void matmul_fq4_kernel(const int8_t* __restrict__ codes, const float*
         }
 }
 
+// Para las tandas largas: los pesos y la entrada ya cuantizada, en FP16 (cada hilo, ocho valores).
+__global__ void dequant_fq4_kernel(const uint8_t* __restrict__ w, half* __restrict__ out, int K, int N) {
+    const size_t i = size_t(blockIdx.x) * blockDim.x + threadIdx.x, total = size_t(N) * K / 8;
+    if (i >= total) return;
+    const uint32_t codes = reinterpret_cast<const uint32_t*>(w)[i];
+    const half* pair = reinterpret_cast<const half*>(w + size_t(N) * (K / 2)) + (i / (GROUP / 8)) * 2;
+    const float scale = __half2float(pair[0]), offset = __half2float(pair[1]);
+    __half2 v[4];
+    for (int j = 0; j < 4; j++) {
+        v[j] = __floats2half2_rn((float((codes >> (8 * j)) & 15u) + offset) * scale, (float((codes >> (8 * j + 4)) & 15u) + offset) * scale);
+    }
+    reinterpret_cast<uint4*>(out)[i] = make_uint4(*reinterpret_cast<uint32_t*>(&v[0]), *reinterpret_cast<uint32_t*>(&v[1]),
+                                                  *reinterpret_cast<uint32_t*>(&v[2]), *reinterpret_cast<uint32_t*>(&v[3]));
+}
+
+__global__ void dequant_input_kernel(const int8_t* __restrict__ codes, const float* __restrict__ scales, half* __restrict__ out, int K) {
+    const int m = blockIdx.x;
+    for (int k = threadIdx.x; k < K; k += blockDim.x) {
+        const int in_group = k % GROUP;
+        const int8_t q = codes[size_t(m) * K + (k - in_group) + (in_group >> 1) + (in_group & 1) * 128];
+        out[size_t(m) * K + k] = __float2half_rn(float(q) * scales[m]);
+    }
+}
+
+// Una fila de la tabla por token, ocho columnas por hilo; un id fuera de la tabla da ceros, como en los demás.
+__global__ void embedding_fq4_kernel(const int32_t* __restrict__ ids, const uint8_t* __restrict__ table, half* __restrict__ out,
+                                     int vocab, int dim) {
+    const int first = (blockIdx.y * blockDim.x + threadIdx.x) * 8;
+    if (first >= dim) return;
+    const int row = ids[blockIdx.x];
+    half* dst = out + size_t(blockIdx.x) * dim + first;
+    if (row < 0 || row >= vocab) {
+        for (int i = 0; i < 8; i++) dst[i] = __float2half(0.0f);
+        return;
+    }
+    const uint32_t codes = *reinterpret_cast<const uint32_t*>(table + size_t(row) * (dim / 2) + first / 2);
+    const half* pair = reinterpret_cast<const half*>(table + size_t(vocab) * (dim / 2)) + (size_t(row) * (dim / GROUP) + first / GROUP) * 2;
+    const float scale = __half2float(pair[0]), offset = __half2float(pair[1]);
+    for (int i = 0; i < 8; i++) dst[i] = __float2half_rn((float((codes >> (4 * i)) & 15u) + offset) * scale);
+}
+
 }  // namespace
+
+void launch_embedding_fq4(const int32_t* indices, const uint8_t* table, half* output, int batch_size, int seq_len,
+                          int vocab_size, int dim, cudaStream_t stream) {
+    const int tokens = batch_size * seq_len;
+    if (tokens <= 0) return;
+    embedding_fq4_kernel<<<dim3(tokens, (dim / 8 + 255) / 256), 256, 0, stream>>>(indices, table, output, vocab_size, dim);
+}
 
 size_t fq4_input_bytes(int M, int K) { return size_t(M) * (size_t(K) + sizeof(float) + size_t(K / GROUP) * sizeof(int)); }
 
@@ -147,6 +200,20 @@ void launch_quantize_fq4_input(const half* x, void* input, int M, int K, cudaStr
 void launch_matmul_fq4(const void* input, const uint8_t* weights, half* out, int M, int K, int N, cudaStream_t stream) {
     const auto* codes = static_cast<const int8_t*>(input);
     const auto* scales = reinterpret_cast<const float*>(codes + size_t(M) * K);
+    if (M >= FQ4_GEMM_MIN_ROWS) {
+        half* plain = dequant_scratch(size_t(N) * K + size_t(M) * K);
+        half* rows = plain + size_t(N) * K;
+        const size_t blocks = (size_t(N) * K / 8 + 255) / 256;
+        dequant_fq4_kernel<<<dim3(unsigned(blocks)), 256, 0, stream>>>(weights, plain, K, N);
+        dequant_input_kernel<<<M, 256, 0, stream>>>(codes, scales, rows, K);
+        // Hgemm, como el prefill de los demás formatos: acumula en FP16 (ver matmul_cublas.cu).
+        const half one = __float2half(1.0f), zero = __float2half(0.0f);
+        const auto handle = cublas_handle_for_stream(stream);
+        if (cublasHgemm(handle, CUBLAS_OP_T, CUBLAS_OP_N, N, M, K, &one, plain, K, rows, K, &zero, out, N) != CUBLAS_STATUS_SUCCESS) {
+            throw std::runtime_error("FQ4: cublasHgemm");
+        }
+        return;
+    }
     // Medido con las matrices de Glimmer en Ada y Turing: K en 16 tramos deja los bloques cortos y bien repartidos
     // entre los SM; con 8, los de K larga iban a la mitad del ancho de banda.
     constexpr int WARPS = 16;

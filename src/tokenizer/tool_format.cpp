@@ -22,6 +22,15 @@ ToolFormat detect_tool_format(const std::string& chat_template,
         return format;
     }
 
+    // Muse Glimmer: las etiquetas de la llamada son texto corriente, no tokens; los mensajes los separan
+    // `<|start|>` y `<|message|>`.
+    if (mentions("<atem:function_calls>") && mentions("<atem:invoke name=\"") && tokens("<|start|>", "<|message|>")) {
+        format.syntax = "atem_xml";
+        format.call_open = "<atem:function_calls>";
+        format.call_close = "</atem:function_calls>";
+        return format;
+    }
+
     // MiniCPM5: la llamada es el propio `<function name="…">…</function>`, sin envoltorio, y
     // `<function` es un token (el nombre va detrás como texto).
     if (mentions("<function name=\"") && mentions("<param name=\"") && tokens("<function", "</function>")) {

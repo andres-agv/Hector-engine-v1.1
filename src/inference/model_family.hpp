@@ -6,6 +6,7 @@
 //
 //   inference_model_graph.cpp     los que van por el GraphBuilder: Gemma 4 y los demás
 //   inference_model_inkling2.cpp  Inkling 2, con su propio paso
+//   inference_model_glimmer.cpp   Muse Glimmer, con su propio paso
 //
 // Un modelo con otra forma de cargarse añade su ModelFamily y su línea en make_model_family; no
 // ramas en Model::load.
@@ -66,6 +67,7 @@ std::unique_ptr<ModelFamily> make_model_family(const HnfLoader& loader);
 std::unique_ptr<ModelFamily> make_plain_family();
 std::unique_ptr<ModelFamily> make_gemma4_family();
 std::unique_ptr<ModelFamily> make_inkling2_family();
+std::unique_ptr<ModelFamily> make_glimmer_family();
 
 // Pasos de Model::load que valen para todas (inference_model_memory.cpp, inference_model_info.cpp).
 constexpr uint32_t kVentanaMinima = 4096;

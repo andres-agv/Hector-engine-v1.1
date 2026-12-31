@@ -4,11 +4,12 @@
 // grafo sobre él. InferenceSession::Impl lleva lo común (los tokens que hay en el KV, las anclas,
 // el muestreo, el turno) y le pide a esto lo demás sin preguntar qué modelo es.
 //
-// Hoy hay tres:
+// Hoy hay cuatro:
 //   session_state_plain.cpp    KV normal y, si las hay, capas lineales (familia Qwen3.5)
 //   session_state_gemma4.cpp   Gemma 4: anillos en las capas deslizantes
 //   session_state_inkling2.cpp Inkling 2: su propio paso (Inkling2Model), K/V y convoluciones
-// Los dos primeros funcionan con el modelo en una GPU o repartido en dos; esa parte, común, la
+//   session_state_glimmer.cpp  Muse Glimmer: su propio paso (GlimmerModel), con anillos
+// Todos menos Inkling 2 funcionan con el modelo en una GPU o repartido en dos; esa parte, común, la
 // lleva GraphSessionState (session_state_graph.cpp). Un modelo con otro estado implementa
 // SessionState en vez de añadir ramas a la sesión.
 
@@ -25,6 +26,7 @@
 namespace helios {
 
 class ExpertCache;
+class GlimmerModel;
 class Inkling2Model;
 
 // Lo que el estado necesita del modelo cargado (Model::Impl), sin depender de él.
@@ -44,6 +46,7 @@ struct SessionModel {
     uint32_t max_prefill = 0;
     // Inkling 2: el modelo (su paso y sus búferes, compartidos por las sesiones).
     Inkling2Model* inkling = nullptr;
+    const GlimmerModel* glimmer = nullptr;   // y Muse Glimmer
 };
 
 class SessionState {
@@ -144,5 +147,6 @@ private:
 std::unique_ptr<SessionState> make_plain_session_state(const SessionModel& model);
 std::unique_ptr<SessionState> make_gemma4_session_state(const SessionModel& model);
 std::unique_ptr<SessionState> make_inkling2_session_state(const SessionModel& model);
+std::unique_ptr<SessionState> make_glimmer_session_state(const SessionModel& model);
 
 }  // namespace helios

@@ -47,6 +47,7 @@ void register_qwen4_kernels(Engine& engine);
 void register_flux2_kernels(Engine& engine);   // register_flux2_kernels.cpp
 void register_wan22_kernels(Engine& engine);   // register_wan22_kernels.cpp
 void register_inkling2_kernels(Engine& engine); // register_inkling2_kernels.cpp
+void register_glimmer_kernels(Engine& engine);  // register_glimmer_kernels.cpp
 
 } // namespace kernels
 } // namespace helios

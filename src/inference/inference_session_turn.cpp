@@ -141,6 +141,10 @@ bool InferenceSession::run_turn(const std::vector<ChatMessage>& messages,
         }
         return false;   // nada tocado: el KV sigue donde estaba
     }
+    // Los mensajes con destinatario de Glimmer (message_channels.hpp). Se mira el prompt entero, antes de quitarle el
+    // prefijo reaprovechado: puede acabar a mitad de una cabecera.
+    MessageChannels channels(s.M.channels, ids);
+    bool delivered = !channels.in_header() && !gen.thinking_open;   // ya hay un mensaje entregado: otro va aparte
     if (!attachments.empty() && !s.multimodal) {
         *error_code = "unsupported_attachment";
         *error = "este modelo no declara adaptador multimodal";
@@ -410,10 +414,16 @@ bool InferenceSession::run_turn(const std::vector<ChatMessage>& messages,
         const std::vector<int32_t> wrap_up = s.tokenizer->encode(kWrapUp, false, false);
         const auto cut_thinking = [&](int32_t sampled) {
             const std::vector<int32_t>& tail = s.M.think_cut_tail;
-            if (!tail.empty() && s.think_open && sampled == *s.think_open) (void)s.forward_one(sampled, stream);
+            const bool opening = s.M.channels.active() ? sampled == s.M.channels.message : s.think_open && sampled == *s.think_open;
+            if (!tail.empty() && opening) (void)s.forward_one(sampled, stream);
             for (int32_t t : wrap_up) (void)s.forward_one(t, stream);
             int32_t out = s.forward_one(*s.think_close, stream);
             for (int32_t t : tail) out = s.forward_one(t, stream);
+            if (s.M.channels.active()) {
+                // La primera vez elige a quién le habla; si vuelve a razonar, la siguiente va a la persona.
+                if (think_cut) for (int32_t t : s.tokenizer->encode(s.M.chat.assistant_no_thinking, false, false)) out = s.forward_one(t, stream);
+                channels = MessageChannels(s.M.channels, think_cut ? std::vector<int32_t>{} : tail);
+            }
             return out;
         };
         // El cierre escrito con trozos corrientes en vez de con su token cuenta igual (think_close_text.hpp).
@@ -456,7 +466,7 @@ bool InferenceSession::run_turn(const std::vector<ChatMessage>& messages,
             }
             // Mientras piensa hay que guardar sitio para cortarle el pensamiento: la frase de
             // cierre, la marca y la cola entran de golpe en el KV cuando se agota el presupuesto.
-            const bool may_cut = s.think_close && (in_think || inline_think ||
+            const bool may_cut = s.think_close && (in_think || inline_think || s.M.channels.active() ||
                                                    (s.think_open && next == *s.think_open));
             const size_t cut_room = may_cut ? wrap_up.size() + s.M.think_cut_tail.size() + 2 : 0;
             if (s.position() + 4 + cut_room >= s.max_seq_len) {
@@ -470,6 +480,9 @@ bool InferenceSession::run_turn(const std::vector<ChatMessage>& messages,
                 s.sample_config = s.build_sampling(0.0f);
             }
 
+            using Part = MessageChannels::Kind;
+            const Part part = s.M.channels.active() ? channels.feed(next, s.tokenizer->decode({next})) : Part::Body;
+            const bool closes_inline = inline_think && s.think_close && next == *s.think_close;
             if (inline_think) {
                 if (next == *s.think_close || closed_by_text(next)) {
                     inline_think = false;
@@ -498,6 +511,16 @@ bool InferenceSession::run_turn(const std::vector<ChatMessage>& messages,
                 else if (s.think_close && gen.max_thinking_tokens > 0) inline_think = true;
                 close_text.reset();
             }
+            if (part == Part::ToSelf) {
+                // Con la plantilla del cliente el razonamiento va en el texto entre sus marcas, como en Gemma 4: su
+                // plantilla lo conserva en los turnos siguientes y el cliente tiene que poder devolverlo.
+                if (gen.preformatted) pending += s.M.chat.think_open;
+                (gen.preformatted ? inline_think : in_think) = true;
+                close_text.reset();
+            } else if (part == Part::ToOthers) {
+                if (delivered) pending += "\n\n";
+                delivered = true;
+            }
 
             if (in_think) {
                 thinking++;
@@ -512,8 +535,8 @@ bool InferenceSession::run_turn(const std::vector<ChatMessage>& messages,
                     generated++;
                     continue;
                 }
-            } else if (s.M.silent(next)) {
-                // Una marca de control (Inkling 2): entra al KV, pero no es texto.
+            } else if (s.M.silent(next) || (part != Part::Body && !closes_inline)) {
+                // Una marca de control (Inkling 2) o una cabecera (Glimmer): entra al KV, pero no es texto.
             } else {
                 pending += s.tokenizer->decode({next});
                 size_t cut = utf8_complete_prefix(pending);

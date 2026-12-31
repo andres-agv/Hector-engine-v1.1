@@ -92,6 +92,8 @@ void launch_dequant_hqs_v3(const uint8_t*, half*, int K, int N,
 size_t fq4_input_bytes(int M, int K);
 void launch_quantize_fq4_input(const half* x, void* input, int M, int K, cudaStream_t stream = nullptr);
 void launch_matmul_fq4(const void* input, const uint8_t* weights, half* out, int M, int K, int N, cudaStream_t stream = nullptr);
+void launch_embedding_fq4(const int32_t* indices, const uint8_t* table, half* output, int batch_size, int seq_len,
+                          int vocab_size, int dim, cudaStream_t stream = nullptr);
 
 // HQS v4 (hq44): affine 4-bit with 5-bit group scales and mins, 152 B per 256 weights.
 void launch_matmul_hq44(const half*, const uint8_t*, half*, int M, int K, int N, cudaStream_t stream = nullptr);

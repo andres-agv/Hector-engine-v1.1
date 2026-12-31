@@ -16,6 +16,7 @@
 
 #include "inference_session.hpp"
 #include "expert_cache.hpp"
+#include "message_channels.hpp"
 #include "session_state.hpp"
 
 #include <algorithm>
@@ -35,6 +36,7 @@
 #include "gemma4_split.hpp"
 #include "hnf_loader.hpp"
 #include "inkling2_model.hpp"
+#include "glimmer_model.hpp"
 #include "htf_tokenizer.hpp"
 #include "kv_cache.hpp"
 #include "multimodal_adapter.hpp"
@@ -88,6 +90,11 @@ std::vector<int32_t> encode_inkling2_chat(const HTFTokenizer& tokenizer, const s
                                           bool first_turn, const std::string& effort, std::string* error,
                                           size_t images = 0, const std::string& image_marker = {});
 
+// Muse Glimmer (inference_model_glimmer.cpp): el formato de su plantilla, sin herramientas. En el primer turno lleva
+// delante el `system` de la plantilla, con el del cliente dentro si lo hay.
+std::vector<int32_t> encode_glimmer_chat(const HTFTokenizer& tokenizer, const std::vector<ChatMessage>& messages, bool first_turn,
+                                         bool no_thinking, std::string* error);
+
 struct OwnedStream {
     cudaStream_t handle = nullptr;
     ~OwnedStream() { if (handle) cudaStreamDestroy(handle); }
@@ -121,6 +128,7 @@ struct Model::Impl {
     std::unique_ptr<ExpertCache> expert_cache, secondary_expert_cache;
     // Inkling 2: su paso, en vez del grafo del GraphBuilder (inference_model_inkling2.cpp).
     std::unique_ptr<Inkling2Model> inkling;
+    std::unique_ptr<GlimmerModel> glimmer;   // Muse Glimmer, igual (inference_model_glimmer.cpp)
     // Before `multimodal`: the unified adapter reads this loader's hints and
     // must be destroyed first.
     HnfLoader modality_loader;
@@ -154,6 +162,8 @@ struct Model::Impl {
         // Lo que va tras el cierre de un turno (Inkling 2 no pone nada).
         std::string turn_separator = "\n";
     } chat;
+    // Glimmer: la respuesta va en mensajes con destinatario (message_channels.hpp).
+    ChannelTokens channels;
     // Marcas de control que entran al KV pero no al texto visible (las de Inkling 2 entre el
     // razonamiento y la respuesta).
     std::vector<int32_t> silent_tokens;
@@ -395,6 +405,7 @@ struct InferenceSession::Impl {
     // partir de 248044. Con el corte de Qwen3 casi la mitad del vocabulario de Qwen3.5
     // se quedaría sin penalizar.
     bool penalizable(int32_t id) const {
+        if (M.channels.active()) return id < 200000;   // Glimmer: desde <|begin_of_text|>
         return is_gemma4 || id < (arch.has_linear() ? 248044 : 151643);
     }
 };

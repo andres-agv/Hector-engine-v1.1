@@ -31,7 +31,9 @@ anterior a este cambio (2026-12-04).
 están en el tokenizer del HNF: `{"open": "<think>", "close": "</think>"}` (o las de canal
 de Gemma 4, `<|channel>` y `<channel|>`; `open` puede ser `null`), o `null` si el modelo
 no razona. Son para el cliente, que separa con ellas el razonamiento de la respuesta en
-el texto que recibe; el motor no cambia por anunciarlas.
+el texto que recibe; el motor no cambia por anunciarlas. En Muse Glimmer no son un token cada una:
+`open` es el final de la cabecera del mensaje que el modelo se escribe a sí mismo
+(` to=self<|message|>`) y `close`, el fin de ese mensaje (`<|eom|>`).
 `tools` dice cómo llama el modelo a herramientas, sacado de la plantilla y del tokenizer
 del HNF, o `null` si su plantilla no sabe ofrecérselas (2026-12-05):
 
@@ -48,7 +50,10 @@ del HNF, o `null` si su plantilla no sabe ofrecérselas (2026-12-05):
 Qwen3-Coder y Qwen4) o `minicpm_xml` (MiniCPM5: `call` es `<function` … `</function>` y la
 llamada entera, `<function name="nombre"><param name="clave">valor</param></function>`, sin
 envoltorio; varias van una tras otra y un valor con `<`, `&` o saltos de línea va en
-`<![CDATA[…]]>`). Las marcas de `call` son tokens del modelo; `response` es `null`
+`<![CDATA[…]]>`) o `atem_xml` (Muse Glimmer: entre las marcas de `call`,
+`<atem:invoke name="nombre"><atem:parameter name="clave">valor</atem:parameter></atem:invoke>`, y el
+resultado vuelve en un turno `tool`). Las marcas de `call` son tokens del modelo, menos en
+`atem_xml`, donde son texto corriente y no valen como `stop_tokens`; `response` es `null`
 si las suyas no lo son o la plantilla no las escribe (el Qwen4 pone los resultados en
 un turno `tool`). Las herramientas se declaran con el campo `tools` de la propia
 plantilla, el prompt se envía preformateado y, si el modelo escribe la marca de
@@ -229,6 +234,13 @@ van en el texto, por `text_delta`: el cliente lo separa con `ready.thinking`. Co
 mayor que 0 ese razonamiento también cuenta (`usage.thinking_tokens`) y se corta al agotarlo, lo abra el
 modelo o venga abierto en el prompt con `thinking_open`. Al cortar, el motor escribe una frase de cierre
 y la marca que cierra, las dos en el texto.
+
+Muse Glimmer contesta con varios mensajes, cada uno con su destinatario (`self`, `commentary`, `user` o una
+herramienta). El motor no pasa sus cabeceras al texto y separa con una línea en blanco los mensajes que
+entrega. El razonamiento (`self`) va en el texto entre las marcas de `ready.thinking` si el prompt viene
+preformateado, y oculto si lo escribe el motor. Al agotar `max_thinking_tokens` se cierra ese mensaje y el
+modelo elige a quién escribe el siguiente. El formato del motor es el de su plantilla sin fecha ni
+herramientas; `ready.chat` no recoge todo lo que escribe: para lo demás, la plantilla del HNF.
 
 `text_delta.text` contiene fragmentos, no necesariamente un token cada uno.
 **En modo preformateado puede contener marcadores y contenido de canales del

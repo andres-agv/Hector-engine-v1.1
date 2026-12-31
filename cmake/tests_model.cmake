@@ -22,6 +22,7 @@ set(HELIOS_TEST_WAN22_HNF "" CACHE FILEPATH "HNF de Wan 2.2 T2V-A14B con las LoR
 set(HELIOS_TEST_WAN22_I2V_HNF "" CACHE FILEPATH "HNF de Wan 2.2 I2V-A14B con las LoRA de 4 pasos para Wan22PhotoPipelineTest y RuntimePhotoVideoTest")
 set(HELIOS_TEST_INKLING2_HNF "" CACHE FILEPATH "HNF de Inkling 2 (vale el sintético) para Inkling2CacheTest, Inkling2RingTest y RuntimeInkling2Test")
 set(HELIOS_TEST_MINICPM5_HNF "" CACHE FILEPATH "HNF de MiniCPM5 MoE (vale el sintético) para RuntimeMiniCPM5Test, RuntimeExpertosDiscoTest y MiniCPM5TokenizerTest")
+set(HELIOS_TEST_GLIMMER_HNF "" CACHE FILEPATH "HNF de Muse Glimmer sintético (tools/glimmer/glimmer_sintetico.py) para GlimmerRingTest y RuntimeGlimmerTest")
 set(HELIOS_TEST_QWEN4_QSA_HNF "" CACHE FILEPATH "Qwen4 sintético con presupuesto QSA de 64 (tools/qwen4/qwen4_sintetico.py --presupuesto 64) para Qwen4QsaTest")
 
 # ============================================================================
@@ -63,6 +64,9 @@ helios_program(test_inkling2_cache tests/test_inkling2_cache.cpp)
 helios_model_test(Inkling2CacheTest test_inkling2_cache "${HELIOS_TEST_INKLING2_HNF}")
 helios_program(test_inkling2_ring tests/test_inkling2_ring.cpp)
 helios_model_test(Inkling2RingTest test_inkling2_ring "${HELIOS_TEST_INKLING2_HNF}")
+# Muse Glimmer con el sintético (tools/glimmer/glimmer_sintetico.py): el anillo contra la caché entera.
+helios_program(test_glimmer_ring tests/test_glimmer_ring.cpp)
+helios_model_test(GlimmerRingTest test_glimmer_ring "${HELIOS_TEST_GLIMMER_HNF}")
 
 # Torre visual del 26B con pesos reales contra el oráculo FP32
 # (tools/gemma4/gemma4_vision_oracle.py). Se salta si este equipo no tiene los ficheros.
@@ -154,6 +158,11 @@ if(Python3_Interpreter_FOUND)
              "-DPRE=${CMAKE_CURRENT_SOURCE_DIR}/tests/test_runtime_inkling2.py;$<TARGET_FILE:helios_runtime>"
              "-DMODEL=${HELIOS_TEST_INKLING2_HNF}" -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_with_model.cmake)
     set_tests_properties(RuntimeInkling2Test PROPERTIES SKIP_REGULAR_EXPRESSION "SALTADA:" TIMEOUT 900)
+    # Muse Glimmer por el runtime con el sintético: formato, reaprovechar, anillo, razonamiento y reparto.
+    add_test(NAME RuntimeGlimmerTest COMMAND ${CMAKE_COMMAND} -DEXE=${Python3_EXECUTABLE}
+             "-DPRE=${CMAKE_CURRENT_SOURCE_DIR}/tests/test_runtime_glimmer.py;$<TARGET_FILE:helios_runtime>"
+             "-DMODEL=${HELIOS_TEST_GLIMMER_HNF}" -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_with_model.cmake)
+    set_tests_properties(RuntimeGlimmerTest PROPERTIES SKIP_REGULAR_EXPRESSION "SALTADA:" TIMEOUT 900)
     # MiniCPM5 MoE por el runtime con el sintético: <s>, formato del motor, reaprovechar y caché de expertos.
     add_test(NAME RuntimeMiniCPM5Test COMMAND ${CMAKE_COMMAND} -DEXE=${Python3_EXECUTABLE}
              "-DPRE=${CMAKE_CURRENT_SOURCE_DIR}/tests/test_runtime_minicpm5.py;$<TARGET_FILE:helios_runtime>"

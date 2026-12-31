@@ -45,6 +45,7 @@ target_link_libraries(qwen35_logits PRIVATE helios-gptq)
 helios_program(qwen35_dump tools/qwen35/qwen35_dump.cu)
 helios_program(qwen35_vision_dump tools/qwen35/qwen35_vision_dump.cu)
 helios_program(inkling2_dump tools/inkling2/inkling2_dump.cu tools/stb_image_impl.cpp)
+helios_program(glimmer_dump tools/glimmer/glimmer_dump.cu)
 
 # Gemma 4 raw-logit dump for converter quantization experiments
 helios_program(gemma4_dump_logits tools/gemma4/gemma4_dump_logits.cu)

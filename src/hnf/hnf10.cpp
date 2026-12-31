@@ -88,6 +88,9 @@ uint64_t bytes_for(const std::string& dtype, uint64_t elements) {
     // Los expertos tal como los publica su autor (kernels/moe/moe_fp4.cu), por tramos de 32.
     if (dtype == "nvfp4") return elements % 32 == 0 ? elements / 32 * 18 : 0;
     if (dtype == "mxfp8") return elements % 32 == 0 ? elements / 32 * 33 : 0;
+    // Los 4 bits de Muse Glimmer 1.5 (kernels/matmul/matmul_fq4.cu) y los de su borrador, por grupos de 32.
+    if (dtype == "fq4_g256") return block(132);
+    if (dtype == "q4a_b32") return elements % 32 == 0 ? elements / 32 * 20 : 0;
     // Por bloques de 32 (la tabla de n-gramas del Qwen4): Q8_0 e IQ4_NL.
     if (dtype == "q8_b32") return elements % 32 == 0 ? elements / 32 * 34 : 0;
     if (dtype == "iq4nl_b32") return elements % 32 == 0 ? elements / 32 * 18 : 0;
@@ -95,7 +98,7 @@ uint64_t bytes_for(const std::string& dtype, uint64_t elements) {
 }
 
 bool known(uint32_t kind) {
-    return kind == TEXT || kind == VISION || kind == AUDIO || kind == VIDEO || kind == DIFFUSION || kind == AUTOENCODER ||
+    return kind == TEXT || kind == VISION || kind == AUDIO || kind == VIDEO || kind == DIFFUSION || kind == AUTOENCODER || kind == DRAFT ||
            kind == TOKENIZER || kind == CONFIG || kind == TEMPLATE || kind == LORA;
 }
 

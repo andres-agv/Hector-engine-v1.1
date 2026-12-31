@@ -22,6 +22,10 @@
 
 namespace helios {
 
+// La VRAM de esa GPU con la que puede contar un plan: la libre de verdad menos la reserva para lo que el plan no
+// cuenta (memoria de trabajo, cuBLAS, el escritorio). Deja esa GPU elegida.
+uint64_t usable_vram(int device);
+
 struct Gemma4SplitPlan {
     uint32_t boundary = 0;           // [0, boundary) en la principal
     uint64_t primary_bytes = 0;

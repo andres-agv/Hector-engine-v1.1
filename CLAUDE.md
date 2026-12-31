@@ -142,7 +142,7 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
 - `tools/helios_server.*`: servidor HTTP local y su página; sus piezas, en `tools/server/`.
   `tools/helios_runtime.cpp`: servicio NDJSON que usa Hexos; sus piezas, en `tools/runtime/`.
 - El resto de `tools/` va en subcarpetas: `hnf/` (inspección y refinado),
-  `gemma4/`, `qwen35/`, `qwen4/`, `flux2/`, `inkling2/`, `minicpm5/` (volcados y referencias en Python), `bench/`,
+  `gemma4/`, `qwen35/`, `qwen4/`, `flux2/`, `inkling2/`, `glimmer/`, `minicpm5/` (volcados y referencias en Python), `bench/`,
   `quant_bench/` y `ejecutor/` (banco de encadenar herramientas con un plugin MCP). En la raíz de `tools/` solo
   queda lo que sirve modelos.
 - `CMakeLists.txt` y `cmake/`: en la raíz, las versiones, las arquitecturas CUDA, las listas de fuentes del motor y
@@ -1113,6 +1113,30 @@ Debian 12, Fedora 35 o posteriores). Pruébalo copiado a otra carpeta y con
     tokens): con otro alfabeto, 3 sin la LoRA y 0 con ella; mediana de 42,7 y 42,8 tok/s y la misma ventana, 32.768. Van bien las
     llamadas a herramientas, razonar y un prompt de 13.633 tokens. Con `HELIOS_LORA=no`, el mismo texto que el motor 2026.12.29,
     que abre el fichero y la pasa por alto. Sin probar: con foto, y si dentro del razonamiento aparece otro alfabeto.
+- **Muse Glimmer 1.5 30B, en curso** (empezado el 2026-12-31, rama `glimmer` en motor y conversor): el checkpoint INT4 de
+  Meta en `Nuevo vol/Muse-Glimmer-1.5-30B-INT4` y el HNF en `Nuevo vol/hnf/muse-glimmer-1.5-30b-int4-vision.v10.hnf`. Hecho el
+  texto; faltan la K/V de 4 bits (sobre la pieza común que hace la instancia de Windows), el borrador y las imágenes.
+  - Motor: `src/glimmer/glimmer_model.*`, `kernels/matmul/matmul_fq4.cu` (`fq4_g256` tal cual lo publica Meta),
+    `kernels/models/glimmer.cu`, la carga en `src/inference/inference_model_glimmer.cpp` y la sesión en
+    `session_state_glimmer.cpp`. Las capas de ventana guardan un anillo de 7.168 puestos: ventana, tanda y 4.096 para rebobinar.
+  - Fidelidad (`glimmer_dump` contra `glimmer_ref.py`, FP32 en la CPU): KL 0,024 y ~93 % el mismo token con 2.600 tokens. No es
+    un fallo que la capa 0 ya se aparte un 1,4 %: la referencia con solo las matrices redondeadas a FP16 se aparta igual, porque
+    un redondeo mínimo cambia códigos INT8 de la entrada. Con la entrada forzada, 1-3,8 % por capa.
+  - La K/V es la `KVCache` común (`GlimmerShape::kv_layers`): anillos en FP16 y, en las capas globales, el formato de `HELIOS_KV`.
+    Con 2.600 tokens forzados, `kv8` da KL 0,0241 y 92,7 % frente a 0,0238 y 93,2 % en FP16, dentro del ruido; con 32k ocupa 494 MiB en
+    vez de 689. `fq4` en la atención no lo ha empezado nadie: avisar a la instancia de Windows antes de ponerse.
+  - Velocidad en 4070 Ti + 2080 Ti: 32 tok/s y 15.075 tokens de prompt en 11,3 s (15,5 antes del prefill flash de cabezas de 128). Las
+    matrices van por cuBLAS desde 160 filas; `HELIOS_FQ4_GEMM=N` cambia el corte. En el prefill las dos tarjetas trabajan una detrás de otra: solaparlas está por hacer.
+  - Las respuestas son mensajes con destinatario (`message_channels.hpp`); las marcas salen de las propiedades `channel_*` del
+    HNF. Las etiquetas de las llamadas a herramientas (`atem_xml`) son texto, no tokens.
+  - Pruebas con el sintético (`glimmer_sintetico.py`, 120 MB): `GlimmerRingTest` y `RuntimeGlimmerTest`. El anillo no da los logits
+    bit a bit porque el prefill suma por puesto: la prueba lo compara con lo que cambia una ventana con un token menos.
+  - Sin probar: Windows, series 30 y 50 y una sola tarjeta de 16 GB o más.
+  - Suite en Linux (2026-12-31, 4070 Ti + 2080 Ti, 99 pruebas; con el E4B, FLUX.2, Wan I2V y los sintéticos de Glimmer, Qwen4 y
+    MiniCPM5): fallan dos, y las dos igual con el motor del 2026-12-29. `RuntimeMiniCPM5Test`, la de siempre (repartido en una GPU,
+    otro texto), y `RuntimeCancellationTest`, porque la visión de Gemma no carga en este equipo: `cudaMemAdvise` sobre el fichero
+    mapeado da «invalid device ordinal» (`src/hnf/hnf_loader_vision.cpp`), en las dos tarjetas y en los dos discos. Sin mirar la
+    causa. El Qwen4 35B da el mismo texto que antes y a la misma velocidad.
 - **MiniCPM5 MoE, en curso** (empezado el 2026-12-10, rama `minicpm5` en motor y conversor):
   `openbmb/MiniCPM5-15B-A2.5B`, Apache 2.0, solo texto (no hay visión sobre esta base; si hace falta,
   Hex la cubre con otro modelo que describa la imagen). Checkpoint en `Nuevo vol/MiniCPM5-15B-A2.5B`.

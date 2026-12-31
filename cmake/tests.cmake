@@ -203,6 +203,10 @@ helios_test(SamplerTest test_sampler tests/test_sampler.cu)
 helios_standalone(test_think_close tests/test_think_close.cpp)
 add_test(NAME ThinkCloseTest COMMAND test_think_close)
 
+# Answers written as messages with a recipient (Muse Glimmer), token by token (no model)
+helios_standalone(test_message_channels tests/test_message_channels.cpp)
+add_test(NAME MessageChannelsTest COMMAND test_message_channels)
+
 # What wins between the sampling in the HNF, the one fixed at start and the engine's (no model)
 helios_standalone(test_model_sampling tests/test_model_sampling.cpp)
 add_test(NAME ModelSamplingTest COMMAND test_model_sampling)

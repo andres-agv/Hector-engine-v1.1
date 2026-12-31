@@ -64,7 +64,10 @@ void publish_info(ModelState& s, const ModelCapabilities& caps) {
     {
         const std::string& open = s.chat.think_open;
         const std::string& close = s.chat.think_close;
-        if (s.tokenizer->token_to_id(close)) {
+        if (s.channels.active()) {   // la apertura es una cabecera entera, no un token
+            s.info.thinking_open = open;
+            s.info.thinking_close = close;
+        } else if (s.tokenizer->token_to_id(close)) {
             s.info.thinking_close = close;
             if (s.tokenizer->token_to_id(open)) s.info.thinking_open = open;
         }

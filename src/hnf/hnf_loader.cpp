@@ -13,6 +13,7 @@
 #include <cstring>
 #include <algorithm>
 #include <map>
+#include <set>
 
 namespace helios {
 
@@ -102,6 +103,7 @@ bool HnfLoader::open_hnf10(std::ifstream& f) {
     lora_ = LoraResource{};
     const hnf10::Component* text = nullptr;
     std::map<uint32_t, std::string> block_of;   // id de componente -> nombre de bloque de sus tensores
+    std::set<uint32_t> skipped;                 // componentes opcionales que el motor no carga
     std::map<uint32_t, BlockID> settings_of;    // id de componente -> bloque cuya configuración ajustan sus propiedades
     for (const auto& c : contents.components) {
         uint32_t block = HNF_BLOCK_COUNT;
@@ -127,6 +129,7 @@ bool HnfLoader::open_hnf10(std::ifstream& f) {
                 continue;
             default:
                 if (c.required) { last_error_ = "HNFv10: el motor aún no carga componentes de tipo " + std::to_string(c.kind) + " (" + c.name + ")"; return false; }
+                skipped.insert(c.id);
                 continue;
         }
         if (blocks_[block].size != 0) { last_error_ = "HNFv10: dos componentes del mismo tipo: " + c.name; return false; }
@@ -139,6 +142,7 @@ bool HnfLoader::open_hnf10(std::ifstream& f) {
     (void)text;
     tensors_.clear();
     for (const auto& t : contents.tensors) {
+        if (skipped.count(t.component)) continue;
         const auto owner = block_of.find(t.component);
         if (owner == block_of.end()) { last_error_ = "HNFv10: tensor de un componente sin pesos: " + t.name; return false; }
         TensorEntry entry;
@@ -384,6 +388,7 @@ DTypeID HnfLoader::dtype_from_string(const std::string& name) const {
     if (s == "iq4nl_b32") return dtype::IQ4NLB32();
     if (s == "nvfp4") return dtype::NVFP4();
     if (s == "mxfp8") return dtype::MXFP8();
+    if (s == "fq4_g256") return dtype::FQ4G256();
     if (s == "int8") return dtype::INT8();
     if (s == "int32") return dtype::INT32();
     return DTYPE_INVALID;

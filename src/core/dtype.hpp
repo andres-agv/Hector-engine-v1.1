@@ -171,6 +171,8 @@ namespace dtype {
     inline DTypeID IQ4NLB32() { return DTypeRegistry::instance().get_id("iq4nl_b32"); }
     inline DTypeID NVFP4() { return DTypeRegistry::instance().get_id("nvfp4"); }
     inline DTypeID MXFP8() { return DTypeRegistry::instance().get_id("mxfp8"); }
+    // Los 4 bits publicados de Muse Glimmer 1.5 (kernels/matmul/matmul_fq4.cu).
+    inline DTypeID FQ4G256() { return DTypeRegistry::instance().get_id("fq4_g256"); }
     inline DTypeID FP32() { return DTypeRegistry::instance().get_id("fp32"); }
     inline DTypeID FP16() { return DTypeRegistry::instance().get_id("fp16"); }
     inline DTypeID BF16() { return DTypeRegistry::instance().get_id("bf16"); }
